@@ -11,6 +11,7 @@
 
 pub mod filesystem;
 pub mod logging;
+pub mod uci;
 
 #[cfg(target_os = "linux")]
 pub mod process;

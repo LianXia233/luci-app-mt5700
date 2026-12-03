@@ -263,6 +263,13 @@ cd src/rust && cargo test
 - 遇到许可证缺失、识别置信度不足、非 SPDX 表达式或许可证文件与元数据不一致时，先核对上游发布包；不得为了让 CI 通过而直接放宽阈值、扩大白名单或忽略整个 crate。
 - 自动化报告不替代人工审查。对外分发前，仍须核对上游版权声明、NOTICE、许可证全文及其要求的再分发义务。
 
+### 系统库（非 Cargo 依赖）
+
+- **`libuci`：`LGPL-2.1-only`**（`uci/cli.c` 是 `GPL-2.0`，本项目不使用 CLI）。只允许**动态链接设备自带的 `libuci.so`**；禁止把 libuci 源码 vendor 进仓库后静态编译进产物——`LGPL-2.1-only` 与项目的 `GPL-3.0-only` 不能静态组合。设备上该库由 OpenWrt 基础系统提供，属于系统库使用，不是再分发。
+- libuci 的运行时依赖 `libubox`（`ISC`）同样由系统提供，不随包分发。
+- 构建期用 `UCI_DIR` 指定前缀（OpenWrt SDK 为 `$(STAGING_DIR)/usr`）；宿主上跑单测需自建 libuci 并设 `UCI_DIR`。`build.rs` 找不到 `libuci.so` 时只会打印提示并把 `system::uci` 编译为「不可用」桩，不得为了让它「看起来可用」而引入静态桩实现或放宽探针。
+- 绑定层是手写 `extern "C"`，**不使用 `libuci-sys`**：该 crate 在构建期用 bindgen 0.58 生成绑定，遇到 `struct uci_option` 的匿名 union 会 panic，现代 clang 与 CI 上必然失败（详见 `docs/rust-native-migration-audit.md` §13.5）。结构体偏移由 `system/uci.rs` 的布局断言在每次测试中校验，改动绑定必须让该断言继续通过。
+
 ### Node.js 测试依赖
 
 - `tests/mock-modem/package.json` 是独立测试工具，当前自身许可证为 `ISC`。
