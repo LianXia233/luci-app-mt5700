@@ -89,7 +89,7 @@
 - OpenWrt 原生组件协作必须经 ubus/netlink，不得绕过 netifd/fw4/procd。
 - UCI 访问改为**纯 Rust 实现**（`system/uci.rs`，不链接 `libuci`，不需要 SDK 头文件/链接库）；ubus 使用纯 Rust crate。二者均无 C 库链接需求。
 - 新增 Rust crate 必须通过 cargo-deny 许可证审查（GPL-3.0-only 兼容）并登记第三方名单。
-- 设备访问仅只读（用户授权 192.168.88.1 root 只读信息获取）；实机部署/写入不在本阶段。
+- 设备访问仅只读（经用户授权对测试设备执行 root 只读信息获取）；实机部署/写入不在本阶段。
 - 令牌仅当前任务内使用，不落盘、不提交、不回显。
 
 ## 7. 假设
