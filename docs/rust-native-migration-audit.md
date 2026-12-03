@@ -436,3 +436,26 @@
 
 - `libuci-sys` 在 OpenWrt SDK 内的动态链接：设 `UCI_DIR=$(STAGING_DIR)/usr` 后能否交叉编译链接通过、运行时能否 `uci_load` 读 `/etc/config/mt5700d`。**本地无 SDK，无法验证**；将在 Task 3 首次把 `libuci-sys` 加入真实 crate 并推送后，由 `.github/workflows/build-openwrt.yml` 的 SDK 构建证明。若失败，回退方案：手写最小 `extern "C"` FFI（仍链接系统 libuci）或保留极薄 `uci` CLI 封装并标注（spec 已列为允许回退）。
 - `ubus` 纯 Rust 实现与 ImmortalWrt ubusd 的 wire 协议兼容性：本机编译通过不等于协议层完全互通；Task 5 注册 ubus 对象后在实机验证 `ubus list` / `ubus call` 与 ucode 调用端到端打通。
+
+---
+
+## 14. 迁移进度记录
+
+### 14.1 Task 2：system 抽象层骨架（已完成，2026-12-03）
+
+新建 `src/rust/src/system/`，为后续迁移提供统一系统访问落点，消除业务模块散落的 `std::fs` / `Command` / 阻塞 syscall 裸调用：
+
+- `mod.rs`：模块入口；`process` 门控 `#[cfg(target_os = "linux")]`；内置跨平台 `test_support::TempDir`（不依赖 tempfile crate，`Drop` 递归清理）。
+- `filesystem.rs`：读写、目录、符号链接（仅 unix）、权限（`chmod` / `set_readonly`）、存在性、**原子替换**（同目录临时文件 + `rename`，失败时清理临时文件，保证目标非旧即新）、备份恢复。原子写语义对齐现有 `sms_store::write_atomic`。
+- `process.rs`（Linux-only）：`/proc` 扫描列进程、按 `comm` 精确匹配查找（**排除自身**，规避 `pgrep -f` 把包裹 shell 数进去的陷阱，见规则 5w）、`libc::kill` 发信号（信号 0 仅探测存在性）。
+- `logging.rs`：`libc::syslog` / `openlog` / `closelog` 门面 + `SyslogGuard` RAII；非 unix 为 no-op 以保证跨平台编译，与现有 `crate::logger`（环形缓冲 + 插件文件 + stderr→logd）互补不重复。
+- `main.rs` 接入 `mod system`。
+
+验证证据：
+
+- 本机 `cargo test --locked`：**405 passed / 2 ignored / 0 failed**（基线 393，+12，新增 filesystem / logging 单测；process 单测 Linux-gated，在 Linux CI 运行）。
+- `cargo clippy --all-targets -- -D warnings`：零警告。
+- Linux 分支类型检查：以仅依赖 `libc` 的 scratch crate（无 C 依赖，规避本机缺 `x86_64-linux-musl-gcc`）用 `#[path]` 拉取三源文件，`cargo +stable-x86_64-pc-windows-gnu check --target x86_64-unknown-linux-musl` rc=0，证明 `process.rs` 全量及各 unix cfg 分支为 linux target 正确编译（含 `libc::syslog` 可变参数调用、`libc::kill`、`std::os::unix::fs` API）。完整 crate 交叉编译留待 Task 18 的 OpenWrt SDK。
+- 未新增外部 crate（仅 std + 已有 `libc`）；全部新文件行尾 LF（Python 字节统计 CRLF=0 / loneCR=0）。
+
+后续：Task 3 起各业务模块通过 `crate::system::*` 接入，具体迁移在对应任务进行。

@@ -38,6 +38,7 @@ mod sms;
 mod sms_store;
 mod state;
 mod state_cfg;
+mod system;
 mod timerpush;
 mod transport;
 mod urc;

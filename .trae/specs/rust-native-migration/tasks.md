@@ -2,7 +2,8 @@
 
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
-> 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。当前全部 `pending`，待用户审批后启动。
+> 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
+> 进度：Task 1 Spike、Task 2 system 骨架已完成（见各任务「完成情况」与汇总表）；Task 3 起按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 
 ## 依赖与阶段总览
@@ -36,6 +37,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：libubus 最小程序交叉编译通过并能 ubus call。证据：日志。
   - rule：ucode-mod-ubus 调用语法经实机确认。证据：命令输出。
 - **依赖**：无（最先做）。
+- **完成情况**：已完成。结论见审计文档 §13。关键决策：ubus IPC 用 `ubus` crate（纯 Rust，BSD-2-Clause）、UCI 用 `libuci-sys`（MIT/Apache-2.0）、8765 TCP 服务可安全移除、ucode-mod-ubus 采用 `import { connect }` 语法。选型均过 cargo-deny 许可证白名单。
 - **阻塞条件**：若 libuci/libubus 不可链接 → 暂停，上报并启用回退（纯 Rust ubus 协议 / 极薄 CLI 封装并标注），不得硬上。
 
 ## Task 2: 建立 system 抽象层骨架与文件/进程/日志模块
@@ -52,6 +54,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`cargo clippy --all-targets -- -D warnings` 零警告。证据：输出。
   - rule：原子替换在目标文件存在/不存在/权限错误下行为正确。证据：单测。
 - **依赖**：Task 1（确认工具链）。
+- **完成情况**：已完成。新建 `src/rust/src/system/{mod,filesystem,process,logging}.rs`，`main.rs` 接入 `mod system`。`process.rs` 及各 unix 分支门控 `#[cfg(target_os = "linux")]`，Windows 宿主下不编译。验证：本机 `cargo test --locked` 405 passed / 2 ignored / 0 failed（基线 393，+12）；`cargo clippy --all-targets -- -D warnings` 零警告；另以 `x86_64-unknown-linux-musl` target 的无 C 依赖 scratch 校验 Linux 分支类型检查通过（完整 crate 交叉编译属 Task 18，本机缺 `x86_64-linux-musl-gcc`）。未新增外部 crate（仅 std + 已有 `libc`），文件行尾全 LF。
 
 ## Task 3: UCI 原生绑定与统一 API
 
@@ -268,8 +271,8 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 
 | Task | 状态 | 优先级 | 依赖 |
 |---|---|---|---|
-| 1 Spike | pending | high | — |
-| 2 system 骨架 | pending | high | 1 |
+| 1 Spike | completed | high | — |
+| 2 system 骨架 | completed | high | 1 |
 | 3 UCI 原生 | pending | high | 1,2 |
 | 4 迁移 uci 调用 | pending | high | 3 |
 | 5 e2e 适配 | pending | high | 3 |
