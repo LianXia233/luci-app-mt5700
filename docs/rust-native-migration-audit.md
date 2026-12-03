@@ -317,7 +317,7 @@
 | 领域 | 现状 | 推荐原生接口 | 说明 |
 |---|---|---|---|
 | UCI 读写 | `Command::new("uci")` | **libuci FFI**（OpenWrt 自带 `libuci`，Rust 侧用 `bindgen` 生成或手写 `extern "C"` 绑定；或评估 `uci` crate） | 支持 section/option/list/get/set/add_list/del/commit；与现有 `/etc/config` 语义完全兼容；测试期支持配置目录覆盖 |
-| ubus 调用/注册 | `Command::new("ubus")`（init.d）/ 无（后端） | **libubus FFI**（OpenWrt `libubus`） | 后端注册 ubus 对象（替换 TCP/nc）；调用 netifd/procd/fw4；异步封装避免阻塞 Tokio |
+| ubus 调用/注册 | `Command::new("ubus")`（init.d）/ 无（后端） | **纯 Rust `ubus` crate**（v0.99.0，BSD-2-Clause），不引入 libubus FFI | 后端 `Connection::add_object` 注册 ubus 对象（替换 TCP/nc）；客户端 `call` 调 netifd/procd/fw4；Tokio 异步 IO 适配避免阻塞；Linux-only（`#[cfg(target_os = "linux")]`），详见 §13 |
 | 网络接口/地址/路由 | init.d 经 `ubus call network.interface.* status` + `ip`? | **rtnetlink**（`rtnetlink` crate 或 `netlink-sys` 直连 `NETLINK_ROUTE`）+ ubus 订阅 netifd 事件 | 枚举接口、读 v4/v6 地址、路由、默认路由、上下线监听；**配置修改仍走 ubus 让 netifd 执行**，不绕过 netifd |
 | USB/串口热插拔 | hotplug 脚本 + sysfs 扫描 | **`NETLINK_KOBJECT_UEVENT`**（`netlink` crate）+ sysfs 全量扫描 | 启动全量扫描 + 运行期事件监听 + 丢失补偿（定时重扫）+ 去重 + 异常恢复 |
 | sysfs/procfs 读 | init.d `cat`/`readlink`；Rust `std::fs` | 统一 `system::sysfs`/`system::procfs` 模块（`std::fs`/`tokio::fs`） | 消除 Shell cat/readlink；Rust 侧已有直接读，收敛到统一模块 |
@@ -329,7 +329,7 @@
 | ucode 读 UCI | `fs.popen(uci)` | **ucode-mod-uci**（已确认安装） | |
 | ucode 枚举 sysfs | `fs.popen("/bin/sh -c ...")` | **ucode fs 模块**（readdir/readlink/readfile）+ ucode-mod-rtnl | |
 
-依赖引入风险：`libuci`/`libubus` 是 C 库，OpenWrt SDK 交叉编译需确保头文件与链接库可用（通常随 `uci`/`ubus` 包的 dev 变体）；`rtnetlink`/`netlink` 是纯 Rust crate，需过 cargo-deny 许可证审查。
+依赖引入风险：`libuci` 是 C 库，OpenWrt SDK 交叉编译需确保头文件与链接库可用（设 `UCI_DIR=$(STAGING_DIR)/usr`，随 `uci` 包 dev 变体），链接性待 CI 验证（§13.4）；`ubus` / `rtnetlink` / `netlink` 是纯 Rust crate，已过 cargo-deny 许可证审查（§13.2），无需 C 链接。
 
 ---
 
@@ -378,8 +378,8 @@
 2. **libuci 配置目录覆盖**：后端是否接受 `MT5700_UCI_DIR` 环境变量指向测试配置根？用于 e2e 与单元测试，不影响生产。
 3. **默认配置承载**：ship `/etc/config/mt5700d` 默认文件（Makefile 安装）+ uci-defaults 兜底，还是纯后端 `init-defaults` 子命令？前者更符合 OpenWrt 习惯。
 4. **hotplug 脚本去留**：Rust 监听 uevent 后，hotplug 脚本是完全删除还是保留为「uevent 丢失补扫」的最薄触发器？倾向保留最简胶水（1-2 行）防极端情况。
-5. **TCP RPC 服务去留**：迁移到 ubus 后，后端的 8765 TCP 服务是否完全移除？需确认无其它外部消费者（如第三方脚本直连）。
-6. **libubus 异步封装**：是否引入/自研异步 libubus 绑定，还是同步 FFI + `spawn_blocking`？后者实现成本低但占用阻塞线程池；需评估并发量。
+5. **TCP RPC 服务去留**：**已收敛（§13.1）** —— 实机只读确认 8765 无包外消费者（监听仅 `mt5700d`，连接全是 rpcd ucode→nc 产生的 `TIME_WAIT`，磁盘引用仅本包文件），迁移到 ubus 后可安全移除 TCP 服务。前端 `websocket_port` 兼容面归入 Task 11。
+6. **ubus 封装方式**：**已收敛（§13.3）** —— 采用纯 Rust `ubus` crate（v0.99.0），不引入 libubus FFI；`Connection<T: IO>` 用 Tokio 异步 IO 适配，避免阻塞工作线程。
 
 ---
 
@@ -387,3 +387,52 @@
 
 - 逐调用点行号明细（Rust 与 Ucode 全部命中，含 15 个 RPC 方法逐方法参数/读写属性、popen B1–B5 分类、改造优先级）：[`docs/rust-native-migration-audit-appendix.md`](file:///C:/Users/LX233/Documents/Trae-CN/temp_20261203_01/luci-app-mt5700/docs/rust-native-migration-audit-appendix.md)。
 - 实机巡检原始输出：本报告 §2 已摘录关键项（全程只读，未写入设备）。
+
+---
+
+## 13. Spike 结论（Task 1 可用性验证，2026-12-03）
+
+> 验证方式：实机只读（SSH paramiko，密码仅走环境变量，不落盘不回显，未写入设备）+ 本机 cargo / cargo-deny 编译验证。OpenWrt SDK 交叉编译链接性留待 CI（本地无 SDK），见 §13.4。
+
+### 13.1 实机只读验证（192.168.88.1，ImmortalWrt aarch64）
+
+**ucode→ubus 调用语法（已实证可用）**：
+
+- `ucode-mod-ubus` 已安装且可加载：`require("ubus")` 返回 object。
+- 正确调用范式（与设备上 `/usr/share/ucode/luci/dispatcher.uc` 一致）：
+  ```
+  import { connect } from "ubus";
+  const u = connect();
+  const r = u.call("network.interface", "status", { interface: "loopback" });
+  // 实测返回 up=true proto=static
+  ```
+- 也可 `require("ubus").connect()` 后在返回的连接上 `.call()`；独立 `ucode -e` 下 `import` 形式最稳。rpcd 插件运行时可能注入全局 `ubus`（LuCI 控制器直接用 `ubus.call(...)`），实施时按 mt5700.uc 的加载上下文二选一。
+- 对照：`ubus call mt5700 qq_bind_status`（CLI）返回合法 JSON，证明 ubusd + `mt5700` 对象 IPC 正常。
+- 结论：后端注册 ubus 对象后，ucode 可用 `ucode-mod-ubus` 直接调用，**消除 nc / TCP / 临时文件可行**。
+
+**8765 TCP 服务消费者（已确认无外部消费者）**：
+
+- 监听方：仅 `mt5700d`（pid 7850），`127.0.0.1:8765 LISTEN`。
+- 连接方：观测到的连接全是 `TIME_WAIT`，数量与本次测试发起的 `ubus call` 次数一一对应（每次经 rpcd ucode → nc → 8765 产生一条），无持久 ESTABLISHED 外部连接。
+- 磁盘引用（`find` 遍历脚本/配置目录）：仅本包文件 —— `/usr/share/rpcd/ucode/mt5700.uc`、`/www/luci-static/resources/mt5700d/config-connection.js`（前端「RPC 端口」配置字段，默认 8765）、`/etc/config/mt5700d`（`websocket_port`，本包持有）。`utils/color.global.js` 命中的 8765 是压缩 JS 内的数字巧合，非端口引用。
+- 结论：**8765 无包外消费者**，迁移到 ubus 后可安全移除 TCP 服务。前端 `websocket_port` 配置项与 `config-connection.js` 端口字段属于兼容面，迁移时保留 UCI 键（标注废弃）或一并清理，归入 Task 11 决策。
+
+### 13.2 依赖选型与本地验证
+
+| 领域 | 选型 | 版本 | crate 许可证 | 本地验证 |
+|---|---|---|---|---|
+| UCI FFI | `libuci-sys` | 1.0.5 | MIT OR Apache-2.0 | 全套 libuci FFI 函数（含 `uci_set_confdir` / `uci_set_savedir`，支持配置根覆盖，匹配 spec 的 `MT5700_UCI_DIR` 设想）；本机 Windows vendored 构建因捆绑 libubox 的旧 CMake 策略失败（非根本性问题，见 §13.3） |
+| ubus | `ubus`（纯 Rust） | 0.99.0 | BSD-2-Clause | 纯 Rust 实现，含 `Connection::add_object` 注册服务端对象 + 客户端 `call` + serde blob 编解码；**已实证为 `aarch64-unknown-linux-musl` 目标编译通过**（`cargo check`） |
+
+**cargo-deny 许可证审计**：用仓库 `deny.toml` 对两 crate 及其传递依赖运行 `cargo deny check licenses / sources / bans` —— `sources` 与 `bans` 全绿；`licenses` 仅因临时验证包自身未声明 license 报错，**所有第三方 crate 许可证均在白名单内**（MIT / Apache-2.0 / BSD-2-Clause 等）。本机 rsproxy 镜像被 cargo-deny 正确解析为官方 crates.io 索引，无误报。
+
+### 13.3 关键决策与收敛
+
+1. **ubus 改用纯 Rust `ubus` crate，不引入 libubus FFI**（更新 §9 原选型）：避免 libubus 的 C 库链接与 blobmsg FFI 复杂度；纯 Rust 交叉编译干净；`Connection<T: IO>` 泛型在 Tokio 下可用异步 IO 适配。开放问题 §12.6（libubus 异步封装）据此收敛为「用纯 Rust ubus crate + Tokio 异步适配」。
+2. **`libuci-sys` 与 `ubus` 均门控为 Linux-only**：`ubus` 依赖 `std::os::unix::net`（Unix socket），Windows 不编译；`libuci-sys` 生产走 SDK `UCI_DIR=$(STAGING_DIR)/usr` 动态链接系统 libuci / libubox（不开 vendored / cmake）。在 `Cargo.toml` 用 `[target.'cfg(target_os = "linux")'.dependencies]` 声明，`system::uci` / `system::ubus` 模块加 `#[cfg(target_os = "linux")]`。这样 Windows 本地 `cargo test` 基线不破，uci / ubus 单测在 Linux CI 运行（符合 ubus / UCI 本就是 Linux 专属的事实）。
+3. **libuci 与项目 GPL-3.0-only 的组合合规**：生产动态链接 OpenWrt 系统自带的 libuci.so（GPL-2.0 系核心系统库），适用 GPL-3.0 第 1 节系统库例外，是 OpenWrt 包链接 libuci 的标准做法；Rust 绑定 crate 本身为 MIT / Apache-2.0。本机 vendored 静态编译（含 GPL-2.0 C 源码）仅用于开发期，不随分发产物输出。需在 Task 3 落地时于第三方依赖审计中记录此结论（AGENTS.md §6）。
+
+### 13.4 待 CI 验证（Task 1 残留项）
+
+- `libuci-sys` 在 OpenWrt SDK 内的动态链接：设 `UCI_DIR=$(STAGING_DIR)/usr` 后能否交叉编译链接通过、运行时能否 `uci_load` 读 `/etc/config/mt5700d`。**本地无 SDK，无法验证**；将在 Task 3 首次把 `libuci-sys` 加入真实 crate 并推送后，由 `.github/workflows/build-openwrt.yml` 的 SDK 构建证明。若失败，回退方案：手写最小 `extern "C"` FFI（仍链接系统 libuci）或保留极薄 `uci` CLI 封装并标注（spec 已列为允许回退）。
+- `ubus` 纯 Rust 实现与 ImmortalWrt ubusd 的 wire 协议兼容性：本机编译通过不等于协议层完全互通；Task 5 注册 ubus 对象后在实机验证 `ubus list` / `ubus call` 与 ucode 调用端到端打通。
