@@ -607,3 +607,32 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 协议层另有假 ubusd 测试覆盖 ADD_OBJECT、INVOKE、参数嵌套编解码、DATA/STATUS 回包与方法表完整性。
 
 **遗留**：ucode-mod-ubus 的实际调用与 LuCI 前端全量回归在 Task 15 进行；ImmortalWrt 实机 ubusd 版本差异留到 Task 19 实机回归最终确认。
+
+### 14.6 Task 8：网络原生模块（代码与等价环境验证完成，实机对照待 Task 19）
+
+新增：
+
+- `src/rust/src/system/network.rs`：跨平台 UCI 文本/接口顺序、WAN/LAN 区域归属、`@` 别名、USB 网卡与 sysfs 计数器、netifd 地址 JSON 判定。提供 `iface_device_name`（单层别名 + USB 回退）、`resolve_ifaces`、`direct_ifaces_for_device`（`modem_direct_ifaces`）、`alias_ifaces_of`、`dns_direct_ifaces`、`iface_in_wan_zone` 与 `load_interface_context`。
+- `src/rust/src/system/route.rs`（Linux-only）：直接使用 `NETLINK_ROUTE` 与稳定的 `ifinfomsg` / `ifaddrmsg` / `rtmsg` ABI 做只读 dump 和多播事件订阅；不发 `RTM_NEW/SET/DEL`，不绕过 netifd 修改状态。提供 `NetworkSnapshot::{query,query_async}`、`default_route` / `default_route_in_table`、`RouteEventMonitor`，以及经 ubus 的 `netifd_interface_has_address`。
+- `usage.rs` 删除重复的 UCI/zone/别名/USB/sysfs 实现，改为复用 `system::network`；原有 WAN 选口优先级、LAN 排除与计数器归零处理不变。
+
+**关键决策与失败修正**：
+
+1. 初版使用 `netlink-packet-route` 整包解析，在当前 5.15 宿主上被新内核 `IFLA_DEVLINK_PORT` 的长度变化触发“整条 link 消息解析失败”。改为只解析本任务需要的固定头与 NLA，未知/异常属性按长度跳过；不会因无关新属性丢失接口名、flags、MTU、地址或路由。
+2. `RTM_GET*` dump 的对象以对应 `RTM_NEW*` 返回，消息过滤已按此修正；dump 序号、`NLM_F_DUMP_INTR`、`NLMSG_DONE/ERROR` 均校验，被并发修改打断时最多重试 2 次。
+3. 默认路由的 `default_route` 明确限定 main 表（254），其他策略表用 `default_route_in_table`；支持省略 RTA_DST 的 `::/0` 与多路径 nexthop。
+4. netifd 地址判断严格对齐原 Shell：只接受 `ipv4-address` / `ipv6-address` 数组中的对象元素，不以 `up=true` 或字符串/ null 代替；ubus `NOT_FOUND` 映射为“接口不存在、无地址”，超时/传输/JSON 错误仍返回失败，避免把 IPC 故障误报为未取址。
+5. 事件流不声称“零丢失”：netlink 无续传游标。`ENOBUFS`、`NLMSG_OVERRUN`、解析缺口、socket 重连和消费者队列满都会产生 `Resync`，由调用方全量查询。队列上限 64；socket 失效后按 100 ms–5 s 退避重建；`poll` 每 200 ms 检查停止标志，`Drop` join。
+6. UCI 直接读取沿用 `show_text`，确保匿名 firewall zone 与 `@interface[N]` 键和 `interface_names_in_order` 使用同一套名称；设备名用于 sysfs 前拒绝 `/`、NUL、`.`、`..`，UCI 逻辑接口名仍限制为 `[A-Za-z0-9_]`。
+7. 仅新增 `netlink-sys 0.9.0`（MIT），传递依赖 `bytes` / `log` / `libc` 均已在图中；未引入第二套异步 executor，也不链接 `libnl` / `libmnl` / `libuci` / `libubus`。
+
+**验证证据（2026-12-04，当前 Linux 容器 + Windows GNU/Wine）**：
+
+- Linux：`cargo test --locked -- --skip atomic_write_preserves_target_on_permission_error` **478 passed / 0 failed / 2 ignored / 1 filtered**。被过滤的既有权限测试在 root 下会因 `CAP_DAC_OVERRIDE` 使只读目录仍可写；同一测试以 `nobody`（uid 65534）单独运行 **1 passed**。这不是本次网络改动引入的失败，也未通过删除/弱化断言处理。
+- Windows：`x86_64-pc-windows-gnu` 测试二进制经 Wine 实际运行 **439 passed / 0 failed / 2 ignored**；`cargo clippy --target x86_64-pc-windows-gnu --all-targets -D warnings` 零告警。Linux clippy 同样零告警。
+- 实时 rtnetlink 对照：当前宿主返回 `lo` / `eth0`、IPv4 地址与默认路由；`realtime_matches_ip_json_when_ip_is_available` 与 `ip -j address`、`ip -j route show table main` / `ip -6 -j route show table main` 比较接口数、ifindex/name、MTU、UP/LOWER_UP、地址/前缀、默认路由存在性、gateway 与 device，全部通过。当前宿主无 IPv6 默认路由；IPv6 `::/0`、未知 NLA 与多路径由构造二进制报文测试覆盖。
+- 假 ubusd 按真实 wire 协议验证 netifd 地址对象、`NOT_FOUND` 与非法接口名；事件监听验证初始 `Resync` 与停止 join。
+- `cargo deny --config ../../deny.toml check licenses sources bans`：**licenses ok / sources ok / bans ok**（仅有既存的未遇许可证白名单 warning）。
+- mock-modem e2e **41/41**；`tests/static-check.js` 5 项、i18n 与全部 `tests/*-test.js` 通过；改动文件 LF=100%、CRLF/loneCR/NUL 均为 0。
+
+**未关闭验收**：尚未在 ImmortalWrt/OpenWrt 实机上对照 `ubus call network.device status`、`ubus call network.interface.<iface> status`、v4/v6 默认路由及 USB 模组网口。当前只有等价 Linux 内核与假 ubusd 证据，因此 Task 8 在任务表中保持 `in_progress`，实机对照归入 Task 19；Task 9 可以复用这些 API，但不得把实机项描述为已完成。

@@ -963,11 +963,6 @@ mod tests {
     }
 
     #[derive(serde::Serialize)]
-    struct FakeStatus {
-        up: bool,
-    }
-
-    #[derive(serde::Serialize)]
     struct FakeEvent {
         up: bool,
     }
@@ -1076,7 +1071,13 @@ mod tests {
                             write_status(&mut stream, hdr.sequence, 7, 0);
                         }
                         UbusCmdType::INVOKE => {
-                            let payload = ::ubus::to_blob(&FakeStatus { up: true }).expect("blob");
+                            // 带一个 IPv4 地址，供 netifd 地址判定测试复用；
+                            // 其他调用只检查 up=true，不受额外字段影响。
+                            let status = serde_json::json!({
+                                "up": true,
+                                "ipv4-address": [{"address": "10.0.0.2", "mask": 24}]
+                            });
+                            let payload = ::ubus::json_to_blob(&status.to_string()).expect("blob");
                             let mut buf = [0u8; 256];
                             let mut builder = BlobBuilder::from_bytes(&mut buf);
                             builder
@@ -1161,6 +1162,41 @@ mod tests {
         let server = spawn_fake(listener, 1, 1, UbusStatus::NOT_FOUND.value());
         let mut client = UbusClient::connect_path(&path).expect("connect");
         assert_eq!(client.lookup("absent"), Err(UbusError::NotFound));
+        drop(client);
+        server.join().expect("fake server");
+    }
+
+    #[test]
+    fn netifd_address_check_uses_ubus_status_and_not_found() {
+        let (_dir, path, listener) = temp_socket();
+        let server = spawn_fake(listener, 1, 2, 0);
+        let mut client = UbusClient::connect_path(&path).expect("connect");
+        assert!(
+            crate::system::route::netifd_interface_has_address(&mut client, "MT5700M")
+                .expect("status")
+        );
+        drop(client);
+        server.join().expect("fake server");
+
+        // NOT_FOUND 必须映射为“接口不存在/无地址”，而不是 IPC 故障。
+        let (_dir, path, listener) = temp_socket();
+        let server = spawn_fake(listener, 1, 1, UbusStatus::NOT_FOUND.value());
+        let mut client = UbusClient::connect_path(&path).expect("connect");
+        assert!(
+            !crate::system::route::netifd_interface_has_address(&mut client, "missing")
+                .expect("not found means no address")
+        );
+        drop(client);
+        server.join().expect("fake server");
+
+        // 名称校验发生在连接/请求之前；非法路径不能拼进 ubus 对象名。
+        let (_dir, path, listener) = temp_socket();
+        let server = spawn_fake(listener, 1, 0, 0);
+        let mut client = UbusClient::connect_path(&path).expect("connect");
+        assert!(matches!(
+            crate::system::route::netifd_interface_has_address(&mut client, "../bad"),
+            Err(UbusError::Invalid(_))
+        ));
         drop(client);
         server.join().expect("fake server");
     }

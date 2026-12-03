@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 起按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 
 ## 依赖与阶段总览
@@ -130,6 +130,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：枚举结果与 `ubus call network.device status`/`ip addr` 一致（实机对照）。证据：对照输出。
   - rule：默认路由识别正确（v4/v6）。证据：单测/实机。
 - **依赖**：Task 1, Task 2。新增 crate 需先过 cargo-deny（Task 1 范围或前置）。
+- **完成情况**：代码完成，实机验收项待 Task 19（2026-12-04）。新增 `system/network.rs`（跨平台纯逻辑 + sysfs）与 `system/route.rs`（Linux-only rtnetlink）：接口/地址/路由查询、main 与指定表默认路由、link/address/route 事件、启动/重连/溢出后的 `Resync`；提供 `iface_device_name`、`iface_has_address`（netifd ubus）、`resolve_ifaces`、`dns_direct_ifaces`、`modem_direct_ifaces`、`alias_ifaces_of` 与 WAN 归属判定。`usage.rs` 已复用 zone/别名/USB/sysfs 计数逻辑，原选口优先级不变。新增 `netlink-sys 0.9.0`（MIT），cargo-deny licenses/sources/bans 全过并登记第三方说明。验证：Linux 478 项通过 + 1 个 root 下需过滤的权限用例在 `nobody` 下单独通过（合计 479 项）、Windows/Wine 439 项通过、双端 clippy 零告警、mock e2e 41/41、全部 Node/static-check 通过；真实宿主 rtnetlink 与 `ip -j address/route` 的 links/地址/MTU/flags/v4 默认路由逐项一致，IPv6/多路径由构造报文测试覆盖。**尚未在 OpenWrt 上对照 `ubus call network.device status`、v4/v6 默认路由与 netifd 状态，故 Task 8 保持 in_progress，不提前记为 completed。**
 
 ## Task 9: USB/串口 uevent 监听与设备管理
 
@@ -243,8 +244,8 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 
 - **优先级**：high
 - **映射 AC**：R-6
-- **目标**：目标架构（aarch64）交叉编译成功，生成可安装 APK/IPK；新增 libuci/libubus 依赖在打包中正确声明。
-- **工作**：更新 `src/Makefile`/顶层 `Makefile` 链接与依赖；`scripts/sdk-build.sh` 若需调整；构建产物校验（二进制含预期符号、可在设备运行）。
+- **目标**：目标架构（aarch64）交叉编译成功，生成可安装 APK/IPK；正确声明系统既有的 ubusd/netifd/fw4 等运行组件。
+- **工作**：更新 `src/Makefile`/顶层 `Makefile` 的构建与运行依赖；`scripts/sdk-build.sh` 若需调整；构建产物校验（二进制含预期符号、可在设备运行）。**文档修正（2026-12-04）**：UCI 与 ubus 均已改为纯 Rust，不链接 libuci/libubus，也不存在这两个 C 库的链接依赖；不得再把“声明新增 libuci/libubus 依赖”写入实施步骤。
 - **TR**：
   - rule：SDK 交叉编译 rc=0；APK/IPK 生成；设备安装成功且服务启动。证据：构建+安装日志。
 - **依赖**：Task 2–Task 16 基本完成。
@@ -283,7 +284,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 5 e2e 适配 | completed | high | 3 |
 | 6 ubus 原生 | completed | high | 1,2 |
 | 7 后端注册 ubus | completed（后端侧；前端切换随 Task 15） | high | 6 |
-| 8 网络原生 | pending | medium | 1,2 |
+| 8 网络原生 | in_progress（代码/等价环境验证完成；OpenWrt 实机对照随 Task 19） | medium | 1,2 |
 | 9 USB/串口 uevent | pending | high | 2,8 |
 | 10 防火墙 | pending | medium | 3,6 |
 | 11 init.d 业务迁移 | pending | high | 2–10 |

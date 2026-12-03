@@ -151,105 +151,14 @@ pub struct UsageState {
     pub last_flash: i64,
 }
 
-/// 读单个字节计数器；失败返回 `None`（不静默补 0，避免算出假增量）。
-fn read_counter(path: &str) -> Option<u64> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    raw.trim().parse::<u64>().ok()
-}
+use crate::system::network::{
+    bound_outside_lan, lan_devices, net_class_root, netdev_counter_usable_at,
+    parse_uci_show, read_netdev_counter_at, resolve_netdev, usb_netdev, zone_ifaces,
+};
 
 /// 网卡是否存在且计数器可读。
 fn netdev_usable(dev: &str) -> bool {
-    !dev.is_empty()
-        && std::path::Path::new(&format!("/sys/class/net/{dev}/statistics/rx_bytes")).exists()
-}
-
-/// 解析 `uci show` 取值：标量 `'eth2'`、列表 `'a' 'b'` 都还原成逐项 token。
-///
-/// 这一层是纯字符串处理，与平台无关，可在 Windows / macOS 上直接跑单测；
-/// 真正读 sysfs 的部分只在 OpenWrt 设备侧调用。
-fn uci_values(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = raw
-        .split('\'')
-        .enumerate()
-        .filter(|(i, _)| i % 2 == 1)
-        .map(|(_, s)| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if out.is_empty() {
-        // 少数版本对标量值不带引号，按空白取首项即可
-        if let Some(v) = raw.split_whitespace().next() {
-            out.push(v.to_string());
-        }
-    }
-    out
-}
-
-/// `section -> option -> values`，由一次 `uci show <pkg>` 的输出解析而来。
-type UciShow = std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>;
-
-fn parse_uci_show(text: &str) -> UciShow {
-    let mut out = UciShow::new();
-    for line in text.lines() {
-        let Some((key, raw)) = line.split_once('=') else {
-            continue;
-        };
-        let mut parts = key.splitn(3, '.');
-        let (Some(_pkg), Some(section), Some(option)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        out.entry(section.to_string())
-            .or_default()
-            .insert(option.to_string(), uci_values(raw));
-    }
-    out
-}
-
-/// 取指定防火墙区域（`wan` / `lan`）登记的逻辑接口名，顺序稳定。
-fn zone_ifaces(cfg: &UciShow, zone: &str) -> Vec<String> {
-    let mut sections: Vec<&String> = cfg
-        .iter()
-        .filter(|(_, opts)| {
-            opts.get("name")
-                .and_then(|v| v.first())
-                .map(|s| s.as_str())
-                == Some(zone)
-        })
-        .map(|(sec, _)| sec)
-        .collect();
-    // HashMap 迭代顺序不稳定，按 section 名排序以保证结果可复现
-    sections.sort();
-
-    let mut out = Vec::new();
-    for sec in sections {
-        if let Some(list) = cfg.get(sec).and_then(|o| o.get("network")) {
-            for name in list {
-                if !out.contains(name) {
-                    out.push(name.clone());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 逻辑接口 → 物理网卡；`@alias` 递归解析（最多 4 层，防配置成环）。
-fn resolve_netdev(iface: &str, net: &UciShow) -> Option<String> {
-    let mut cur = iface.to_string();
-    for _ in 0..4 {
-        let opts = net.get(&cur)?;
-        let dev = opts
-            .get("device")
-            .or_else(|| opts.get("ifname"))
-            .and_then(|v| v.first())?;
-        if let Some(alias) = dev.strip_prefix('@') {
-            cur = alias.to_string();
-            continue;
-        }
-        return Some(dev.clone());
-    }
-    None
+    netdev_counter_usable_at(&net_class_root(), dev)
 }
 
 /// LAN 侧网卡判定：硬排除 `br-lan` / VLAN 子接口 / `lo`，以及 LAN 区域解析出的网卡。
@@ -258,39 +167,6 @@ fn is_lan_side(dev: &str, lan_devs: &std::collections::HashSet<String>) -> bool 
         || LAN_EXCLUDED.contains(&dev)
         || LAN_EXCLUDED_PREFIXES.iter().any(|p| dev.starts_with(p))
         || lan_devs.contains(dev)
-}
-
-/// 挂在 USB 总线上的模组网卡（口径与 init.d 的 `detect_usb_netdev` 一致）。
-///
-/// 只判定「是不是 USB 网卡」，不假定任何具体网卡名。
-fn usb_netdev() -> Option<String> {
-    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .ok()?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "lo" && !n.starts_with("br-"))
-        .collect();
-    names.sort();
-    names.into_iter().find(|name| {
-        std::fs::canonicalize(format!("/sys/class/net/{name}/device"))
-            .map(|p| p.to_string_lossy().contains("usb"))
-            .unwrap_or(false)
-    })
-}
-
-/// 网卡是否被「非 LAN 区域」的 network 接口绑定。
-///
-/// 只在「WAN 区域候选全无」的兜底路径里，用来确认 USB 网卡确实位于 WAN 侧。
-fn bound_outside_lan(netdev: &str, net: &UciShow, lan_ifaces: &[String]) -> bool {
-    net.iter().any(|(section, opts)| {
-        if lan_ifaces.contains(section) {
-            return false;
-        }
-        opts.get("device")
-            .or_else(|| opts.get("ifname"))
-            .map(|v| v.iter().any(|d| d == netdev))
-            .unwrap_or(false)
-    })
 }
 
 /// 选出流量统计用的唯一物理网卡：**只认 WAN 区域，绝不回退 LAN / br-lan**。
@@ -312,10 +188,7 @@ fn select_wan_netdev(
     let net = parse_uci_show(net_text);
 
     let lan_ifaces = zone_ifaces(&fw, "lan");
-    let lan_devs: std::collections::HashSet<String> = lan_ifaces
-        .iter()
-        .filter_map(|i| resolve_netdev(i, &net))
-        .collect();
+    let lan_devs = lan_devices(&net, &lan_ifaces);
 
     let mut wan_ifaces = zone_ifaces(&fw, "wan");
     if wan_ifaces.is_empty() {
@@ -358,7 +231,7 @@ fn select_wan_netdev(
     if let Some(usb_dev) = usb {
         if !is_lan_side(usb_dev, &lan_devs)
             && usable(usb_dev)
-            && bound_outside_lan(usb_dev, &net, &lan_ifaces)
+            && bound_outside_lan(&net, usb_dev, &lan_ifaces)
         {
             return Some(usb_dev.to_string());
         }
@@ -495,9 +368,9 @@ fn read_counters_netdev_blocking() -> Option<(String, u64, u64)> {
             return None;
         }
     };
-    let base = format!("/sys/class/net/{dev}/statistics");
-    let rx = read_counter(&format!("{base}/rx_bytes"));
-    let tx = read_counter(&format!("{base}/tx_bytes"));
+    let root = net_class_root();
+    let rx = read_netdev_counter_at(&root, &dev, "rx_bytes");
+    let tx = read_netdev_counter_at(&root, &dev, "tx_bytes");
     match (rx, tx) {
         (Some(rx), Some(tx)) => Some((dev, rx, tx)),
         _ => {
