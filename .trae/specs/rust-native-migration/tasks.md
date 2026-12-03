@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现已完成（见各任务「完成情况」与汇总表）；Task 4 起按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定已完成（见各任务「完成情况」与汇总表）；Task 7 起按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 
 ## 依赖与阶段总览
@@ -106,6 +106,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：能调用 `network.interface.MT5700M status` 并解析（实机/模拟）。证据：测试。
   - rule：ubus 断连后自动重连且不泄漏任务。证据：审查 + 断开重连测试。
 - **依赖**：Task 1, Task 2。
+- **完成情况**：已完成。`src/rust/src/system/ubus.rs` 用纯 Rust `ubus` crate（BSD-2-Clause，无 C 依赖）实现：同步 `UbusClient`（连接/lookup/call/带超时 call/wait_for/ping/reconnect/listen）、异步 `AsyncUbus`（专用工作线程 + oneshot，空闲退出、`Drop` join）、`EventMonitor`（事件经 tokio mpsc 投递，断连按指数退避重连，`Drop` 关闭控制流唤醒阻塞读）。socket 路径默认 `/var/run/ubus/ubus.sock`，可用 `MT5700_UBUS_SOCKET` 覆盖。传输错误只丢弃连接、不重放已发出的请求（避免 netifd/fw4 非幂等动作执行两次）。新增测试 5 项（假 ubusd：调用往返、断连后自动重连、NOT_FOUND 映射、工作线程无泄漏退出、事件投递与及时停止）。验证：Windows 425 通过（模块 Linux-only 不参与编译）、Linux 451 通过（+5）、双端 clippy 零告警、Linux mock e2e 41/41、static-check 5 项与全部 Node 测试通过。与真实 ubusd 的端到端验证留待 Task 7 注册对象后一并实机回归。
 
 ## Task 7: 后端注册 ubus 对象（替换 TCP+nc 通道）
 
@@ -277,9 +278,9 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 1 Spike | completed | high | — |
 | 2 system 骨架 | completed | high | 1 |
 | 3 UCI 原生 | completed | high | 1,2 |
-| 4 迁移 uci 调用 | pending | high | 3 |
-| 5 e2e 适配 | pending | high | 3 |
-| 6 ubus 原生 | pending | high | 1,2 |
+| 4 迁移 uci 调用 | completed | high | 3 |
+| 5 e2e 适配 | completed | high | 3 |
+| 6 ubus 原生 | completed | high | 1,2 |
 | 7 后端注册 ubus | pending | high | 6 |
 | 8 网络原生 | pending | medium | 1,2 |
 | 9 USB/串口 uevent | pending | high | 2,8 |

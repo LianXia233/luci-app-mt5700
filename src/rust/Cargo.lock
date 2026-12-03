@@ -507,6 +507,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "ubus",
  "ureq",
 ]
 
@@ -927,6 +928,17 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ubus"
+version = "0.99.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "886e51b1d393018bc7d3298d2954d6ac959183f17cdcdea6d1c85163381a6ddf"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "unicode-ident"

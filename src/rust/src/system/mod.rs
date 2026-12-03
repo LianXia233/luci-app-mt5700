@@ -16,6 +16,9 @@ pub mod uci;
 #[cfg(target_os = "linux")]
 pub mod process;
 
+#[cfg(target_os = "linux")]
+pub mod ubus;
+
 #[cfg(test)]
 pub mod test_support {
     //! 跨平台测试支撑：临时目录（不依赖 tempfile crate）。

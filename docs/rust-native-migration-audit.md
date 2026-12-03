@@ -535,3 +535,42 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - `sh tests/mock-modem/run-e2e.sh`：**41/41 通过**，后端从 `MT5700_UCI_DIR` 注入的配置读到 127.0.0.1:20249。
 - `node tests/static-check.js`：5 项全过；`tests/*-test.js` 全过；`sh -n` 与 `shellcheck -S error` 通过。
 - 未新增 Cargo 依赖，`Cargo.lock` 未变。
+
+### 14.4 Task 6：ubus 原生绑定（已完成，2026-12-04）
+
+新增 `src/rust/src/system/ubus.rs`（仅 Linux 编译，纯 Rust，不链接 libubus）。
+
+**对外 API**：
+
+| 类型 | 能力 |
+| :--- | :--- |
+| `UbusClient` | `connect` / `connect_path` / `lookup` / `call` / `call_with_timeout` / `wait_for` / `ping` / `reconnect` / `listen`，全部同步 `&mut self` |
+| `AsyncUbus` | `spawn` / `with_socket` / `call` / `call_with_timeout` / `lookup` / `shutdown`，`Drop` 自动 join |
+| `EventMonitor` | `spawn` / `spawn_at` / `stop`，事件经 `tokio::sync::mpsc` 投递，`Drop` 自动停止 |
+| `UbusError` | `Io` / `Timeout` / `Status` / `NotFound` / `Invalid` / `Closed`，`is_transport_error()` 判定是否重连 |
+| `Backoff` | 指数退避（默认 100 ms → 2 s） |
+
+**实现要点**：
+
+1. **选型**：纯 Rust `ubus` crate 0.99（BSD-2-Clause，无 C 依赖），经 `[target.'cfg(target_os = "linux")'.dependencies]` 引入。Windows 宿主不编译该模块，本地测试基线不受影响；许可证已在 `deny.toml` 白名单内。
+2. **socket 路径**：`MT5700_UBUS_SOCKET` 环境变量 > 存在的 `/var/run/ubus/ubus.sock` 或 `/var/run/ubus.sock` > 默认前者。握手阶段设 5 s 超时，避免 ubusd 不响应时永久阻塞。
+3. **异步封装**：同步连接放在 `ubus-worker` 线程，业务侧 `await` 一个 oneshot 应答；工作线程空闲 30 s 退出循环；`Drop` / `shutdown` 发送停止消息并 join，不留悬挂任务。
+4. **重连策略**：IO 或超时错误只丢弃连接，**下一次**请求按退避重连（最多 3 次）；已发出的请求不重放，避免 netifd 配置、fw4 reload 这类非幂等动作被执行两次。
+5. **事件监听**：独立线程跑 `listen_events`，断连自动重连；控制流是连接 socket 的 `try_clone`，`Drop` 对其 `shutdown` 唤醒阻塞读。注册控制流与复查停止标志放在同一临界区，修掉了「停止信号早于注册」时 join 永久阻塞的问题。
+6. **错误映射**：`UbusStatus::NOT_FOUND` 映射为 `UbusError::NotFound`；实现 `From<UbusError> for String`，业务模块可继续用 `Result<_, String>`。
+
+**验证证据**：
+
+- Linux（WSL）`cargo test --locked`：**451 通过 / 2 ignored**（基线 446，+5）；`cargo clippy --all-targets -- -D warnings` 零告警。
+- Windows：`cargo test --locked` **425 通过 / 2 ignored**（模块 Linux-only，不参与编译）；clippy 零告警。
+- 新增 5 项测试，假 ubusd 走真实 wire 协议（HELLO / LOOKUP / INVOKE / ADD_OBJECT / SUBSCRIBE / 事件 INVOKE）：
+  - 调用往返并解析出 `{"up":true}`；
+  - 服务端关闭连接后，下一次调用自动重连成功；
+  - `NOT_FOUND` 正确映射；
+  - 工作线程在无 ubusd 时报错并在 3 s 内 join 退出（无泄漏）；
+  - 收到 `interface.up` 事件，且阻塞读中的监听线程能被 `stop` 立即唤醒。
+- 排障记录：首版事件测试在 `stop` 早于监听线程注册控制流时会永久 join；改为「注册控制流与复查停止标志同临界区」，并让测试先收到真实事件再停止。
+- `Cargo.lock` 仅新增 `ubus 0.99.0`（`serde` / `serde_json` / `thiserror` 原本已在依赖图中）。
+- Linux mock e2e **41/41**；`node tests/static-check.js` 5 项全过；全部 `tests/*-test.js` 通过。
+
+**后续**：Task 7 注册 `mt5700d` ubus 对象后，在实机用 `ubus list` / `ubus call` 验证与 ImmortalWrt ubusd 的 wire 协议互通（§13.4 遗留项）。

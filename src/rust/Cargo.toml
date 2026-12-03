@@ -24,6 +24,11 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 # 二维码矩阵生成（只要矩阵，不用它的图像/SVG 后端；零额外依赖）
 qrcodegen = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# ubus 原生访问：纯 Rust 实现（BSD-2-Clause），无 C 依赖，不链接 libubus。
+# 依赖 unix domain socket，仅 Linux 目标编译；Windows 本地测试不引入。
+ubus = "0.99"
+
 [profile.release]
 opt-level = "s"
 lto = true
