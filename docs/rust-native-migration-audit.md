@@ -490,14 +490,15 @@
 1. 解析按 libuci `file.c`：`config` / `option` / `list`、单引号与双引号、反斜杠转义、行内与整行注释、跨行引号值、`;` 分隔语句；多余参数报错（与 `uci` 严格模式一致）。
 2. 导出按 libuci `uci_export(header = false)`：每个 `config` 前留空行、列表一项一行、`'` 转义为 `'\''`。
 3. 匿名段按 `cfg%02x%04x` 命名（djbhash），与 libuci 同算法。
-4. 写入走 `system::filesystem::atomic_write`（临时文件 + rename + fsync），unix 下 chmod 0644。
-5. 载入时合并已存在的 `/tmp/.uci/<pkg>` 增量；提交后写回正文并删除该增量文件，避免丢掉 LuCI 等进程尚未提交的改动。
-6. `revert` 丢弃内存改动并重新从磁盘加载。
+4. 写入模型与 `uci` 命令行一致：`set` / `add_list` / `del_list` / `delete` 先按 libuci `uci_delta_save` 的格式把一行增量追加到 `/tmp/.uci/<pkg>`（无前缀改值、`+` 建段、`-` 删除、`|` 列表加、`~` 列表删），再改内存缓存；未提交改动对其他 UCI 消费者可见。
+5. `commit` 重新读正文、合并增量，再用 `system::filesystem::atomic_write`（临时文件 + rename + fsync）原子替换正文，unix 下 chmod 0644，最后删除空增量文件。重新读盘是必要的：LuCI 等进程可能在本进程加载后又追加了增量。
+6. `revert` 按 key 过滤增量文件（对齐 libuci `uci_filter_delta`：`pkg` 清整包、`pkg.section[.option]` 只删匹配记录），再重新加载。
 
 **验证证据**：
 
-- Windows：`cargo test --locked` **421 通过 / 2 ignored**（此前基线 405；新增 uci 16 项全部在 Windows 真实执行，不再是桩）。
-- Linux（WSL）：`cargo test --locked` **442 通过 / 2 ignored**。
+- Windows：`cargo test --locked` **424 通过 / 2 ignored**（此前基线 405；新增 uci 19 项全部在 Windows 真实执行，不再是桩）。
+- Linux（WSL）：`cargo test --locked` **445 通过 / 2 ignored**。
 - 两端 `cargo clippy --all-targets -- -D warnings` 零告警。
 - 与真实 libuci 差分：解析输出与 `uci show` 逐字节一致；写回文件经 `uci export` 与原文件一致。
+- 增量互通（双向）：把我们的 6 行增量（改值 / 建段 / 建选项 / `|` / `~` / `-`）交给上游 `uci -t <delta> commit` 消费，提交出的正文与我们的导出**逐字节相同**；反之，libuci 的 `uci set/add/delete` 生成的行（含 `-pkg.section` 无值删除、`+pkg.cfgXXXX='type'`）我们均可正确重放。
 - 未新增 Cargo 依赖，`Cargo.lock` 未变。

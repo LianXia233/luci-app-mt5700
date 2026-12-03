@@ -60,9 +60,9 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 
 - **优先级**：high
 - **映射 AC**：R-2, R-4, R-6
-- **目标**：实现 `system/uci.rs`，用 libuci FFI 提供安全 Rust API（load/get/set/add_list/del_list/del/commit/回滚），支持测试期配置目录覆盖。
+- **目标**：实现 `system/uci.rs`，用纯 Rust（不链接 libuci）提供安全 Rust API（load/get/set/add_list/del_list/del/commit/回滚），写入先落 `/tmp/.uci` 增量和 libuci 一致，支持测试期配置目录覆盖。
 - **工作**：
-  - 新增 FFI 绑定（`bindgen` 生成或手写 `extern "C"` 到 libuci），`build.rs` 链接 libuci（SDK 下），host 下提供条件编译的测试桩或本地 libuci。
+  - 按 libuci `file.c` / `delta.c` / `list.c` 语义实现纯 Rust 解析、导出、增量读写与匿名段命名，不引入 C 依赖。
   - 封装 `Uci` 类型：section/option/list 读写、commit、错误类型；支持 `MT5700_UCI_DIR` 环境变量覆盖配置根。
   - 并发安全（内部互斥或按包隔离）。
   - 单元测试：用 tempdir 写真实 UCI 文件，验证读/写/commit 与 `uci` CLI 生成的文件语义一致（host 上若有 uci 可对照，否则用已知 fixture）。
@@ -71,7 +71,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`MT5700_UCI_DIR` 覆盖生效，生产默认 `/etc/config`。证据：单测。
   - rubric：API 易用与错误表达（0-2，阈值≥1.5）。证据：调用方代码审查。
 - **依赖**：Task 1, Task 2。
-- **完成情况**：已完成（两次选型修正见审计文档 §13.5）。`libuci-sys` 因 bindgen 0.58 遇匿名 union panic 被放弃；随后按「全部用 Rust 原生实现」改为**纯 Rust**，不再链接 libuci。`system/uci.rs` 的语法、导出、增量文件与匿名段命名均对齐 libuci 源码。验证：Windows 421 通过（uci 16 项真实执行）、Linux 442 通过、双端 clippy 零告警；与真实 `uci` CLI 差分，解析输出逐字节一致、写回文件经 `uci export` 一致。未新增 Cargo 依赖。
+- **完成情况**：已完成（两次选型修正见审计文档 §13.5）。`libuci-sys` 因 bindgen 0.58 遇匿名 union panic 被放弃；随后按「全部用 Rust 原生实现」改为**纯 Rust**，不再链接 libuci。`system/uci.rs` 的语法、导出、增量文件与匿名段命名均对齐 libuci 源码；写入改为**先追加 `/tmp/.uci/<pkg>` 增量**（`set` 无前缀、`+` 建段、`-` 删除、`|`/`~` 列表增删），`commit` 重新读正文合并增量后原子写回并清空增量，`revert` 按 key 过滤增量（对齐 `uci_filter_delta`）。验证：Windows 424 通过（uci 19 项真实执行）、Linux 445 通过、双端 clippy 零告警；与真实 `uci` CLI 双向差分，解析输出逐字节一致、增量可被上游 `uci commit` 正确消费且结果与我们一致。未新增 Cargo 依赖。
 
 ## Task 4: 迁移 Rust 侧 `Command::new("uci")` 到 libuci
 

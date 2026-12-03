@@ -38,7 +38,7 @@
 建立 `src/system/`（或等价）统一模块，收敛底层系统操作，禁止各业务模块重复实现。至少覆盖：UCI、ubus、网络（rtnetlink）、uevent、sysfs、procfs、文件系统（含原子替换/备份回滚）、防火墙（UCI+fw4 协作）、进程、日志。
 
 ### FR-2 UCI 原生实现
-所有外部 `uci` 命令调用迁移到 libuci FFI（或经过验证的等价原生实现）。支持读/写/创建/删除 section、option、list，支持 commit 与失败处理，配置结构与语义完全兼容。Rust 业务代码中不再出现 `Command::new("uci")`。
+所有外部 `uci` 命令调用迁移到纯 Rust 实现（`system/uci.rs`，语法/导出/增量语义对齐 libuci，不链接 C 库）。支持读/写/创建/删除 section、option、list，写入先落 `/tmp/.uci` 增量、`commit` 合并，支持 commit 与失败处理，配置结构与语义完全兼容。Rust 业务代码中不再出现 `Command::new("uci")`。
 
 ### FR-3 ubus 原生实现
 审计现有 ubus 调用并迁移到 libubus（或等价原生 IPC）。后端注册 ubus 对象以承载 RPC（替换 TCP+nc 通道）；支持调用 netifd/procd/fw4；异步/超时/断连重连；不阻塞 Tokio 工作线程。
@@ -126,7 +126,7 @@
 - **rule**：ucode→后端 IPC 改为 ubus（ucode-mod-ubus），且 `mt5700` RPC 全部方法名、参数、返回结构与重构前一致。证据：前端 e2e/回归用例通过 + 方法签名 diff 为空。
 
 ### R-4 原生接口落地
-- **rule**：UCI 读写经 libuci（或验证等价原生实现）；网络查询经 rtnetlink/sysfs；USB/串口热插拔经 NETLINK_KOBJECT_UEVENT；配置修改经 ubus 让 netifd/fw4 执行。证据：代码审查 + 对应模块单元测试。
+- **rule**：UCI 读写经纯 Rust 实现（语义已与 libuci 双向差分验证，不链接 C 库）；网络查询经 rtnetlink/sysfs；USB/串口热插拔经 NETLINK_KOBJECT_UEVENT；配置修改经 ubus 让 netifd/fw4 执行。证据：代码审查 + 对应模块单元测试。
 - **rule**：不直接写 nftables 规则；防火墙变更走 UCI + fw4 reload。证据：grep 无 nft 直接操作（除经 fw4 触发）。
 
 ### R-5 兼容性
