@@ -667,16 +667,6 @@ pub fn normalize_sms_storage(raw: &str) -> String {
     }
 }
 
-/// 还原 uci show 的单引号包裹，包括 '\'' 的内嵌引号转义。
-fn unquote_uci(raw: &str) -> String {
-    let raw = raw.trim();
-    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
-        raw[1..raw.len() - 1].replace("'\\''", "'")
-    } else {
-        raw.to_string()
-    }
-}
-
 pub struct UciReader(HashMap<String, String>);
 
 impl UciReader {
@@ -734,35 +724,27 @@ fn env_nonempty(key: &str) -> String {
     std::env::var(key).unwrap_or_default().trim().to_string()
 }
 
-/// 用一次 `uci show mt5700d` 取回整个配置段。
+/// 读取 `mt5700d` 配置包的 `config` 段（等价于原 `uci show mt5700d`）。
+///
+/// UCI 访问已改为纯 Rust 同步文件读写，放进 `spawn_blocking` 避免阻塞 Tokio
+/// 工作线程；不再需要外部进程超时保护（没有可挂起的子进程）。
 pub async fn uci_values() -> Result<UciReader, String> {
-    // 加 5s 超时，避免 uci 命令异常挂起卡死启动。
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("uci")
-            .args(["show", "mt5700d"])
-            .output(),
-    )
-    .await
-    .map_err(|_| "uci show 超时".to_string())?
-    .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("uci show 退出码 {}", out.status));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let prefix = "mt5700d.config.";
-    let mut values = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(eq) = line.find('=') {
-            let key = &line[..eq];
-            let raw = &line[eq + 1..];
-            if let Some(name) = key.strip_prefix(prefix) {
-                values.insert(name.to_string(), unquote_uci(raw));
+    tokio::task::spawn_blocking(|| {
+        let mut uci = crate::system::uci::Uci::new()?;
+        let pkg = uci.show("mt5700d")?;
+        let mut values = HashMap::new();
+        if let Some(sec) = pkg.section("config") {
+            for (key, value) in &sec.options {
+                // 配置项都是标量；列表值没有消费者，跳过以避免把多值折成首项。
+                if let Some(v) = value.as_single() {
+                    values.insert(key.clone(), v.to_string());
+                }
             }
         }
-    }
-    Ok(UciReader(values))
+        Ok(UciReader(values))
+    })
+    .await
+    .map_err(|e| format!("读取 UCI 配置任务失败: {e}"))?
 }
 
 /// 解析定时推送间隔：UCI 以**分钟**为单位，内部换算成 [`Duration`]。

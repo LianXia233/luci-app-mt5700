@@ -423,23 +423,32 @@ struct Snapshot {
 /// openid 为空时不覆盖目标：那种情况说明这次只授权了机器人、没带扫码者身份，
 /// 把 target 写成空字符串会让原本配好的群目标凭空消失。
 pub async fn persist_credentials(app_id: &str, app_secret: &str, openid: &str) -> Result<(), String> {
-    let mut pairs: Vec<(&str, &str)> = vec![("qq_app_id", app_id), ("qq_app_secret", app_secret)];
+    let mut pairs: Vec<(&'static str, String)> = vec![
+        ("qq_app_id", app_id.to_string()),
+        ("qq_app_secret", app_secret.to_string()),
+    ];
     if !openid.is_empty() {
-        pairs.push(("qq_target_type", "c2c"));
-        pairs.push(("qq_target_id", openid));
+        pairs.push(("qq_target_type", "c2c".to_string()));
+        pairs.push(("qq_target_id", openid.to_string()));
     }
-    for (applied, (k, v)) in pairs.into_iter().enumerate() {
-        if let Err(e) = crate::qqbind::run_cmd("uci", &["set", &format!("mt5700d.config.{k}={v}")]).await {
-            if applied > 0 {
-                // 半写状态必须撤干净：`uci set` 只写 /tmp/.uci 的增量，残余项会被
-                // init.d reload_service 里那句 `uci -q commit mt5700d` 顺带提交上去，
-                // 变成「AppID 是新的、Secret 是旧的」这种最难受的错配。
-                let _ = crate::qqbind::run_cmd("uci", &["revert", "mt5700d"]).await;
+    tokio::task::spawn_blocking(move || {
+        let mut uci = crate::system::uci::Uci::new()?;
+        for (applied, (key, value)) in pairs.iter().enumerate() {
+            if let Err(e) = uci.set(&format!("mt5700d.config.{key}"), value) {
+                if applied > 0 {
+                    // 半写状态必须撤干净：每次 set 只追加 /tmp/.uci 的增量，残余项会被
+                    // init.d reload_service 里那句 `uci -q commit mt5700d` 顺带提交上去，
+                    // 变成「AppID 是新的、Secret 是旧的」这种最难受的错配。
+                    let _ = uci.revert("mt5700d");
+                }
+                return Err(e);
             }
-            return Err(e);
         }
-    }
-    crate::qqbind::run_cmd("uci", &["commit", "mt5700d"]).await?;
+        uci.commit("mt5700d")
+    })
+    .await
+    .map_err(|e| format!("保存 QQ 凭据任务失败: {e}"))?
+    .map_err(|e| format!("保存 QQ 凭据失败: {e}"))?;
     // 凭据落盘后收紧权限：UCI 默认 0644，而扫码绑定让「密钥落盘」变成默认路径。
     // 用 busybox chmod 而不是 std::os::unix：本项目的单测还要在 Windows 上跑，
     // `cfg(unix)` 分支在本地没有任何编译验证机会；chmod 失败也不影响绑定本身。

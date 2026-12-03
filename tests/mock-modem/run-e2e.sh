@@ -25,12 +25,21 @@ if [ ! -x "$RUST_BIN" ]; then
 fi
 [ -x "$RUST_BIN" ] || { echo "ERROR: 编译后仍找不到 $RUST_BIN"; exit 1; }
 
-# 假 uci 注入 PATH，让后端读到 127.0.0.1:20249 的测试配置
-MOCK_DIR="$(pwd)"
+# 后端已改为纯 Rust 读取 UCI（不再 fork `uci`）：把 mock-uci 的测试配置转成
+# 真实配置文件，并用 MT5700_UCI_DIR 指向临时配置根（该目录既是 confdir，
+# 其下的 delta/ 是增量目录），既不依赖宿主机的 /etc/config，
+# 也避免后端把测试写入落到真实配置上。
 chmod +x mock-modem.js e2e-test.js mock-uci
-# 后端执行的是 "uci"，提供同名可执行入口
-ln -sf mock-uci "$MOCK_DIR/uci"
-export PATH="$MOCK_DIR:$PATH"
+UCI_ROOT="${TMPDIR:-/tmp}/mt5700-e2e-uci"
+rm -rf "$UCI_ROOT"
+mkdir -p "$UCI_ROOT"
+TAB=$(printf '\t')
+{
+	echo "config mt5700d 'config'"
+	sh ./mock-uci show mt5700d |
+		sed -n "s/^mt5700d\.config\.\([^=]*\)=/${TAB}option \1 /p"
+} > "$UCI_ROOT/mt5700d"
+export MT5700_UCI_DIR="$UCI_ROOT"
 
 # fuser 不是所有环境都有；没有时退化为 pkill（失败也不阻断）。
 kill_port() {
@@ -65,6 +74,7 @@ MOCK_PID=""
 cleanup() {
 	[ -n "$RUST_PID" ] && kill "$RUST_PID" 2>/dev/null || true
 	[ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null || true
+	[ -n "$UCI_ROOT" ] && rm -rf "$UCI_ROOT" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 

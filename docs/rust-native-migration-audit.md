@@ -301,7 +301,7 @@
 ## 8. 测试夹具与代码耦合（迁移必须同步处理）
 
 1. **`tests/lib/exec-mode.js` `REQUIRED_EXECUTABLES`**：登记了 init.d、两个 hotplug、uci-defaults、on-uplink.sh、migrate-legacy.sh 的可执行位（100755）。`static-check.js` 与 `script-mode-test.js` 会校验。迁移/删除任一脚本必须同步更新此清单，否则 CI 红灯。
-2. **`tests/mock-modem/mock-uci` + `run-e2e.sh`**：e2e 把假 `uci` 注入 PATH，让后端读到测试配置。Rust 改用 libuci 后不再 fork `uci`，mock 失效。**必须改造**：后端支持通过环境变量（如 `UCI_CONFIG_DIR` 或自定义）指定配置根目录，e2e 改为写真实 `/<tmp>/config/mt5700d` UCI 文件并设置该变量；或保留一个测试专用的 uci 抽象注入点。这是迁移 libuci 的前置配套任务。
+2. **`tests/mock-modem/mock-uci` + `run-e2e.sh`**：e2e 把假 `uci` 注入 PATH，让后端读到测试配置。Rust 改用纯 Rust UCI 后不再 fork `uci`，mock 失效。**必须改造**：后端支持通过环境变量（`MT5700_UCI_DIR`）指定配置根目录，e2e 改为写真实 UCI 文件并设置该变量；或保留一个测试专用的 uci 抽象注入点。这是迁移的前置配套任务。**已于 Task 4/5 完成，见 §14.3。**
 3. **`htdocs/.../view/mt5700d/service.js`**：硬编码 `BY_ID_DIR = '/dev/serial/by-id'`。Rust 接管 by-id 维护后路径与命名规则必须保持一致。
 4. **AGENTS.md 硬约束**（迁移全程不可违反）：
    - `cargo test --locked` 基线 377 通过、2 ignored；新增模块须加单元测试。
@@ -501,4 +501,37 @@
 - 两端 `cargo clippy --all-targets -- -D warnings` 零告警。
 - 与真实 libuci 差分：解析输出与 `uci show` 逐字节一致；写回文件经 `uci export` 与原文件一致。
 - 增量互通（双向）：把我们的 6 行增量（改值 / 建段 / 建选项 / `|` / `~` / `-`）交给上游 `uci -t <delta> commit` 消费，提交出的正文与我们的导出**逐字节相同**；反之，libuci 的 `uci set/add/delete` 生成的行（含 `-pkg.section` 无值删除、`+pkg.cfgXXXX='type'`）我们均可正确重放。
+- 未新增 Cargo 依赖，`Cargo.lock` 未变。
+
+### 14.3 Task 4：业务模块迁移到 `system::uci`（已完成，2026-12-03）
+
+Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src` 只剩 `system/uci.rs` 的默认配置根常量）。逐点替换如下：
+
+| 文件 | 原实现 | 现实现 |
+| :--- | :--- | :--- |
+| `config.rs::uci_values` | async `uci show mt5700d` + 5s 超时 | `spawn_blocking` + `Uci::show("mt5700d")`，只取 `config` 段的标量 |
+| `usage.rs::uci_show` | 同步 `uci -q show <pkg>` | `Uci::show_text(pkg)`，失败静默为空（对齐 `-q`） |
+| `usage.rs::uci_set_config` | async `uci set` + `uci commit` | `spawn_blocking` + `set` + `commit` |
+| `qqbind.rs::persist_uci` | `run_cmd("uci", …)` ×2 + commit | `spawn_blocking` + 逐项 `set` + `commit` |
+| `qqqr.rs::persist_credentials` | `run_cmd("uci", …)` 逐项 + 失败 `revert` + commit | `spawn_blocking` + 同样逐项写入，半途失败时 `revert("mt5700d")` 清理增量 |
+| `schedconfig.rs::write_schedule_uci` | async `uci set` ×N + commit | `spawn_blocking` + 逐项 `set` + `commit` |
+| `localtime.rs::read_uci_timezone` | 依次尝试 `/sbin/uci`、`/usr/bin/uci`、`uci` | `Uci::get("system.@system[0].timezone")`（不再依赖 PATH） |
+| `qqpush.rs::derive_admin_url` | 同步 `uci get network.lan.ipaddr` | `Uci::get("network.lan.ipaddr")` |
+| `sms.rs::persist_storage_uci` | `run_cmd("uci", …)` ×2 | `spawn_blocking` + `set` + `commit` |
+
+**实现要点**：
+
+1. 新增 `Uci::show_text(package)`：按 `uci show` 的展示格式导出（匿名段写成 `@type[index]`、列表写成 `'a' 'b'`、单引号转义 `'\''`），与真实 `uci show` 逐字节一致。`usage.rs` 的路由/防火墙解析原样复用该文本。
+2. 异步调用方一律 `tokio::task::spawn_blocking`：UCI 是同步文件读写，不能直接跑在 reactor 线程上；注释里写明了这一理由。
+3. 错误串只带键名与路径，不带写入值；`qqbind::redact_args` 仍保留给其余外部命令（如 `chmod`）。
+4. 无行为变化：真实 libuci 的 `uci commit` 同样会丢弃配置文件注释（已用上游 `uci` 实测确认），因此本次迁移不会额外丢失注释。
+
+**配套改造（Task 5）**：`tests/mock-modem/run-e2e.sh` 不再把 `mock-uci` 软链成 `uci` 注入 PATH；改为把 `mock-uci show` 的夹具输出转换成真实配置文件写到临时目录，并 `export MT5700_UCI_DIR`。`tests/mock-modem/uci` 符号链接已删除，CI 注释同步更新。
+
+**验证证据**：
+
+- Windows：`cargo test --locked` **425 通过 / 2 ignored**（基线 424，+1 为 `show_text` 用例）；`cargo clippy --all-targets -- -D warnings` 零告警。
+- Linux（WSL）：`cargo test --locked` **446 通过 / 2 ignored**；clippy 零告警。
+- `sh tests/mock-modem/run-e2e.sh`：**41/41 通过**，后端从 `MT5700_UCI_DIR` 注入的配置读到 127.0.0.1:20249。
+- `node tests/static-check.js`：5 项全过；`tests/*-test.js` 全过；`sh -n` 与 `shellcheck -S error` 通过。
 - 未新增 Cargo 依赖，`Cargo.lock` 未变。

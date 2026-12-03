@@ -83,6 +83,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：Rust 源码中 `Command::new("uci")` 出现次数为 0。证据：grep。
   - rule：配置加载/保存/时区读取行为与重构前一致（`uci show mt5700d` 往返不变）。证据：单测 + 回归。
 - **依赖**：Task 3。
+- **完成情况**：已完成。9 处 `uci` 外部命令调用全部迁移到 `crate::system::uci`（详见审计文档 §14.3）。新增 `Uci::show_text` 提供与 `uci show` 逐字节一致的展示文本；异步调用方统一用 `spawn_blocking`，`localtime`/`qqpush` 保持同步直调；错误串不含写入值。`grep '"uci"' src/rust/src` 已无外部命令调用。验证：Windows 425 通过、Linux 446 通过、双端 clippy 零告警、mock-modem e2e 41/41、static-check 与全部 Node 测试通过。
 
 ## Task 5: 改造 mock-modem e2e 以适配 libuci
 
@@ -93,6 +94,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：`tests/mock-modem/run-e2e.sh` 全绿，后端从注入配置读到正确值。证据：e2e 日志。
 - **依赖**：Task 3（需 `MT5700_UCI_DIR` 生效）。与 Task 4 可并行验证。
+- **完成情况**：已完成（与 Task 4 同批提交）。`run-e2e.sh` 不再向 PATH 注入假 `uci`：它把 `mock-uci show` 的夹具转成真实配置文件写入临时目录，并 `export MT5700_UCI_DIR`；`tests/mock-modem/uci` 符号链接已删除，CI 注释同步更新。验证：本地 `sh tests/mock-modem/run-e2e.sh` 41/41 通过，后端启动日志不再出现配置读取失败。
 
 ## Task 6: ubus 原生绑定与统一 API
 

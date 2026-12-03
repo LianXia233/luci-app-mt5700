@@ -366,36 +366,26 @@ fn select_wan_netdev(
     None
 }
 
-/// 一次 `uci show <pkg>`；比旧实现逐个 `uci get` 起子进程更省。
+/// 读取整包并导出成 `uci show` 文本；读取失败按空串处理（对齐 `uci -q`）。
 fn uci_show(pkg: &str) -> String {
-    std::process::Command::new("uci")
-        .args(["-q", "show", pkg])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    let Ok(mut uci) = crate::system::uci::Uci::new() else {
+        return String::new();
+    };
+    uci.show_text(pkg).unwrap_or_default()
 }
 
 /// 写一项 UCI 配置并提交；内存态的热更新由各调用方自己做。
 async fn uci_set_config(key: &str, value: &str) -> Result<(), String> {
-    let arg = format!("{key}={value}");
-    let out = tokio::process::Command::new("uci")
-        .args(["set", &arg])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("写入 {key} 失败: {}", String::from_utf8_lossy(&out.stderr)));
-    }
-    let out = tokio::process::Command::new("uci")
-        .args(["commit", "mt5700d"])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("提交配置失败: {}", String::from_utf8_lossy(&out.stderr)));
-    }
+    let (key_owned, value_owned) = (key.to_string(), value.to_string());
+    let label = key_owned.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut uci = crate::system::uci::Uci::new()?;
+        uci.set(&key_owned, &value_owned)?;
+        uci.commit("mt5700d")
+    })
+    .await
+    .map_err(|e| format!("写入 {label} 任务失败: {e}"))?
+    .map_err(|e| format!("写入 {label} 失败: {e}"))?;
     Ok(())
 }
 

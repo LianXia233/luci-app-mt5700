@@ -684,16 +684,11 @@ fn md_to_plain(md: &str) -> String {
     out.join("\n")
 }
 
-/// 从 LAN IP 推导管理页地址（`uci get network.lan.ipaddr`）。
+/// 从 LAN IP 推导管理页地址（`network.lan.ipaddr`）。
 fn derive_admin_url() -> Option<String> {
-    let out = std::process::Command::new("uci")
-        .args(["get", "network.lan.ipaddr"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut uci = crate::system::uci::Uci::new().ok()?;
+    let ip = uci.get("network.lan.ipaddr").ok()??;
+    let ip = ip.as_single()?.trim();
     if ip.is_empty() {
         None
     } else {

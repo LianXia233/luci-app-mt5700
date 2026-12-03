@@ -180,6 +180,16 @@ impl Uci {
 		})
 	}
 
+	/// 以 `uci show <package>` 的文本格式导出整包。
+	///
+	/// 输出逐行形如 `pkg.section=type` / `pkg.section.option='值'`，
+	/// 列表写成 `pkg.section.option='a' 'b'`，引号转义与 `uci show` 相同。
+	/// 包不存在时返回 `Err`；需要「静默为空」的调用方自行吞掉（对齐 `uci -q`）。
+	pub fn show_text(&mut self, package: &str) -> Result<String, String> {
+		let pkg = self.show(package)?;
+		Ok(export_show(&pkg))
+	}
+
 	/// 读取单个键（`pkg.section.option` 或 `pkg.@type[0].option`）。
 	///
 	/// 不存在时返回 `Ok(None)`；语法错误或包不存在返回 `Err`。
@@ -916,6 +926,58 @@ fn export(sections: &[Section]) -> String {
 	out
 }
 
+/// 生成 `uci show` 的输出文本（只读展示格式，不是配置文件格式）。
+///
+/// 匿名段按 libuci 的展示规则写成 `@type[index]`，而不是内部生成名；
+/// 列表写成 `'a' 'b'`。这样输出与真实 `uci show` 逐字节一致。
+fn export_show(pkg: &Package) -> String {
+	let mut out = String::new();
+	let mut anonymous_index: HashMap<&str, usize> = HashMap::new();
+	for sec in &pkg.sections {
+		let display = if sec.anonymous {
+			let index = anonymous_index.entry(sec.type_.as_str()).or_insert(0);
+			let name = format!("@{}[{}]", sec.type_, *index);
+			*index += 1;
+			name
+		} else {
+			sec.name.clone()
+		};
+		out.push_str(&pkg.name);
+		out.push('.');
+		out.push_str(&display);
+		out.push('=');
+		out.push_str(&sec.type_);
+		out.push('\n');
+		for (key, value) in &sec.options {
+			out.push_str(&pkg.name);
+			out.push('.');
+			out.push_str(&display);
+			out.push('.');
+			out.push_str(key);
+			out.push('=');
+			match value {
+				Value::Single(v) => {
+					out.push('\'');
+					out.push_str(&escape(v));
+					out.push('\'');
+				}
+				Value::List(items) => {
+					for (i, item) in items.iter().enumerate() {
+						if i > 0 {
+							out.push(' ');
+						}
+						out.push('\'');
+						out.push_str(&escape(item));
+						out.push('\'');
+					}
+				}
+			}
+			out.push('\n');
+		}
+	}
+	out
+}
+
 /// libuci 的转义只有一条规则：`'` 写成 `'\''`，其余原样。
 fn escape(s: &str) -> String {
 	s.replace('\'', "'\\''")
@@ -1134,6 +1196,29 @@ config schedule 'night'
 		let (_t, dir) = confdir(&[]);
 		let mut uci = Uci::open(Some(&dir)).unwrap();
 		assert!(uci.show("no_such_pkg").is_err());
+	}
+
+	#[test]
+	fn show_text_matches_uci_show_format() {
+		let (_t, dir) = confdir(&[(
+			"mt5700d",
+			"config zone\n\toption name 'lan'\n\n\
+			 config zone\n\toption name 'wan'\n\tlist network 'MT5700M'\n\tlist network \"wan's\"\n\n\
+			 config mt5700d 'config'\n\toption port '8765'\n\tlist names 'a'\n\tlist names 'b'\n",
+		)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		let text = uci.show_text("mt5700d").unwrap();
+		assert_eq!(
+			text,
+			"mt5700d.@zone[0]=zone\n\
+			 mt5700d.@zone[0].name='lan'\n\
+			 mt5700d.@zone[1]=zone\n\
+			 mt5700d.@zone[1].name='wan'\n\
+			 mt5700d.@zone[1].network='MT5700M' 'wan'\\''s'\n\
+			 mt5700d.config=mt5700d\n\
+			 mt5700d.config.port='8765'\n\
+			 mt5700d.config.names='a' 'b'\n"
+		);
 	}
 
 	#[test]

@@ -228,16 +228,22 @@ pub async fn run_bind(
     }
 }
 
-/// 把绑定结果写回 UCI 并 commit；返回是否全部成功。
+/// 把绑定结果写回 UCI 并 commit。
 pub async fn persist_uci(target: &BindTarget) -> Result<(), String> {
-    let cmds: [(&str, &str); 2] = [
-        ("qq_target_type", &target.target_type),
-        ("qq_target_id", &target.target_id),
+    let pairs = [
+        ("qq_target_type", target.target_type.clone()),
+        ("qq_target_id", target.target_id.clone()),
     ];
-    for (k, v) in cmds {
-        run_cmd("uci", &["set", &format!("mt5700d.config.{k}={v}")]).await?;
-    }
-    run_cmd("uci", &["commit", "mt5700d"]).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut uci = crate::system::uci::Uci::new()?;
+        for (key, value) in &pairs {
+            uci.set(&format!("mt5700d.config.{key}"), value)?;
+        }
+        uci.commit("mt5700d")
+    })
+    .await
+    .map_err(|e| format!("保存 UCI 绑定配置任务失败: {e}"))?
+    .map_err(|e| format!("保存 UCI 绑定配置失败: {e}"))?;
     Ok(())
 }
 
