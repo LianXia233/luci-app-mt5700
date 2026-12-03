@@ -87,14 +87,14 @@
 
 - 目标固件：ImmortalWrt SNAPSHOT（Linux 6.18，aarch64），BusyBox 1.38.0，已装 ucode 模块含 ubus/uci/rtnl/uloop，**无 socket 模块**。
 - OpenWrt 原生组件协作必须经 ubus/netlink，不得绕过 netifd/fw4/procd。
-- `libuci`/`libubus` 为 C 库，交叉编译需 OpenWrt SDK 提供头文件与链接库（须先做可用性 Spike 验证）。
+- UCI 访问改为**纯 Rust 实现**（`system/uci.rs`，不链接 `libuci`，不需要 SDK 头文件/链接库）；ubus 使用纯 Rust crate。二者均无 C 库链接需求。
 - 新增 Rust crate 必须通过 cargo-deny 许可证审查（GPL-3.0-only 兼容）并登记第三方名单。
 - 设备访问仅只读（用户授权 192.168.88.1 root 只读信息获取）；实机部署/写入不在本阶段。
 - 令牌仅当前任务内使用，不落盘、不提交、不回显。
 
 ## 7. 假设
 
-- libuci 与 libubus 在 OpenWrt SDK 中可链接（待 Spike 验证；若不可行需回退方案，见开放问题）。
+- UCI 与 ubus 均不需要 C 库链接（UCI 纯 Rust 重写，ubus 用纯 Rust crate）；交叉编译只依赖 Rust 工具链。
 - ucode-mod-ubus 可用于从 ucode 调用后端注册的 ubus 对象（已确认模块存在；具体调用语法待验证）。
 - 现有 377 项 Rust 测试基线可在重构后保持不下降。
 

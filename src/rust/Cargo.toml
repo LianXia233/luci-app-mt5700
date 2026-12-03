@@ -34,8 +34,3 @@ strip = true
 [profile.release-package]
 # 保持与 release 相同的优化，用于 OpenWrt 交叉编译的瘦身
 inherits = "release"
-
-[lints.rust]
-# build.rs 在找到 libuci 时定义该 cfg（见 build.rs）；这里登记，避免
-# unexpected_cfgs 告警在 `clippy -D warnings` 下变成编译错误。
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mt5700_uci)'] }

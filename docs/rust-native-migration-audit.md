@@ -437,41 +437,26 @@
 - `libuci-sys` 在 OpenWrt SDK 内的动态链接：设 `UCI_DIR=$(STAGING_DIR)/usr` 后能否交叉编译链接通过、运行时能否 `uci_load` 读 `/etc/config/mt5700d`。**本地无 SDK，无法验证**；将在 Task 3 首次把 `libuci-sys` 加入真实 crate 并推送后，由 `.github/workflows/build-openwrt.yml` 的 SDK 构建证明。若失败，回退方案：手写最小 `extern "C"` FFI（仍链接系统 libuci）或保留极薄 `uci` CLI 封装并标注（spec 已列为允许回退）。
 - `ubus` 纯 Rust 实现与 ImmortalWrt ubusd 的 wire 协议兼容性：本机编译通过不等于协议层完全互通；Task 5 注册 ubus 对象后在实机验证 `ubus list` / `ubus call` 与 ucode 调用端到端打通。
 
-### 13.5 Task 3 对选型的修正：放弃 `libuci-sys`，改手写 FFI
+### 13.5 Task 3 对选型的两次修正：从 `libuci-sys` 到纯 Rust
 
-**实测结论（WSL Debian 13，clang 19，cargo 1.99.1）**：`libuci-sys` 1.0.5 的 vendored 路径能编译完 libubox 与 libuci 的 C 源码，但在 bindgen 阶段直接 panic：
+**第一次修正（放弃 `libuci-sys`）**：实测 1.0.5 在 bindgen 阶段直接 panic——`struct uci_option` 的匿名 union 无法被 bindgen 0.58 命名（`"..." is not a valid Ident`），现代 clang 上必然复现，CI 与 OpenWrt SDK 同样会失败。
 
-```
-"uci_option_union_(unnamed_at_...)" is not a valid Ident
-```
+**第二次修正（放弃手写 FFI，改为纯 Rust）**：按「全部用 Rust 原生实现」的要求，`system::uci` 不再链接 libuci。收益：
 
-原因是 `struct uci_option` 里的匿名 union 无法被 bindgen 0.58 命名。该失败与平台无关：现代 clang 上必然复现，CI（ubuntu-latest）与 OpenWrt SDK 容器同样会失败；此外它对 libclang 的构建期依赖在 SDK 里也是额外风险。
+- 零 C 依赖：不需要 SDK staging 提供 `libuci.so`，不需要 libclang / CMake，交叉编译只依赖 Rust 工具链；
+- 全平台可测：Windows 与 Linux 跑同一套单测（手写 FFI 时 Windows 只能编译到桩，uci 逻辑完全没有覆盖）；
+- 无许可证组合问题：不链接、也不随产物分发 `LGPL-2.1-only` 的 libuci。
 
-**修正**：改为手写最小 `extern "C"` 声明（只覆盖实际用到的函数），不需要头文件、bindgen 或 CMake。§13.2 的选型表据此作废，以本节为准。
+语义来源是 libuci 源码而不是猜测：语法与导出取自 `file.c`，增量格式取自 `delta.c`，匿名段命名取自 `list.c` 的 `cfg%02x%04x` + djbhash。
 
-**链接方式由实机证据决定**：设备上只有 `/lib/libuci.so.20250120`，**没有** `libuci.so` 符号链接，因此 `dlopen("libuci.so")` 会失败；采用链接期 `-luci`，写入二进制的是 soname，ld.so 可正常解析，这也是 OpenWrt 包的常规做法。
+**差分验证**（WSL，用上游 `openwrt/uci` 现编的真实 `uci` CLI）：
 
-**ABI 不是猜的**：用 `cc` 编译 `offsetof` / `sizeof` 探针取得 LP64 下 `uci_list` / `uci_element` / `uci_section` / `uci_option` / `uci_package` / `uci_ptr` 的真实布局，写成 `system/uci.rs` 的 `ffi_layout_matches_uci_h` 断言，任何漂移都会让测试失败。
+- 解析：三个夹具（具名段、匿名段、列表、注释、单双引号、跨行值）的 `uci show` 输出与我们的解析结果 **逐字节相同**；
+- 写回：我们 `commit` 生成的文件，经 libuci `uci export` 导出后与原始文件导出结果 **完全一致**。
 
-**许可**：libuci 库本体是 `LGPL-2.1-only`（`uci/cli.c` 才是 `GPL-2.0`），libubox 是 `ISC`。因此只动态链接设备自带的系统库，不 vendor、不静态合并（见 AGENTS.md 第六章「系统库」）。
+因此 CI 不再需要任何 libuci 构建步骤，原计划的这条遗留项取消。
 
-**CI 覆盖现状**：宿主 `cargo test` 需要 libuci，而 Ubuntu/Debian 都没有该发行包。已验证可行的自建配方（WSL 实测通过，438 项测试全绿）：
-
-```sh
-git clone --depth 1 https://github.com/openwrt/libubox
-git clone --depth 1 https://github.com/openwrt/uci
-cmake -S libubox -B b/libubox -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF
-cmake --build b/libubox -j
-mkdir -p inc/libubox && cp libubox/*.h inc/libubox/   # uci 以 <libubox/...> 引用头文件
-cmake -S uci -B b/uci -DBUILD_LUA=OFF -Dubox_include_dir=inc \
-      -DCMAKE_LIBRARY_PATH=b/libubox -DCMAKE_INSTALL_PREFIX=prefix
-cmake --build b/uci -j --target install
-UCI_DIR=prefix LD_LIBRARY_PATH=prefix/lib:b/libubox cargo test --locked
-```
-
-该步骤**尚未接入 `checks.yml`**（修改工作流文件需要 `workflow` 作用域凭据）。在 Task 4 让 `system::uci` 成为业务必经路径之前必须补上；否则 CI 会在「不执行 uci 单测」的前提下变绿——`build.rs` 只打印提示，不阻断构建。
-
----
+> 约定：本文其余章节（含 §9、§10 的迁移清单）中出现的「→ libuci」一律指「→ `system::uci` 纯 Rust 实现」，指 UCI 原生访问能力，不再指 C 库绑定。
 
 ## 14. 迁移进度记录
 
@@ -494,34 +479,25 @@ UCI_DIR=prefix LD_LIBRARY_PATH=prefix/lib:b/libubox cargo test --locked
 
 后续：Task 3 起各业务模块通过 `crate::system::*` 接入，具体迁移在对应任务进行。
 
-### 14.2 Task 3：UCI 原生绑定（已完成，2026-12-03）
+### 14.2 Task 3：UCI 原生实现（已完成，2026-12-03）
 
-新建 `src/rust/src/system/uci.rs` + `src/rust/build.rs`，把 `uci` 外部命令替换为对 libuci 的原生调用。
+新增 `src/rust/src/system/uci.rs`（纯 Rust，含测试），删除中间方案留下的 `build.rs`。
 
-**对外 API**（`system::uci`）：
-
-- `Uci::new()` / `Uci::open(dir)`：一个上下文一次操作，语义对齐 `uci` 命令行；`MT5700_UCI_DIR` 可覆盖配置根（同时把增量目录指到 `<dir>/delta`，避免污染 `/tmp/.uci`）。
-- `show(pkg)` → `Package { sections: Vec<Section { name, type_, anonymous, options }> }`，选项值为 `Value::Single` 或 `Value::List`，顺序与文件一致。
-- `get(key)`（支持 `@type[N]` 扩展语法与负索引）、`set`、`add_list`、`del_list`、`delete`、`commit`、`revert`。
-- 类型持有裸指针，天然 `!Send`/`!Sync`；异步调用方必须走 `spawn_blocking`。
+**对外 API**：`show` / `get`（支持 `@type[N]` 与负索引）/ `set` / `add_list` / `del_list` / `delete` / `commit` / `revert`，`MT5700_UCI_DIR` 覆盖配置根并隔离增量目录。
 
 **实现要点**：
 
-1. 手写 `extern "C"`，不用 `libuci-sys`（原因见 §13.5）。
-2. 链接期 `-luci`，`build.rs` 按 `UCI_DIR` → `/usr/local` → `/usr` 顺序探测；找不到时只打印提示并编译为「不可用」桩，Windows / 无 libuci 的宿主仍可编译与跑测试。
-3. 结构体布局取自 `offsetof` 实测并由单测断言。
-4. `commit` 不重新 `uci_load`：同上下文内包已被隐式加载，再 load 会得到 `Duplicate entry`；改用 `uci_lookup_ptr(str = NULL)` 复用包指针（与 `uci` CLI 同款）。
-5. 值校验不用 `uci_validate_text`：它判定的是「是否需要加引号」，会放行换行却拒绝 `it's` 这类正常文本；改为自实现的「拒绝 NUL / CR / LF」。
+1. 解析按 libuci `file.c`：`config` / `option` / `list`、单引号与双引号、反斜杠转义、行内与整行注释、跨行引号值、`;` 分隔语句；多余参数报错（与 `uci` 严格模式一致）。
+2. 导出按 libuci `uci_export(header = false)`：每个 `config` 前留空行、列表一项一行、`'` 转义为 `'\''`。
+3. 匿名段按 `cfg%02x%04x` 命名（djbhash），与 libuci 同算法。
+4. 写入走 `system::filesystem::atomic_write`（临时文件 + rename + fsync），unix 下 chmod 0644。
+5. 载入时合并已存在的 `/tmp/.uci/<pkg>` 增量；提交后写回正文并删除该增量文件，避免丢掉 LuCI 等进程尚未提交的改动。
+6. `revert` 丢弃内存改动并重新从磁盘加载。
 
 **验证证据**：
 
-- Linux（WSL Debian 13，自建 libuci）：`cargo test --locked` **438 通过 / 0 失败 / 2 ignored**（Windows 基线 405），其中 `system::uci` 12 项全绿：布局断言、`show` 读段/选项/列表、`@type[0]` 扩展语法、set+commit 落盘、新建选项、列表增删、删除选项、revert 撤销、含引号值往返、换行拒绝、`MT5700_UCI_DIR` 覆盖。
-- Linux clippy：`cargo clippy --all-targets -- -D warnings` 零告警。
-- Windows（msvc，桩路径）：`cargo test --locked` **405 通过**，`cargo clippy --all-targets -- -D warnings` 零告警。
-- 同一套测试对「上游 openwrt/uci + libubox 现编」的库也全绿，即 CI 配方可用。
-- 未新增 Cargo 依赖（仅复用已有 `libc`），`Cargo.lock` 未变。
-
-**留给后续任务**：
-
-- `checks.yml` 增补 libuci 构建步骤（配方见 §13.5）——Task 4 的前置条件。
-- `src/Makefile` 声明 `DEPENDS:=+libuci` 并传 `UCI_DIR=$(STAGING_DIR)/usr`——Task 18。
+- Windows：`cargo test --locked` **421 通过 / 2 ignored**（此前基线 405；新增 uci 16 项全部在 Windows 真实执行，不再是桩）。
+- Linux（WSL）：`cargo test --locked` **442 通过 / 2 ignored**。
+- 两端 `cargo clippy --all-targets -- -D warnings` 零告警。
+- 与真实 libuci 差分：解析输出与 `uci show` 逐字节一致；写回文件经 `uci export` 与原文件一致。
+- 未新增 Cargo 依赖，`Cargo.lock` 未变。

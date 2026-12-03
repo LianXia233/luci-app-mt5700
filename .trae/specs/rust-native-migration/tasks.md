@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 原生绑定已完成（见各任务「完成情况」与汇总表）；Task 4 待 `checks.yml` 补上 libuci 构建后启动。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现已完成（见各任务「完成情况」与汇总表）；Task 4 起按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 
 ## 依赖与阶段总览
@@ -71,7 +71,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`MT5700_UCI_DIR` 覆盖生效，生产默认 `/etc/config`。证据：单测。
   - rubric：API 易用与错误表达（0-2，阈值≥1.5）。证据：调用方代码审查。
 - **依赖**：Task 1, Task 2。
-- **完成情况**：已完成（实现与原计划的差异见审计文档 §13.5）。因 `libuci-sys` 的 bindgen 0.58 遇匿名 union 必然 panic，改为手写最小 `extern "C"` 声明 + 链接期 `-luci`（设备只有 `libuci.so.20250120`，无 `libuci.so` 符号链接，dlopen 不可行）。新增 `system/uci.rs` 与 `build.rs`；结构体布局由 `offsetof` 实测值 + 单测断言固定。验证：Linux（自建 libuci）438 通过，其中 uci 12 项全绿；Linux/Windows 双端 clippy `-D warnings` 零告警；Windows 桩路径 405 通过。未新增 Cargo 依赖。
+- **完成情况**：已完成（两次选型修正见审计文档 §13.5）。`libuci-sys` 因 bindgen 0.58 遇匿名 union panic 被放弃；随后按「全部用 Rust 原生实现」改为**纯 Rust**，不再链接 libuci。`system/uci.rs` 的语法、导出、增量文件与匿名段命名均对齐 libuci 源码。验证：Windows 421 通过（uci 16 项真实执行）、Linux 442 通过、双端 clippy 零告警；与真实 `uci` CLI 差分，解析输出逐字节一致、写回文件经 `uci export` 一致。未新增 Cargo 依赖。
 
 ## Task 4: 迁移 Rust 侧 `Command::new("uci")` 到 libuci
 
@@ -83,7 +83,6 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：Rust 源码中 `Command::new("uci")` 出现次数为 0。证据：grep。
   - rule：配置加载/保存/时区读取行为与重构前一致（`uci show mt5700d` 往返不变）。证据：单测 + 回归。
 - **依赖**：Task 3。
-- **前置**：`checks.yml` 的 `rust-unit` 必须能构建并链接 libuci（配方见审计文档 §13.5）。本任务让 `system::uci` 成为业务必经路径，若 CI 仍无 libuci 就会在「uci 单测不执行」的前提下变绿。
 
 ## Task 5: 改造 mock-modem e2e 以适配 libuci
 
@@ -234,7 +233,6 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：CI 全部门禁通过（cargo test/clippy、shellcheck、node、cargo-deny、e2e）。证据：CI 输出。
   - rule：无未登记的新依赖；无未说明的功能删除。证据：审查。
-- **新增项（Task 3 遗留）**：`checks.yml` 的 `rust-unit` 增加「构建 libuci」步骤，使 uci 单测在 CI 真实执行。已验证配方见审计文档 §13.5（上游 `openwrt/libubox` + `openwrt/uci` 现编，设 `UCI_DIR` 与 `LD_LIBRARY_PATH`）。注意该文件属于工作流，推送需要 `workflow` 作用域凭据。
 - **依赖**：贯穿各任务，每阶段同步。
 
 ## Task 18: OpenWrt SDK 交叉编译与 APK/IPK 打包

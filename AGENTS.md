@@ -265,10 +265,9 @@ cd src/rust && cargo test
 
 ### 系统库（非 Cargo 依赖）
 
-- **`libuci`：`LGPL-2.1-only`**（`uci/cli.c` 是 `GPL-2.0`，本项目不使用 CLI）。只允许**动态链接设备自带的 `libuci.so`**；禁止把 libuci 源码 vendor 进仓库后静态编译进产物——`LGPL-2.1-only` 与项目的 `GPL-3.0-only` 不能静态组合。设备上该库由 OpenWrt 基础系统提供，属于系统库使用，不是再分发。
-- libuci 的运行时依赖 `libubox`（`ISC`）同样由系统提供，不随包分发。
-- 构建期用 `UCI_DIR` 指定前缀（OpenWrt SDK 为 `$(STAGING_DIR)/usr`）；宿主上跑单测需自建 libuci 并设 `UCI_DIR`。`build.rs` 找不到 `libuci.so` 时只会打印提示并把 `system::uci` 编译为「不可用」桩，不得为了让它「看起来可用」而引入静态桩实现或放宽探针。
-- 绑定层是手写 `extern "C"`，**不使用 `libuci-sys`**：该 crate 在构建期用 bindgen 0.58 生成绑定，遇到 `struct uci_option` 的匿名 union 会 panic，现代 clang 与 CI 上必然失败（详见 `docs/rust-native-migration-audit.md` §13.5）。结构体偏移由 `system/uci.rs` 的布局断言在每次测试中校验，改动绑定必须让该断言继续通过。
+- **当前不依赖任何 C 库。** UCI 由 `src/rust/src/system/uci.rs` 用纯 Rust 实现（语法、导出、增量文件、匿名段命名均对齐 libuci 的 `file.c` / `delta.c` / `list.c`），不链接 `libuci`，也不需要 `libclang`、CMake 或 SDK staging。
+- 不要为了省事重新引入 `libuci-sys` 或手写 `extern "C"` 绑定：前者在 bindgen 阶段遇匿名 union 必然 panic，后者会让 Windows 与 CI 无法执行 uci 单测（背景见 `docs/rust-native-migration-audit.md` §13.5）。
+- 若将来确有必须使用的 C 系统库：只允许动态链接、禁止 vendor 后静态合并；必须先过许可证审计并确认 `LGPL-2.1-only` 之类的许可证与本项目 `GPL-3.0-only` 不冲突，且在 CI 上可构建、可测试。
 
 ### Node.js 测试依赖
 

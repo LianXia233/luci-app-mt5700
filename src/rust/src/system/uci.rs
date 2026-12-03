@@ -1,38 +1,35 @@
 // Copyright (C) 2026 LianXia233
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 基于 libuci 的原生 UCI 访问层，替代 `uci` 外部命令。
+//! 纯 Rust 实现的 UCI 访问层，替代 `uci` 外部命令与 libuci 绑定。
 //!
-//! # 为什么手写 FFI 而不是 `libuci-sys`
+//! # 为什么不绑定 libuci
 //!
-//! `libuci-sys` 在构建期用 bindgen 0.58 生成绑定，遇到 `struct uci_option`
-//! 的匿名 union 会直接 panic（`"... union_ ..." is not a valid Ident`），
-//! 在现代 clang（本机 clang 19）与 CI 上必然失败，实测无法产出可用绑定。
-//! 因此改为手写最小 `extern "C"` 声明：只依赖 libuci 稳定的 C ABI，
-//! 不需要头文件、bindgen 或 CMake，交叉编译到 OpenWrt 时也不需要 libclang。
+//! libuci 是 C 库（`LGPL-2.1-only`），绑定它需要 SDK staging 提供 `libuci.so`、
+//! 在 CI 上现编 C 依赖，且 Windows 上完全无法运行单测。这里按 libuci 的
+//! `file.c` / `delta.c` / `list.c` 语义用 Rust 重写，做到：
 //!
-//! 结构体布局不是猜的：下面每个 `#[repr(C)]` 定义都对齐
-//! `offsetof` / `sizeof` 的实测值，并由 [`tests::ffi_layout_matches_uci_h`]
-//! 在每次测试中断言，布局漂移会直接失败。
+//! - 零 C 依赖：不链接 libuci，不需要头文件、bindgen 或 CMake；
+//! - 全平台可测：Windows 与 Linux 跑同一套单测；
+//! - 行为对齐：文件语法、导出格式、匿名段命名、`/tmp/.uci` 增量读取都照抄 libuci。
 //!
-//! # 为什么链接期链接而不是 `dlopen`
+//! # 与 libuci 的差异（刻意为之）
 //!
-//! 实机巡检显示设备上只有 `/lib/libuci.so.20250120`，**没有** `libuci.so`
-//! 符号链接，按短名 `dlopen("libuci.so")` 会失败；而链接期链接写入的
-//! `DT_NEEDED` 是 soname，动态加载器能正确解析。这也是 OpenWrt 包的常规做法。
-//!
-//! # 许可
-//!
-//! libuci 为 LGPL-2.1-only。本模块只做动态链接，不静态合并、不随产物分发
-//! 该库（设备上使用系统自带的 `libuci.so`），因此不构成 GPL-3.0-only 下的
-//! 组合分发。
+//! - 写入直接落到配置文件（临时文件 + rename + fsync），不先写增量文件：
+//!   本项目所有写入都是「set 完立即 commit」，没有跨进程可见的中间态需求。
+//! - 提交前会把已存在的增量文件合并进正文再写回，然后删除该增量文件——
+//!   这样不会丢掉其他进程（例如 LuCI）尚未提交的改动。
+//! - `revert` 丢弃本进程的内存改动并重新从磁盘加载；它不会删除增量文件里
+//!   属于其他进程的记录（libuci 会按 key 删除，这里选择更保守的做法）。
 //!
 //! # 线程模型
 //!
-//! libuci 的 context 不是线程安全的。本类型持有裸指针，因而天然 `!Send` /
-//! `!Sync`；异步调用方必须把调用放进 `spawn_blocking`，不要直接跨线程共享。
+//! 内部有可变缓存，所有方法取 `&mut self`；异步调用方请放进 `spawn_blocking`。
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::system::filesystem;
 
 /// UCI 选项值：标量或列表。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +59,7 @@ impl Value {
 /// 一个配置段（section）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
-	/// 段名。匿名段是 libuci 生成的内部名（如 `cfg0392ab`）。
+	/// 段名。匿名段使用 libuci 同款生成名（`cfg` + 计数器 + 内容哈希）。
 	pub name: String,
 	/// 段类型，如 `config` 或 `interface`。
 	pub type_: String,
@@ -86,7 +83,7 @@ impl Section {
 	}
 }
 
-/// 一个已加载的配置包（package），内容已复制出 libuci 的内存。
+/// 一个已加载的配置包（package）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
 	pub name: String,
@@ -95,7 +92,7 @@ pub struct Package {
 }
 
 impl Package {
-	/// 按段名查找（匿名段用内部名）。
+	/// 按段名查找（匿名段用生成名）。
 	pub fn section(&self, name: &str) -> Option<&Section> {
 		self.sections.iter().find(|s| s.name == name)
 	}
@@ -107,504 +104,783 @@ impl Package {
 		let mut items: Vec<&Section> = self.sections.iter().filter(|s| s.type_ == type_).collect();
 		if index < 0 {
 			items.reverse();
+			return items.get(index.unsigned_abs().saturating_sub(1) as usize).copied();
 		}
-		let idx = index.unsigned_abs() as usize;
-		items.get(idx).copied()
+		items.get(index as usize).copied()
 	}
 }
 
 /// 写入前的保守校验：拒绝 UCI 配置文件无法安全表达的字符。
 ///
-/// 只拦 NUL（C 字符串截断）与 CR/LF（会把一个值拆成多行）。这里刻意不用
-/// libuci 的 `uci_validate_text`：它判定的是「这个值是否需要加引号」，
-/// 会放行换行，却会拒绝含引号的正常文本（如 `it's`），不适合当合法性闸门。
+/// 只拦 NUL（字符串截断）与 CR/LF（会把一个值拆成多行）。
 pub fn validate_text(value: &str) -> bool {
 	!value.contains(['\0', '\n', '\r'])
 }
 
-// ---------------------------------------------------------------------------
-// 真实实现：链接到系统 libuci
-// ---------------------------------------------------------------------------
+const DEFAULT_CONFDIR: &str = "/etc/config";
+const DEFAULT_SAVEDIR: &str = "/tmp/.uci";
 
-#[cfg(mt5700_uci)]
-mod imp {
-	use super::*;
-	use std::ffi::{CStr, CString};
-	use std::os::raw::{c_char, c_int, c_void};
+/// UCI 上下文。一次操作创建一个，语义对齐 `uci` 命令行。
+pub struct Uci {
+	confdir: PathBuf,
+	savedir: PathBuf,
+	packages: HashMap<String, Loaded>,
+}
 
-	/// `UCI_OK`
-	const UCI_OK: c_int = 0;
-	/// `UCI_TYPE_LIST`
-	const UCI_TYPE_LIST: c_int = 1;
+struct Loaded {
+	path: PathBuf,
+	sections: Vec<Section>,
+	dirty: bool,
+}
 
-	// 以下结构体只覆盖本模块实际读写的字段，偏移量全部经 offsetof 实测校验。
-	#[repr(C)]
-	#[derive(Clone, Copy)]
-	#[allow(non_camel_case_types)]
-	struct uci_list {
-		next: *mut uci_list,
-		prev: *mut uci_list,
-	}
-
-	#[repr(C)]
-	#[allow(non_camel_case_types)]
-	struct uci_element {
-		list: uci_list,
-		type_: c_int,
-		name: *mut c_char,
-	}
-
-	#[repr(C)]
-	#[derive(Clone, Copy)]
-	#[allow(non_camel_case_types)]
-	union uci_option_value {
-		list: uci_list,
-		string: *mut c_char,
-	}
-
-	#[repr(C)]
-	#[allow(non_camel_case_types)]
-	struct uci_option {
-		e: uci_element,
-		section: *mut uci_section,
-		type_: c_int,
-		v: uci_option_value,
-	}
-
-	#[repr(C)]
-	#[allow(non_camel_case_types)]
-	struct uci_section {
-		e: uci_element,
-		options: uci_list,
-		package: *mut uci_package,
-		anonymous: bool,
-		type_: *mut c_char,
-	}
-
-	/// 只读到 `path` 为止；其后还有 libuci 的私有字段，本模块不使用。
-	#[repr(C)]
-	#[allow(non_camel_case_types)]
-	struct uci_package {
-		e: uci_element,
-		sections: uci_list,
-		ctx: *mut uci_context,
-		has_delta: bool,
-		path: *mut c_char,
-	}
-
-	#[repr(C)]
-	#[allow(non_camel_case_types)]
-	struct uci_ptr {
-		target: c_int,
-		flags: c_int,
-		p: *mut uci_package,
-		s: *mut uci_section,
-		o: *mut uci_option,
-		last: *mut uci_element,
-		package: *const c_char,
-		section: *const c_char,
-		option: *const c_char,
-		value: *const c_char,
-	}
-
-	#[repr(C)]
-	struct uci_context {
-		_private: [u8; 0],
-	}
-
-	extern "C" {
-		fn uci_alloc_context() -> *mut uci_context;
-		fn uci_free_context(ctx: *mut uci_context);
-		fn uci_set_confdir(ctx: *mut uci_context, dir: *const c_char) -> c_int;
-		fn uci_set_savedir(ctx: *mut uci_context, dir: *const c_char) -> c_int;
-		fn uci_load(
-			ctx: *mut uci_context,
-			name: *const c_char,
-			package: *mut *mut uci_package,
-		) -> c_int;
-		fn uci_unload(ctx: *mut uci_context, package: *mut uci_package) -> c_int;
-		fn uci_lookup_ptr(
-			ctx: *mut uci_context,
-			ptr: *mut uci_ptr,
-			s: *mut c_char,
-			extended: bool,
-		) -> c_int;
-		fn uci_set(ctx: *mut uci_context, ptr: *mut uci_ptr) -> c_int;
-		fn uci_add_list(ctx: *mut uci_context, ptr: *mut uci_ptr) -> c_int;
-		fn uci_del_list(ctx: *mut uci_context, ptr: *mut uci_ptr) -> c_int;
-		fn uci_delete(ctx: *mut uci_context, ptr: *mut uci_ptr) -> c_int;
-		fn uci_revert(ctx: *mut uci_context, ptr: *mut uci_ptr) -> c_int;
-		fn uci_commit(
-			ctx: *mut uci_context,
-			package: *mut *mut uci_package,
-			overwrite: bool,
-		) -> c_int;
-		fn uci_get_errorstr(ctx: *mut uci_context, dest: *mut *mut c_char, prefix: *const c_char);
-	}
-
-	/// UCI 上下文句柄。一次操作创建一个，语义与 `uci` 命令行一致。
-	pub struct Uci {
-		ctx: *mut uci_context,
-	}
-
-	// 裸指针字段让编译器自动推导出 !Send / !Sync（不能跨线程共享）。
-	impl Uci {
-		/// 创建上下文；若设置了 `MT5700_UCI_DIR`，配置根改为该目录。
-		///
-		/// 覆盖目录不存在时会被创建（含 `delta` 子目录）。生产环境不设置该变量，
-		/// 走 libuci 默认的 `/etc/config` 与 `/tmp/.uci`。
-		pub fn new() -> Result<Self, String> {
-			let dir = std::env::var_os("MT5700_UCI_DIR").map(std::path::PathBuf::from);
-			Self::open(dir.as_deref())
-		}
-
-		/// 同上，但由调用方显式给出配置根。测试用它避免污染进程级环境变量。
-		pub(crate) fn open(dir: Option<&Path>) -> Result<Self, String> {
-			let ctx = unsafe { uci_alloc_context() };
-			if ctx.is_null() {
-				return Err("uci_alloc_context 返回空指针".to_string());
-			}
-			let this = Uci { ctx };
-			if let Some(dir) = dir {
-				this.apply_confdir(dir)?;
-			}
-			Ok(this)
-		}
-
-		fn apply_confdir(&self, dir: &Path) -> Result<(), String> {
-			let confdir = dir.to_path_buf();
-			let savedir = dir.join("delta");
-			std::fs::create_dir_all(&confdir)
-				.map_err(|e| format!("创建 UCI 配置目录 {} 失败: {e}", confdir.display()))?;
-			std::fs::create_dir_all(&savedir)
-				.map_err(|e| format!("创建 UCI 增量目录 {} 失败: {e}", savedir.display()))?;
-
-			let c_conf = cstring_path(&confdir)?;
-			let c_saved = cstring_path(&savedir)?;
-			unsafe {
-				if uci_set_confdir(self.ctx, c_conf.as_ptr()) != UCI_OK {
-					return Err(self.error("设置 UCI 配置目录失败"));
-				}
-				if uci_set_savedir(self.ctx, c_saved.as_ptr()) != UCI_OK {
-					return Err(self.error("设置 UCI 增量目录失败"));
-				}
-			}
-			Ok(())
-		}
-
-		/// 读取整个配置包（等价于 `uci show <package>`）。
-		pub fn show(&self, package: &str) -> Result<Package, String> {
-			let name = CString::new(package).map_err(|_| "包名含 NUL".to_string())?;
-			let mut pkg: *mut uci_package = std::ptr::null_mut();
-			let rc = unsafe { uci_load(self.ctx, name.as_ptr(), &mut pkg) };
-			if rc != UCI_OK || pkg.is_null() {
-				return Err(self.error(&format!("读取配置包 {package} 失败")));
-			}
-			let parsed = unsafe { walk_package(pkg, package) };
-			unsafe {
-				uci_unload(self.ctx, pkg);
-			}
-			Ok(parsed)
-		}
-
-		/// 读取单个键（`pkg.section.option` 或 `pkg.@type[0].option`）。
-		///
-		/// 不存在时返回 `Ok(None)`；语法错误或包不存在返回 `Err`。
-		pub fn get(&self, key: &str) -> Result<Option<Value>, String> {
-			let mut buf = Vec::new();
-			let ptr = self.lookup(key, &mut buf)?;
-			if ptr.o.is_null() {
-				return Ok(None);
-			}
-			Ok(Some(unsafe { option_value(ptr.o) }))
-		}
-
-		/// 设置标量选项，不存在则创建。只写增量，需再调用 [`Uci::commit`]。
-		pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
-			let cval = CString::new(value).map_err(|_| format!("{key} 的值含 NUL"))?;
-			if !validate_text(value) {
-				return Err(format!("{key} 的值含换行等 UCI 无法表达的字符"));
-			}
-			let mut buf = Vec::new();
-			let mut ptr = self.lookup(key, &mut buf)?;
-			ptr.value = cval.as_ptr();
-			let rc = unsafe { uci_set(self.ctx, &mut ptr) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("设置 {key} 失败")));
-			}
-			Ok(())
-		}
-
-		/// 向列表追加一项；若当前是标量，libuci 会先把它转成单元素列表。
-		pub fn add_list(&self, key: &str, value: &str) -> Result<(), String> {
-			let cval = CString::new(value).map_err(|_| format!("{key} 的值含 NUL"))?;
-			let mut buf = Vec::new();
-			let mut ptr = self.lookup(key, &mut buf)?;
-			ptr.value = cval.as_ptr();
-			let rc = unsafe { uci_add_list(self.ctx, &mut ptr) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("向 {key} 追加列表项失败")));
-			}
-			Ok(())
-		}
-
-		/// 从列表中移除一项。
-		pub fn del_list(&self, key: &str, value: &str) -> Result<(), String> {
-			let cval = CString::new(value).map_err(|_| format!("{key} 的值含 NUL"))?;
-			let mut buf = Vec::new();
-			let mut ptr = self.lookup(key, &mut buf)?;
-			ptr.value = cval.as_ptr();
-			let rc = unsafe { uci_del_list(self.ctx, &mut ptr) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("从 {key} 移除列表项失败")));
-			}
-			Ok(())
-		}
-
-		/// 删除选项或整个段。
-		pub fn delete(&self, key: &str) -> Result<(), String> {
-			let mut buf = Vec::new();
-			let mut ptr = self.lookup(key, &mut buf)?;
-			if ptr.s.is_null() {
-				return Err(format!("{key} 不存在，无法删除"));
-			}
-			let rc = unsafe { uci_delete(self.ctx, &mut ptr) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("删除 {key} 失败")));
-			}
-			Ok(())
-		}
-
-		/// 提交增量到配置文件。
-		///
-		/// 不重新 `uci_load`：同一个 context 里包可能已被 `set` / `get` 隐式加载，
-		/// 再次 load 会得到 `Duplicate entry`。这里沿用 `uci` CLI 的做法，用
-		/// `uci_lookup_ptr(str = NULL)` 复用已有包指针再提交。
-		pub fn commit(&self, package: &str) -> Result<(), String> {
-			let name = CString::new(package).map_err(|_| "包名含 NUL".to_string())?;
-			let mut ptr: uci_ptr = unsafe { std::mem::zeroed() };
-			ptr.package = name.as_ptr();
-			let rc = unsafe { uci_lookup_ptr(self.ctx, &mut ptr, std::ptr::null_mut(), true) };
-			if rc != UCI_OK || ptr.p.is_null() {
-				return Err(self.error(&format!("提交前查找 {package} 失败")));
-			}
-			let rc = unsafe { uci_commit(self.ctx, &mut ptr.p, false) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("提交 {package} 失败")));
-			}
-			Ok(())
-		}
-
-		/// 撤销未提交的改动（等价于 `uci revert`）。
-		pub fn revert(&self, key: &str) -> Result<(), String> {
-			let mut buf = Vec::new();
-			let mut ptr = self.lookup(key, &mut buf)?;
-			let rc = unsafe { uci_revert(self.ctx, &mut ptr) };
-			if rc != UCI_OK {
-				return Err(self.error(&format!("撤销 {key} 失败")));
-			}
-			Ok(())
-		}
-
-		/// `uci_lookup_ptr` 的封装。
-		///
-		/// `buf` 必须比返回的 `uci_ptr` 活得久：libuci 会把 `buf` 原地切成多段，
-		/// `ptr` 里的 package / section / option 指针都指向它。
-		fn lookup(&self, key: &str, buf: &mut Vec<u8>) -> Result<uci_ptr, String> {
-			buf.extend_from_slice(key.as_bytes());
-			buf.push(0);
-			let mut ptr: uci_ptr = unsafe { std::mem::zeroed() };
-			let rc = unsafe {
-				uci_lookup_ptr(self.ctx, &mut ptr, buf.as_mut_ptr() as *mut c_char, true)
-			};
-			if rc != UCI_OK {
-				return Err(self.error(&format!("解析 {key} 失败")));
-			}
-			Ok(ptr)
-		}
-
-		/// 取 libuci 最近一次错误文本。`uci_get_errorstr` 用 malloc 分配，需自行释放。
-		fn error(&self, prefix: &str) -> String {
-			let mut out: *mut c_char = std::ptr::null_mut();
-			let c_prefix = CString::new(prefix).unwrap_or_default();
-			unsafe {
-				uci_get_errorstr(self.ctx, &mut out, c_prefix.as_ptr());
-			}
-			if out.is_null() {
-				return prefix.to_string();
-			}
-			let msg = unsafe { CStr::from_ptr(out) }
-				.to_string_lossy()
-				.into_owned();
-			unsafe {
-				libc::free(out as *mut c_void);
-			}
-			msg
-		}
-	}
-
-	impl Drop for Uci {
-		fn drop(&mut self) {
-			if !self.ctx.is_null() {
-				unsafe {
-					uci_free_context(self.ctx);
-				}
-			}
-		}
-	}
-
-	fn cstring_path(path: &Path) -> Result<CString, String> {
-		use std::os::unix::ffi::OsStrExt;
-		CString::new(path.as_os_str().as_bytes())
-			.map_err(|_| format!("路径 {} 含 NUL", path.display()))
-	}
-
-	/// 读 C 字符串；空指针按空串处理。
-	unsafe fn as_string(p: *const c_char) -> String {
-		if p.is_null() {
-			String::new()
-		} else {
-			CStr::from_ptr(p).to_string_lossy().into_owned()
-		}
-	}
-
-	/// 把 `*mut uci_option` 转成 [`Value`]。
-	unsafe fn option_value(opt: *mut uci_option) -> Value {
-		if (*opt).type_ == UCI_TYPE_LIST {
-			let head = std::ptr::addr_of_mut!((*opt).v.list);
-			let mut cur = (*opt).v.list.next;
-			let mut items = Vec::new();
-			while cur != head {
-				let elem = cur as *mut uci_element;
-				items.push(as_string((*elem).name));
-				cur = (*cur).next;
-			}
-			Value::List(items)
-		} else {
-			Value::Single(as_string((*opt).v.string))
-		}
-	}
-
-	/// 遍历 `uci_package.sections` 链表。
+impl Uci {
+	/// 创建上下文；若设置了 `MT5700_UCI_DIR`，配置根改为该目录。
 	///
-	/// `uci_element` 的 `list` 是首字段，因此链表节点地址可直接转成
-	/// `*mut uci_section` / `*mut uci_option`（libuci 的 `uci_foreach_element` 同款做法）。
-	unsafe fn walk_package(pkg: *mut uci_package, name: &str) -> Package {
-		let mut sections = Vec::new();
-		let head = std::ptr::addr_of_mut!((*pkg).sections);
-		let mut cur = (*pkg).sections.next;
-		while cur != head {
-			let sec = cur as *mut uci_section;
+	/// 覆盖目录不存在时会被创建（含 `delta` 子目录）。生产环境不设置该变量，
+	/// 走 `/etc/config` 与 `/tmp/.uci`。
+	pub fn new() -> Result<Self, String> {
+		let dir = std::env::var_os("MT5700_UCI_DIR").map(PathBuf::from);
+		Self::open(dir.as_deref())
+	}
 
-			let mut options = Vec::new();
-			let opt_head = std::ptr::addr_of_mut!((*sec).options);
-			let mut opt_cur = (*sec).options.next;
-			while opt_cur != opt_head {
-				let opt = opt_cur as *mut uci_option;
-				options.push((as_string((*opt).e.name), option_value(opt)));
-				opt_cur = (*opt_cur).next;
+	/// 同上，但由调用方显式给出配置根。测试用它避免污染进程级环境变量。
+	pub fn open(dir: Option<&Path>) -> Result<Self, String> {
+		match dir {
+			Some(dir) => {
+				let confdir = dir.to_path_buf();
+				let savedir = dir.join("delta");
+				filesystem::create_dir_all(&confdir)
+					.map_err(|e| format!("创建 UCI 配置目录 {} 失败: {e}", confdir.display()))?;
+				filesystem::create_dir_all(&savedir)
+					.map_err(|e| format!("创建 UCI 增量目录 {} 失败: {e}", savedir.display()))?;
+				Ok(Self {
+					confdir,
+					savedir,
+					packages: HashMap::new(),
+				})
 			}
-
-			sections.push(Section {
-				name: as_string((*sec).e.name),
-				type_: as_string((*sec).type_),
-				anonymous: (*sec).anonymous,
-				options,
-			});
-			cur = (*cur).next;
-		}
-		Package {
-			name: name.to_string(),
-			sections,
+			None => Ok(Self {
+				confdir: PathBuf::from(DEFAULT_CONFDIR),
+				savedir: PathBuf::from(DEFAULT_SAVEDIR),
+				packages: HashMap::new(),
+			}),
 		}
 	}
 
-	#[cfg(test)]
-	mod tests {
-		use super::*;
-		use crate::system::test_support::TempDir;
-		use std::mem::{offset_of, size_of};
+	/// 读取整个配置包（等价于 `uci show <package>`）。
+	pub fn show(&mut self, package: &str) -> Result<Package, String> {
+		self.ensure_loaded(package, false)?;
+		let loaded = self.packages.get(package).expect("刚加载过");
+		Ok(Package {
+			name: package.to_string(),
+			sections: loaded.sections.clone(),
+		})
+	}
 
-		/// 布局断言：数值取自 `cc` 编译的 offsetof/sizeof 探针（LP64）。
-		#[test]
-		fn ffi_layout_matches_uci_h() {
-			assert_eq!(size_of::<usize>(), 8, "下列常量只对 LP64 成立");
-			assert_eq!(size_of::<uci_list>(), 16);
-			assert_eq!(
-				(
-					size_of::<uci_element>(),
-					offset_of!(uci_element, type_),
-					offset_of!(uci_element, name)
-				),
-				(32, 16, 24)
-			);
-			assert_eq!(
-				(
-					size_of::<uci_section>(),
-					offset_of!(uci_section, e),
-					offset_of!(uci_section, options),
-					offset_of!(uci_section, package),
-					offset_of!(uci_section, anonymous),
-					offset_of!(uci_section, type_)
-				),
-				(72, 0, 32, 48, 56, 64)
-			);
-			assert_eq!(
-				(
-					size_of::<uci_option>(),
-					offset_of!(uci_option, e),
-					offset_of!(uci_option, section),
-					offset_of!(uci_option, type_),
-					offset_of!(uci_option, v)
-				),
-				(64, 0, 32, 40, 48)
-			);
-			// uci_package 只声明到 path 为止，故只断言前缀字段偏移。
-			assert_eq!(
-				(
-					offset_of!(uci_package, e),
-					offset_of!(uci_package, sections),
-					offset_of!(uci_package, ctx),
-					offset_of!(uci_package, has_delta),
-					offset_of!(uci_package, path)
-				),
-				(0, 32, 48, 56, 64)
-			);
-			assert_eq!(
-				(
-					size_of::<uci_ptr>(),
-					offset_of!(uci_ptr, target),
-					offset_of!(uci_ptr, flags),
-					offset_of!(uci_ptr, p),
-					offset_of!(uci_ptr, s),
-					offset_of!(uci_ptr, o),
-					offset_of!(uci_ptr, last),
-					offset_of!(uci_ptr, package),
-					offset_of!(uci_ptr, section),
-					offset_of!(uci_ptr, option),
-					offset_of!(uci_ptr, value)
-				),
-				(72, 0, 4, 8, 16, 24, 32, 40, 48, 56, 64)
-			);
+	/// 读取单个键（`pkg.section.option` 或 `pkg.@type[0].option`）。
+	///
+	/// 不存在时返回 `Ok(None)`；语法错误或包不存在返回 `Err`。
+	pub fn get(&mut self, key: &str) -> Result<Option<Value>, String> {
+		let (pkg, section, option) = split_key(key)?;
+		self.ensure_loaded(pkg, false)?;
+		let loaded = self.packages.get(pkg).expect("刚加载过");
+
+		let Some(si) = section_index(&loaded.sections, section)? else {
+			return Ok(None);
+		};
+		let sec = &loaded.sections[si];
+		let Some(option) = option else {
+			return Ok(Some(Value::Single(sec.type_.clone())));
+		};
+		Ok(sec.get(option).cloned())
+	}
+
+	/// 设置标量选项，不存在则创建（包或段不存在也会创建）。需再调用 [`Uci::commit`]。
+	pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+		if !validate_text(value) {
+			return Err(format!("{key} 的值含换行等 UCI 无法表达的字符"));
 		}
+		let (pkg, section, option) = split_key(key)?;
+		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		self.ensure_loaded(pkg, true)?;
 
-		fn confdir(files: &[(&str, &str)]) -> (TempDir, std::path::PathBuf) {
-			let t = TempDir::new().unwrap();
-			let dir = t.join("config");
-			std::fs::create_dir_all(&dir).unwrap();
-			for (name, body) in files {
-				std::fs::write(dir.join(name), body).unwrap();
+		let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+		let si = section_index_or_insert(&mut loaded.sections, section)?;
+		set_option(
+			&mut loaded.sections[si],
+			option,
+			Value::Single(value.to_string()),
+		);
+		loaded.dirty = true;
+		Ok(())
+	}
+
+	/// 向列表追加一项；若当前是标量，会先把它转成列表首项。
+	pub fn add_list(&mut self, key: &str, value: &str) -> Result<(), String> {
+		let (pkg, section, option) = split_key(key)?;
+		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		self.ensure_loaded(pkg, true)?;
+
+		let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+		let si = section_index_or_insert(&mut loaded.sections, section)?;
+		let sec = &mut loaded.sections[si];
+		match sec.options.iter_mut().find(|(k, _)| *k == option) {
+			Some((_, Value::List(items))) => items.push(value.to_string()),
+			Some((_, slot)) => {
+				let old = std::mem::replace(slot, Value::List(Vec::new()));
+				let mut items: Vec<String> = old.as_list().into_iter().map(str::to_string).collect();
+				items.push(value.to_string());
+				*slot = Value::List(items);
 			}
-			(t, dir)
+			None => sec
+				.options
+				.push((option.to_string(), Value::List(vec![value.to_string()]))),
+		}
+		loaded.dirty = true;
+		Ok(())
+	}
+
+	/// 从列表中移除一项。列表空了就删掉该选项（避免导出成空列表而静默丢失）。
+	pub fn del_list(&mut self, key: &str, value: &str) -> Result<(), String> {
+		let (pkg, section, option) = split_key(key)?;
+		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		self.ensure_loaded(pkg, true)?;
+
+		let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+		let Some(si) = section_index(&loaded.sections, section)? else {
+			return Ok(());
+		};
+		if let Some(pos) = loaded.sections[si]
+			.options
+			.iter()
+			.position(|(k, _)| *k == option)
+		{
+			let drop_option = match &mut loaded.sections[si].options[pos].1 {
+				Value::List(items) => {
+					items.retain(|x| x != value);
+					items.is_empty()
+				}
+				Value::Single(s) => s == value,
+			};
+			if drop_option {
+				loaded.sections[si].options.remove(pos);
+			}
+			loaded.dirty = true;
+		}
+		Ok(())
+	}
+
+	/// 删除选项；只给到段时删除整个段。
+	pub fn delete(&mut self, key: &str) -> Result<(), String> {
+		let (pkg, section, option) = split_key(key)?;
+		self.ensure_loaded(pkg, true)?;
+
+		let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+		let Some(si) = section_index(&loaded.sections, section)? else {
+			return Err(format!("{key} 不存在，无法删除"));
+		};
+		match option {
+			Some(option) => {
+				let before = loaded.sections[si].options.len();
+				loaded.sections[si]
+					.options
+					.retain(|(k, _)| *k != option);
+				if loaded.sections[si].options.len() == before {
+					return Err(format!("{key} 不存在，无法删除"));
+				}
+			}
+			None => {
+				loaded.sections.remove(si);
+			}
+		}
+		loaded.dirty = true;
+		Ok(())
+	}
+
+	/// 提交到配置文件：合并增量、原子写入、删除已合并的增量文件。
+	pub fn commit(&mut self, package: &str) -> Result<(), String> {
+		self.ensure_loaded(package, false)?;
+		let loaded = self.packages.get(package).expect("刚加载过");
+
+		let text = export(&loaded.sections);
+		filesystem::atomic_write(&loaded.path, text.as_bytes())
+			.map_err(|e| format!("写入 {} 失败: {e}", loaded.path.display()))?;
+		#[cfg(unix)]
+		{
+			let _ = filesystem::chmod(&loaded.path, 0o644);
 		}
 
-		fn read_back(dir: &Path) -> String {
-			std::fs::read_to_string(dir.join("mt5700d")).unwrap_or_default()
+		// 已合并进正文，删除增量文件。
+		let _ = filesystem::remove_file(&self.savedir.join(package));
+
+		if let Some(loaded) = self.packages.get_mut(package) {
+			loaded.dirty = false;
+		}
+		Ok(())
+	}
+
+	/// 撤销未提交的改动：丢弃内存状态并重新从磁盘加载（含增量文件）。
+	///
+	/// `key` 可以是整包名（`mt5700d`）或完整键，两者都按整包重新加载。
+	pub fn revert(&mut self, key: &str) -> Result<(), String> {
+		let pkg = key.split('.').next().unwrap_or("");
+		if pkg.is_empty() {
+			return Err(format!("{key} 不是合法的 UCI 键"));
+		}
+		self.packages.remove(pkg);
+		self.ensure_loaded(pkg, false).map(|_| ())
+	}
+
+	/// 确保包已载入缓存。`create` 为真时允许文件不存在（新建空包）。
+	fn ensure_loaded(&mut self, name: &str, create: bool) -> Result<(), String> {
+		if self.packages.contains_key(name) {
+			return Ok(());
 		}
 
-		/// 注意：这是 UCI **文件格式**，list 必须一行一项；
-	/// `list names 'a' 'b'` 是 `uci show` 的显示形式，写进文件会报
-	/// `Parse error (too many arguments)`。
+		let path = self.confdir.join(name);
+		let text = match std::fs::read_to_string(&path) {
+			Ok(text) => text,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+				if !create {
+					return Err(format!("读取配置包 {name} 失败: {} 不存在", path.display()));
+				}
+				String::new()
+			}
+			Err(e) => return Err(format!("读取 {} 失败: {e}", path.display())),
+		};
+
+		let mut sections = parse_config(name, &text)?;
+		apply_delta(&mut sections, name, &self.savedir.join(name))?;
+		self.packages.insert(
+			name.to_string(),
+			Loaded {
+				path,
+				sections,
+				dirty: false,
+			},
+		);
+		Ok(())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 键解析与查找
+// ---------------------------------------------------------------------------
+
+/// 把 `pkg.section.option` 拆成三段。段名/选项名不允许含 `.`，与 libuci 一致。
+fn split_key(key: &str) -> Result<(&str, &str, Option<&str>), String> {
+	let mut it = key.split('.');
+	let pkg = it.next().unwrap_or("");
+	let section = it.next();
+	let option = it.next();
+	if pkg.is_empty() || section.is_none() || it.next().is_some() {
+		return Err(format!("{key} 不是合法的 UCI 键（应为 pkg.section[.option]）"));
+	}
+	let section = section.expect("已判空");
+	if section.is_empty() || option.is_some_and(str::is_empty) {
+		return Err(format!("{key} 不是合法的 UCI 键"));
+	}
+	Ok((pkg, section, option))
+}
+
+/// 解析 `@type[N]`，返回 (type, index)。
+fn parse_type_index(spec: &str) -> Option<(&str, i32)> {
+	let rest = spec.strip_prefix('@')?;
+	let (ty, idx) = rest.split_once('[')?;
+	let idx = idx.strip_suffix(']')?;
+	Some((ty, idx.trim().parse().ok()?))
+}
+
+/// 找到段的索引。支持具名与 `@type[N]` 两种写法。
+fn section_index(sections: &[Section], spec: &str) -> Result<Option<usize>, String> {
+	if let Some((ty, index)) = parse_type_index(spec) {
+		let mut items: Vec<usize> = sections
+			.iter()
+			.enumerate()
+			.filter(|(_, s)| s.type_ == ty)
+			.map(|(i, _)| i)
+			.collect();
+		if index < 0 {
+			items.reverse();
+			return Ok(items
+				.get(index.unsigned_abs().saturating_sub(1) as usize)
+				.copied());
+		}
+		return Ok(items.get(index as usize).copied());
+	}
+	if spec.contains('@') {
+		return Err(format!("{spec} 不是合法的段选择器"));
+	}
+	Ok(sections.iter().position(|s| s.name == spec))
+}
+
+/// 找到段；不存在则按需创建（具名段用给定名，`@type[N]` 无法创建具名段）。
+fn section_index_or_insert(sections: &mut Vec<Section>, spec: &str) -> Result<usize, String> {
+	if let Some(idx) = section_index(sections, spec)? {
+		return Ok(idx);
+	}
+	if let Some((ty, _)) = parse_type_index(spec) {
+		sections.push(Section {
+			name: String::new(),
+			type_: ty.to_string(),
+			anonymous: true,
+			options: Vec::new(),
+		});
+		let idx = sections.len() - 1;
+		let name = anonymous_name(idx + 1, &sections[idx]);
+		sections[idx].name = name;
+		return Ok(idx);
+	}
+	sections.push(Section {
+		name: spec.to_string(),
+		type_: "config".to_string(),
+		anonymous: false,
+		options: Vec::new(),
+	});
+	Ok(sections.len() - 1)
+}
+
+fn set_option(section: &mut Section, key: &str, value: Value) {
+	match section.options.iter_mut().find(|(k, _)| k == key) {
+		Some(slot) => slot.1 = value,
+		None => section.options.push((key.to_string(), value)),
+	}
+}
+
+fn delete_option(section: &mut Section, key: &str) {
+	section.options.retain(|(k, _)| k != key);
+}
+
+// ---------------------------------------------------------------------------
+// 配置文件解析
+// ---------------------------------------------------------------------------
+
+/// 解析一个 UCI 配置文件（语法取自 libuci `file.c`）。
+fn parse_config(package: &str, text: &str) -> Result<Vec<Section>, String> {
+	let mut p = Parser::new(text);
+	let mut sections: Vec<Section> = Vec::new();
+
+	loop {
+		p.skip_blank();
+		if p.eof() {
+			break;
+		}
+		let line = p.line;
+		let word = p.word()?;
+		match word.as_str() {
+			"package" | "p" => {
+				// 单包文件中不会出现 package 头；出现时只消费参数，落点由调用方决定。
+				let _ = p.arg(false)?;
+			}
+			"config" | "c" => {
+				let type_ = p
+					.arg(true)?
+					.ok_or_else(|| format!("第 {line} 行: config 缺少类型"))?;
+				check_name(&type_, line)?;
+				let name = p.arg(false)?;
+				p.assert_eol()?;
+				if let Some(name) = &name {
+					check_name(name, line)?;
+				}
+				sections.push(Section {
+					name: name.clone().unwrap_or_default(),
+					type_,
+					anonymous: name.is_none(),
+					options: Vec::new(),
+				});
+			}
+			"option" | "o" => {
+				let sec = sections
+					.last_mut()
+					.ok_or_else(|| format!("第 {line} 行: option 出现在第一个 config 之前"))?;
+				let key = p
+					.arg(true)?
+					.ok_or_else(|| format!("第 {line} 行: option 缺少名称"))?;
+				check_name(&key, line)?;
+				let value = p
+					.arg(true)?
+					.ok_or_else(|| format!("第 {line} 行: option 缺少值"))?;
+				p.assert_eol()?;
+				set_option(sec, &key, Value::Single(value));
+			}
+			"list" | "l" => {
+				let sec = sections
+					.last_mut()
+					.ok_or_else(|| format!("第 {line} 行: list 出现在第一个 config 之前"))?;
+				let key = p
+					.arg(true)?
+					.ok_or_else(|| format!("第 {line} 行: list 缺少名称"))?;
+				check_name(&key, line)?;
+				let value = p
+					.arg(true)?
+					.ok_or_else(|| format!("第 {line} 行: list 缺少值"))?;
+				p.assert_eol()?;
+				match sec.options.iter_mut().find(|(k, _)| *k == key) {
+					Some((_, Value::List(items))) => items.push(value),
+					Some((_, slot)) => {
+						let old = std::mem::replace(slot, Value::List(Vec::new()));
+						let mut items: Vec<String> = old.as_list().into_iter().map(str::to_string).collect();
+						items.push(value);
+						*slot = Value::List(items);
+					}
+					None => sec.options.push((key, Value::List(vec![value]))),
+				}
+			}
+			other => return Err(format!("第 {line} 行: 无效命令 {other}")),
+		}
+	}
+
+	// 匿名段名在解析全部完成后统一生成（命名依赖该段的选项内容）。
+	for (i, sec) in sections.iter_mut().enumerate() {
+		if sec.anonymous {
+			sec.name = anonymous_name(i + 1, sec);
+		}
+	}
+	if let Some(dup) = first_duplicate(&sections) {
+		return Err(format!("配置包 {package} 存在重名段 {dup}"));
+	}
+	Ok(sections)
+}
+
+fn first_duplicate(sections: &[Section]) -> Option<String> {
+	let mut seen = std::collections::HashSet::new();
+	sections
+		.iter()
+		.find(|s| !seen.insert(s.name.as_str()))
+		.map(|s| s.name.clone())
+}
+
+fn check_name(name: &str, line: usize) -> Result<(), String> {
+	if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace()) {
+		return Err(format!("第 {line} 行: 名称 {name:?} 含空白字符"));
+	}
+	Ok(())
+}
+
+struct Parser {
+	chars: Vec<char>,
+	pos: usize,
+	line: usize,
+}
+
+impl Parser {
+	fn new(text: &str) -> Self {
+		Self {
+			chars: text.chars().collect(),
+			pos: 0,
+			line: 1,
+		}
+	}
+
+	fn eof(&self) -> bool {
+		self.pos >= self.chars.len()
+	}
+
+	fn peek(&self) -> Option<char> {
+		self.chars.get(self.pos).copied()
+	}
+
+	fn bump(&mut self) -> Option<char> {
+		let c = self.peek()?;
+		self.pos += 1;
+		if c == '\n' {
+			self.line += 1;
+		}
+		Some(c)
+	}
+
+	/// 跳过空行、缩进与注释（跨行）。
+	fn skip_blank(&mut self) {
+		loop {
+			match self.peek() {
+				Some(c) if c.is_whitespace() => {
+					self.bump();
+				}
+				Some('#') => {
+					while let Some(c) = self.bump() {
+						if c == '\n' {
+							break;
+						}
+					}
+				}
+				_ => return,
+			}
+		}
+	}
+
+	/// 读一个命令词（到空白、换行或行尾注释为止）。
+	fn word(&mut self) -> Result<String, String> {
+		let start = self.pos;
+		while let Some(c) = self.peek() {
+			if c.is_whitespace() || c == '#' || c == ';' {
+				break;
+			}
+			self.bump();
+		}
+		if self.pos == start {
+			return Err(format!("第 {} 行: 缺少命令", self.line));
+		}
+		Ok(self.chars[start..self.pos].iter().collect())
+	}
+
+	/// 解析一个参数（libuci `next_arg` 语义）。
+	fn arg(&mut self, required: bool) -> Result<Option<String>, String> {
+		self.skip_inline_ws();
+		let mut out = String::new();
+		let mut any = false;
+		loop {
+			match self.peek() {
+				None => break,
+				Some('\n') | Some('#') | Some(';') => break,
+				Some('\'') => {
+					any = true;
+					self.bump();
+					self.single_quoted(&mut out)?;
+				}
+				Some('"') => {
+					any = true;
+					self.bump();
+					self.double_quoted(&mut out)?;
+				}
+				Some('\\') => {
+					any = true;
+					self.bump();
+					match self.bump() {
+						Some(c) => out.push(c),
+						None => return Err(format!("第 {} 行: 反斜杠后缺少字符", self.line)),
+					}
+				}
+				Some(c) if c == ' ' || c == '\t' => break,
+				Some(c) => {
+					any = true;
+					out.push(c);
+					self.bump();
+				}
+			}
+		}
+		if !any {
+			if required {
+				return Err(format!("第 {} 行: 参数不足", self.line));
+			}
+			return Ok(None);
+		}
+		Ok(Some(out))
+	}
+
+	fn skip_inline_ws(&mut self) {
+		while matches!(self.peek(), Some(' ') | Some('\t')) {
+			self.pos += 1;
+		}
+	}
+
+	fn single_quoted(&mut self, out: &mut String) -> Result<(), String> {
+		loop {
+			match self.bump() {
+				Some('\'') => return Ok(()),
+				Some(c) => out.push(c),
+				None => return Err(format!("第 {} 行: 单引号未闭合", self.line)),
+			}
+		}
+	}
+
+	fn double_quoted(&mut self, out: &mut String) -> Result<(), String> {
+		loop {
+			match self.bump() {
+				Some('"') => return Ok(()),
+				Some('\\') => match self.bump() {
+					Some(c) => out.push(c),
+					None => return Err(format!("第 {} 行: 双引号未闭合", self.line)),
+				},
+				Some(c) => out.push(c),
+				None => return Err(format!("第 {} 行: 双引号未闭合", self.line)),
+			}
+		}
+	}
+
+	/// 语句结束后只允许注释、换行或另一个语句（`;`）。
+	fn assert_eol(&mut self) -> Result<(), String> {
+		self.skip_inline_ws();
+		match self.peek() {
+			None | Some('\n') | Some('#') => Ok(()),
+			Some(';') => {
+				self.bump();
+				Ok(())
+			}
+			Some(_) => Err(format!("第 {} 行: 参数过多", self.line)),
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 导出（写回配置文件）
+// ---------------------------------------------------------------------------
+
+/// 生成配置文件内容，格式与 libuci `uci_export(header = false)` 一致。
+fn export(sections: &[Section]) -> String {
+	let mut out = String::new();
+	for sec in sections {
+		out.push('\n');
+		out.push_str("config ");
+		out.push_str(&escape(&sec.type_));
+		if !sec.anonymous {
+			out.push_str(" '");
+			out.push_str(&escape(&sec.name));
+			out.push('\'');
+		}
+		out.push('\n');
+		for (key, value) in &sec.options {
+			match value {
+				Value::Single(v) => {
+					out.push_str("\toption ");
+					out.push_str(&escape(key));
+					out.push_str(" '");
+					out.push_str(&escape(v));
+					out.push_str("'\n");
+				}
+				Value::List(items) => {
+					for item in items {
+						out.push_str("\tlist ");
+						out.push_str(&escape(key));
+						out.push_str(" '");
+						out.push_str(&escape(item));
+						out.push_str("'\n");
+					}
+				}
+			}
+		}
+	}
+	out.push('\n');
+	out
+}
+
+/// libuci 的转义只有一条规则：`'` 写成 `'\''`，其余原样。
+fn escape(s: &str) -> String {
+	s.replace('\'', "'\\''")
+}
+
+// ---------------------------------------------------------------------------
+// 增量文件（/tmp/.uci）读取
+// ---------------------------------------------------------------------------
+
+/// 把 `<savedir>/<package>` 里的增量记录应用到一个已解析的配置包上。
+///
+/// 行格式：`[命令字符]<pkg>.<section>[.<option>]=<值>`，命令字符取自
+/// libuci `uci_command_char`：`+` 新增、`-` 删除、`|` 列表加、`~` 列表删、
+/// 无前缀为修改。`@`（改名）与 `^`（重排）本项目不用，跳过并保持数据不变。
+fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Result<(), String> {
+	let Ok(text) = std::fs::read_to_string(path) else {
+		return Ok(());
+	};
+	for (n, raw) in text.lines().enumerate() {
+		let line = raw.trim();
+		if line.is_empty() || line.starts_with('#') {
+			continue;
+		}
+		let (cmd, body) = match line.chars().next() {
+			Some(c) if "+-|~@^".contains(c) => (c, &line[1..]),
+			_ => ('\0', line),
+		};
+		let Some((lhs, rhs)) = body.split_once('=') else {
+			return Err(format!("增量文件 {} 第 {} 行格式错误", path.display(), n + 1));
+		};
+		let value = unquote(rhs);
+		let mut parts = lhs.split('.');
+		let Some(pkg) = parts.next() else { continue };
+		let Some(section) = parts.next() else { continue };
+		let option = parts.next();
+		if pkg != package {
+			continue;
+		}
+
+		match cmd {
+			'@' | '^' => continue,
+			'-' => {
+				let Some(si) = section_index(sections, section)? else {
+					continue;
+				};
+				match option {
+					Some(option) => delete_option(&mut sections[si], option),
+					None => {
+						sections.remove(si);
+					}
+				}
+			}
+			'|' => {
+				let Some(option) = option else { continue };
+				let si = section_index_or_insert(sections, section)?;
+				let sec = &mut sections[si];
+				match sec.options.iter_mut().find(|(k, _)| k == option) {
+					Some((_, Value::List(items))) => items.push(value),
+					Some(slot) => {
+						let old = std::mem::replace(&mut slot.1, Value::List(Vec::new()));
+						let mut items: Vec<String> = old.as_list().into_iter().map(str::to_string).collect();
+						items.push(value);
+						slot.1 = Value::List(items);
+					}
+					None => sec
+						.options
+						.push((option.to_string(), Value::List(vec![value]))),
+				}
+			}
+			'~' => {
+				let Some(option) = option else { continue };
+				if let Some(si) = section_index(sections, section)? {
+					if let Some((_, Value::List(items))) = sections[si]
+						.options
+						.iter_mut()
+						.find(|(k, _)| k == option)
+					{
+						items.retain(|x| *x != value);
+					}
+				}
+			}
+			_ => {
+				let Some(option) = option else { continue };
+				let si = section_index_or_insert(sections, section)?;
+				set_option(&mut sections[si], option, Value::Single(value));
+			}
+		}
+	}
+	Ok(())
+}
+
+/// 解析增量文件里的值：可能是裸串，也可能被单/双引号包裹。
+fn unquote(raw: &str) -> String {
+	let mut p = Parser::new(raw.trim_end_matches('\n'));
+	p.arg(false).ok().flatten().unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// 匿名段命名（与 libuci `uci_fixup_section` 同算法）
+// ---------------------------------------------------------------------------
+
+fn anonymous_name(counter: usize, sec: &Section) -> String {
+	let mut hash = djbhash(u32::MAX, &sec.type_);
+	for (key, value) in &sec.options {
+		hash = djbhash(hash, key);
+		if let Value::Single(v) = value {
+			hash = djbhash(hash, v);
+		}
+	}
+	format!("cfg{counter:02x}{:04x}", hash % (1 << 16))
+}
+
+/// D. J. Bernstein 哈希，与 libuci `list.c` 的实现一致。
+fn djbhash(mut hash: u32, s: &str) -> u32 {
+	if hash == u32::MAX {
+		hash = 5381;
+	}
+	for b in s.bytes() {
+		hash = hash.wrapping_shl(5).wrapping_add(hash).wrapping_add(b as u32);
+	}
+	hash & 0x7FFF_FFFF
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::system::test_support::TempDir;
+
 	const SAMPLE: &str = "\
 config config 'main'
 \toption port '8765'
@@ -615,223 +891,257 @@ config schedule 'night'
 \toption enabled '1'
 ";
 
-		#[test]
-		fn show_reads_sections_options_and_lists() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			let pkg = uci.show("mt5700d").unwrap();
-
-			assert_eq!(pkg.sections.len(), 2);
-			let main = pkg.section("main").unwrap();
-			assert_eq!(main.type_, "config");
-			assert!(!main.anonymous);
-			assert_eq!(main.get_str("port"), Some("8765"));
-			assert_eq!(
-				main.get("names"),
-				Some(&Value::List(vec!["a".to_string(), "b".to_string()]))
-			);
-			assert_eq!(pkg.section("night").unwrap().get_str("enabled"), Some("1"));
+	fn confdir(files: &[(&str, &str)]) -> (TempDir, std::path::PathBuf) {
+		let t = TempDir::new().unwrap();
+		let dir = t.join("config");
+		std::fs::create_dir_all(&dir).unwrap();
+		for (name, body) in files {
+			std::fs::write(dir.join(name), body).unwrap();
 		}
+		(t, dir)
+	}
 
-		#[test]
-		fn show_missing_package_is_error() {
-			let (_t, dir) = confdir(&[]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			assert!(uci.show("no_such_pkg").is_err());
-		}
+	fn read_back(dir: &Path) -> String {
+		std::fs::read_to_string(dir.join("mt5700d")).unwrap_or_default()
+	}
 
-		#[test]
-		fn get_scalar_and_extended_syntax() {
-			let (_t, dir) = confdir(&[(
-				"system",
-				"config system 'system'\n\toption timezone 'CST-8'\n",
-			)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			assert_eq!(
-				uci.get("system.system.timezone").unwrap(),
-				Some(Value::Single("CST-8".to_string()))
-			);
-			// @type[0] 扩展语法
-			assert_eq!(
-				uci.get("system.@system[0].timezone").unwrap(),
-				Some(Value::Single("CST-8".to_string()))
-			);
-			assert_eq!(uci.get("system.system.nope").unwrap(), None);
-		}
+	#[test]
+	fn show_reads_sections_options_and_lists() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		let pkg = uci.show("mt5700d").unwrap();
 
-		#[test]
-		fn set_persists_after_commit() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			{
-				let uci = Uci::open(Some(&dir)).unwrap();
-				uci.set("mt5700d.main.port", "9999").unwrap();
-				// 未提交前磁盘文件不变
-				assert!(read_back(&dir).contains("8765"));
-				uci.commit("mt5700d").unwrap();
-			}
-			let text = read_back(&dir);
-			assert!(text.contains("9999"), "提交后应写入新值: {text}");
-			assert!(!text.contains("8765"));
+		assert_eq!(pkg.sections.len(), 2);
+		let main = pkg.section("main").unwrap();
+		assert_eq!(main.type_, "config");
+		assert!(!main.anonymous);
+		assert_eq!(main.get_str("port"), Some("8765"));
+		assert_eq!(
+			main.get("names"),
+			Some(&Value::List(vec!["a".to_string(), "b".to_string()]))
+		);
+		assert_eq!(pkg.section("night").unwrap().get_str("enabled"), Some("1"));
+	}
 
-			// 新上下文重新读到新值（等价于另起一个 uci 进程）
-			let uci = Uci::open(Some(&dir)).unwrap();
-			assert_eq!(
-				uci.get("mt5700d.main.port").unwrap(),
-				Some(Value::Single("9999".to_string()))
-			);
-		}
+	#[test]
+	fn show_missing_package_is_error() {
+		let (_t, dir) = confdir(&[]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert!(uci.show("no_such_pkg").is_err());
+	}
 
-		#[test]
-		fn set_creates_new_option() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			uci.set("mt5700d.main.brand_new", "1").unwrap();
+	#[test]
+	fn get_scalar_and_extended_syntax() {
+		let (_t, dir) = confdir(&[(
+			"system",
+			"config system 'system'\n\toption timezone 'CST-8'\n",
+		)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("system.system.timezone").unwrap(),
+			Some(Value::Single("CST-8".to_string()))
+		);
+		assert_eq!(
+			uci.get("system.@system[0].timezone").unwrap(),
+			Some(Value::Single("CST-8".to_string()))
+		);
+		assert_eq!(uci.get("system.@system[-1].timezone").unwrap(), Some(Value::Single("CST-8".to_string())));
+		assert_eq!(uci.get("system.system.nope").unwrap(), None);
+		assert_eq!(uci.get("system.nosuch.timezone").unwrap(), None);
+	}
+
+	#[test]
+	fn set_persists_after_commit() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		{
+			let mut uci = Uci::open(Some(&dir)).unwrap();
+			uci.set("mt5700d.main.port", "9999").unwrap();
+			assert!(read_back(&dir).contains("8765"), "未提交前磁盘文件不应变化");
 			uci.commit("mt5700d").unwrap();
-			assert!(read_back(&dir).contains("brand_new"));
 		}
+		let text = read_back(&dir);
+		assert!(text.contains("9999"), "提交后应写入新值: {text}");
+		assert!(!text.contains("8765"));
 
-		#[test]
-		fn add_and_del_list() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			uci.add_list("mt5700d.main.names", "c").unwrap();
-			uci.commit("mt5700d").unwrap();
-			assert_eq!(
-				uci.get("mt5700d.main.names").unwrap(),
-				Some(Value::List(vec!["a".into(), "b".into(), "c".into()]))
-			);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("9999".to_string()))
+		);
+	}
 
-			uci.del_list("mt5700d.main.names", "a").unwrap();
-			uci.commit("mt5700d").unwrap();
-			assert_eq!(
-				uci.get("mt5700d.main.names").unwrap(),
-				Some(Value::List(vec!["b".into(), "c".into()]))
-			);
-		}
+	#[test]
+	fn set_creates_new_option_and_section() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.brand_new", "1").unwrap();
+		uci.set("mt5700d.fresh.option_a", "x").unwrap();
+		uci.commit("mt5700d").unwrap();
+		let text = read_back(&dir);
+		assert!(text.contains("brand_new"), "{text}");
+		assert!(text.contains("config config 'fresh'"), "{text}");
 
-		#[test]
-		fn delete_removes_option() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			uci.delete("mt5700d.main.port").unwrap();
-			uci.commit("mt5700d").unwrap();
-			assert!(!read_back(&dir).contains("port"));
-			assert_eq!(uci.get("mt5700d.main.port").unwrap(), None);
-		}
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.fresh.option_a").unwrap(),
+			Some(Value::Single("x".to_string()))
+		);
+	}
 
-		#[test]
-		fn revert_discards_uncommitted_change() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			uci.set("mt5700d.main.port", "7777").unwrap();
-			uci.revert("mt5700d").unwrap();
-			assert_eq!(
-				uci.get("mt5700d.main.port").unwrap(),
-				Some(Value::Single("8765".to_string())),
-				"revert 后应回到磁盘上的值"
-			);
-			assert!(read_back(&dir).contains("8765"));
-		}
+	#[test]
+	fn add_and_del_list() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.add_list("mt5700d.main.names", "c").unwrap();
+		uci.commit("mt5700d").unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.names").unwrap(),
+			Some(Value::List(vec!["a".into(), "b".into(), "c".into()]))
+		);
 
-		#[test]
-		fn quoting_roundtrip() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			let tricky = "it's a \"quoted\" value";
+		uci.del_list("mt5700d.main.names", "a").unwrap();
+		uci.commit("mt5700d").unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.names").unwrap(),
+			Some(Value::List(vec!["b".into(), "c".into()]))
+		);
+	}
+
+	#[test]
+	fn delete_removes_option() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.delete("mt5700d.main.port").unwrap();
+		uci.commit("mt5700d").unwrap();
+		assert!(!read_back(&dir).contains("port"));
+		assert_eq!(uci.get("mt5700d.main.port").unwrap(), None);
+	}
+
+	#[test]
+	fn revert_discards_uncommitted_change() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.port", "7777").unwrap();
+		uci.revert("mt5700d").unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("8765".to_string())),
+			"revert 后应回到磁盘上的值"
+		);
+		assert!(read_back(&dir).contains("8765"));
+	}
+
+	#[test]
+	fn quoting_roundtrip() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let tricky = "it's a \"quoted\" value";
+		{
+			let mut uci = Uci::open(Some(&dir)).unwrap();
 			uci.set("mt5700d.main.note", tricky).unwrap();
 			uci.commit("mt5700d").unwrap();
-			let uci = Uci::open(Some(&dir)).unwrap();
-			assert_eq!(
-				uci.get("mt5700d.main.note").unwrap(),
-				Some(Value::Single(tricky.to_string()))
-			);
 		}
+		// 落盘形态必须是 libuci 认可的 '\'' 转义
+		let written = read_back(&dir);
+		assert!(written.contains(r"it'\''s"), "{written}");
 
-		#[test]
-		fn set_rejects_newline() {
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			let uci = Uci::open(Some(&dir)).unwrap();
-			assert!(uci.set("mt5700d.main.bad", "a\nb").is_err());
-			assert!(!validate_text("a\nb"));
-			assert!(validate_text("a b"));
-		}
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.note").unwrap(),
+			Some(Value::Single(tricky.to_string()))
+		);
+	}
 
-		#[test]
-		fn env_override_points_context_at_temp_dir() {
-			// MT5700_UCI_DIR 是进程级环境变量，本用例独占该变量。
-			static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-			let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+	#[test]
+	fn set_rejects_newline() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert!(uci.set("mt5700d.main.bad", "a\nb").is_err());
+		assert!(!validate_text("a\nb"));
+		assert!(validate_text("a b"));
+	}
 
-			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
-			std::env::set_var("MT5700_UCI_DIR", &dir);
-			let got = Uci::new().and_then(|u| u.show("mt5700d"));
-			std::env::remove_var("MT5700_UCI_DIR");
+	#[test]
+	fn env_override_points_context_at_temp_dir() {
+		// MT5700_UCI_DIR 是进程级环境变量，本用例独占该变量。
+		static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+		let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-			let pkg = got.unwrap();
-			assert_eq!(pkg.section("main").unwrap().get_str("port"), Some("8765"));
-			assert!(dir.join("delta").is_dir(), "覆盖时也应建好增量目录");
-		}
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		std::env::set_var("MT5700_UCI_DIR", &dir);
+		let got = Uci::new().and_then(|mut u| u.show("mt5700d"));
+		std::env::remove_var("MT5700_UCI_DIR");
+
+		let pkg = got.unwrap();
+		assert_eq!(pkg.section("main").unwrap().get_str("port"), Some("8765"));
+		assert!(dir.join("delta").is_dir(), "覆盖时也应建好增量目录");
+	}
+
+	#[test]
+	fn comments_and_double_quotes_are_parsed() {
+		// 注意 \\' 才是文件里的反斜杠；Rust 字面量里的 \' 只是单引号。
+		let text = "# 注释\nconfig sys 'sys' # 行尾注释\n\toption a \"x y\"\n\toption b 'p'\\''q'\n";
+		let sections = parse_config("t", text).unwrap();
+		assert_eq!(sections.len(), 1);
+		assert_eq!(sections[0].get_str("a"), Some("x y"));
+		assert_eq!(sections[0].get_str("b"), Some("p'q"));
+	}
+
+	#[test]
+	fn too_many_arguments_is_rejected() {
+		// `uci show` 的显示形式不是文件格式，写进文件必须报错。
+		let err = parse_config("t", "config a 'b'\n\tlist n 'a' 'b'\n").unwrap_err();
+		assert!(err.contains("参数过多"), "{err}");
+	}
+
+	#[test]
+	fn anonymous_section_gets_generated_name() {
+		let text = "config interface\n\toption proto 'static'\n";
+		let pkg = parse_config("t", text).unwrap();
+		assert!(pkg[0].anonymous);
+		assert!(pkg[0].name.starts_with("cfg"), "{}", pkg[0].name);
+		assert_eq!(pkg[0].name.len(), 9);
+		// 具名段导出时不带生成名，匿名段导出时不写名字
+		let exported = export(&pkg);
+		assert!(exported.contains("config interface\n"), "{exported}");
+		assert!(!exported.contains("'cfg"), "{exported}");
+	}
+
+	#[test]
+	fn export_roundtrips_through_parser() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		let pkg = uci.show("mt5700d").unwrap();
+		let text = export(&pkg.sections);
+		let again = parse_config("mt5700d", &text).unwrap();
+		assert_eq!(pkg.sections, again);
+	}
+
+	#[test]
+	fn delta_file_is_merged_on_load() {
+		let (t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let delta = t.join("config").join("delta");
+		std::fs::create_dir_all(&delta).unwrap();
+		std::fs::write(
+			delta.join("mt5700d"),
+			"mt5700d.main.port='1111'\n|mt5700d.main.names='c'\n-mt5700d.night.enabled=\n",
+		)
+		.unwrap();
+
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("1111".to_string())),
+			"增量文件里的改动必须对读取可见"
+		);
+		assert_eq!(
+			uci.get("mt5700d.main.names").unwrap(),
+			Some(Value::List(vec!["a".into(), "b".into(), "c".into()]))
+		);
+		assert_eq!(uci.get("mt5700d.night.enabled").unwrap(), None);
+
+		// commit 把增量合并进正文后删除增量文件，且不丢其他进程的改动
+		uci.commit("mt5700d").unwrap();
+		assert!(read_back(&dir).contains("1111"));
+		assert!(!delta.join("mt5700d").exists(), "commit 后应删除已合并的增量文件");
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 桩实现：未链接 libuci（Windows / 未安装 libuci 的宿主 / 未设 UCI_DIR 的构建）
-// ---------------------------------------------------------------------------
-
-#[cfg(not(mt5700_uci))]
-mod imp {
-	use super::*;
-
-	const UNAVAILABLE: &str = "本构建未链接 libuci：请在 Linux 上安装 libuci 或设置 UCI_DIR 后重新构建";
-
-	/// 占位句柄。所有方法都返回 [`UNAVAILABLE`] 错误，保持调用方接口一致。
-	pub struct Uci {
-		_private: (),
-	}
-
-	impl Uci {
-		pub fn new() -> Result<Self, String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub(crate) fn open(_dir: Option<&Path>) -> Result<Self, String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn show(&self, _package: &str) -> Result<Package, String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn get(&self, _key: &str) -> Result<Option<Value>, String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn set(&self, _key: &str, _value: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn add_list(&self, _key: &str, _value: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn del_list(&self, _key: &str, _value: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn delete(&self, _key: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn commit(&self, _package: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-
-		pub fn revert(&self, _key: &str) -> Result<(), String> {
-			Err(UNAVAILABLE.to_string())
-		}
-	}
-}
-
-// Task 4 起由 config.rs / usage.rs 等调用方使用；在此之前整个模块尚未被业务代码引用。
-#[allow(unused_imports)]
-pub use imp::Uci;
