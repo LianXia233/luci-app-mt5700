@@ -1,0 +1,290 @@
+# 实现任务队列：luci-app-mt5700 Rust 原生化重构
+
+> 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
+> 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
+> 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。当前全部 `pending`，待用户审批后启动。
+> 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
+
+## 依赖与阶段总览
+
+```
+Phase 0 Spike ──┬─> Phase 1 系统抽象层骨架
+                ├─> Phase 2 UCI 原生 ──> Phase 3 ubus 原生
+                └─> ...
+Phase 4 网络 / Phase 5 USB-串口 uevent / Phase 6 防火墙 ──> Phase 7 init.d 业务迁移（核心）
+Phase 8 hotplug 变薄 / Phase 9 on-uplink+migrate-legacy / Phase 10 uci-defaults
+Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 交叉编译打包 / Phase 15 实机回归
+```
+
+约束：每个 Phase 完成后必须 `cargo test` + `cargo clippy -D warnings` 通过，并更新审计文档进度；不得为通过编译删功能。
+
+---
+
+## Task 1: Spike — 原生接口可用性验证
+
+- **优先级**：high
+- **映射 AC**：R-4, R-6
+- **目标**：在动手前验证关键原生接口在目标工具链可用，避免选型后卡死。
+- **工作**：
+  1. 用 OpenWrt SDK 编译最小程序：链接 `libuci` 调 `uci_load` 读 `/etc/config/mt5700d`，验证头文件/库可用、交叉编译通过。
+  2. 最小程序链接 `libubus`：连接 ubusd，`lookup` `network.interface` 并调用一次 `status`，验证可用。
+  3. 实机只读验证 `ucode-mod-ubus` 调用语法：写临时 ucode 片段 `ubus call mt5700 <method>` 确认可调（确认后删除，不留下文件）。
+  4. 确认后端 8765 TCP 服务是否有外部消费者：实机 `grep`/`ss` 检查除 rpcd 外的连接方（只读）。
+- **产出**：`docs/rust-native-migration-audit.md` 追加「Spike 结论」一节，记录可用/不可用与回退方案。
+- **TR**：
+  - rule：libuci 最小程序在 SDK 交叉编译通过并能读配置。证据：构建/运行日志。
+  - rule：libubus 最小程序交叉编译通过并能 ubus call。证据：日志。
+  - rule：ucode-mod-ubus 调用语法经实机确认。证据：命令输出。
+- **依赖**：无（最先做）。
+- **阻塞条件**：若 libuci/libubus 不可链接 → 暂停，上报并启用回退（纯 Rust ubus 协议 / 极薄 CLI 封装并标注），不得硬上。
+
+## Task 2: 建立 system 抽象层骨架与文件/进程/日志模块
+
+- **优先级**：high
+- **映射 AC**：R-1, R-4, R-8, R-9
+- **目标**：新建 `src/rust/src/system/` 模块骨架，落地不依赖外部 crate 的基础模块，为后续迁移提供统一落点。
+- **工作**：
+  - `system/mod.rs`、`system/filesystem.rs`（读写/目录/符号链接/权限/存在性/临时文件/原子替换/备份恢复）、`system/process.rs`（`/proc` 扫描 + kill，替代 killall）、`system/logging.rs`（syslog via libc + 现有文件日志接入）。
+  - 现有 `std::fs` 调用逐步改用 `system::filesystem`（本任务先建模块与基础 API，迁移在后续任务进行）。
+  - 为每个模块写单元测试（mock 或 tempdir）。
+- **TR**：
+  - rule：`cargo test --locked` 通过且用例数 ≥ 基线；新增模块有单元测试。证据：测试输出。
+  - rule：`cargo clippy --all-targets -- -D warnings` 零警告。证据：输出。
+  - rule：原子替换在目标文件存在/不存在/权限错误下行为正确。证据：单测。
+- **依赖**：Task 1（确认工具链）。
+
+## Task 3: UCI 原生绑定与统一 API
+
+- **优先级**：high
+- **映射 AC**：R-2, R-4, R-6
+- **目标**：实现 `system/uci.rs`，用 libuci FFI 提供安全 Rust API（load/get/set/add_list/del_list/del/commit/回滚），支持测试期配置目录覆盖。
+- **工作**：
+  - 新增 FFI 绑定（`bindgen` 生成或手写 `extern "C"` 到 libuci），`build.rs` 链接 libuci（SDK 下），host 下提供条件编译的测试桩或本地 libuci。
+  - 封装 `Uci` 类型：section/option/list 读写、commit、错误类型；支持 `MT5700_UCI_DIR` 环境变量覆盖配置根。
+  - 并发安全（内部互斥或按包隔离）。
+  - 单元测试：用 tempdir 写真实 UCI 文件，验证读/写/commit 与 `uci` CLI 生成的文件语义一致（host 上若有 uci 可对照，否则用已知 fixture）。
+- **TR**：
+  - rule：`system/uci` 读写结果与 `uci` CLI 对同一文件的解析一致（option/list/section）。证据：单测对照 fixture。
+  - rule：`MT5700_UCI_DIR` 覆盖生效，生产默认 `/etc/config`。证据：单测。
+  - rubric：API 易用与错误表达（0-2，阈值≥1.5）。证据：调用方代码审查。
+- **依赖**：Task 1, Task 2。
+
+## Task 4: 迁移 Rust 侧 `Command::new("uci")` 到 libuci
+
+- **优先级**：high
+- **映射 AC**：R-2, R-5, R-6
+- **目标**：把 `config.rs`/`usage.rs`/`schedconfig.rs`/`localtime.rs`/`atclient.rs` 中所有 `uci` 外部命令替换为 `system::uci`。
+- **工作**：逐项替换（逐文件、逐函数），保持解析语义完全一致；去掉不再需要的 `spawn_blocking(uci)`（libuci 若同步则保留 spawn_blocking 封装，不阻塞 async）。
+- **TR**：
+  - rule：Rust 源码中 `Command::new("uci")` 出现次数为 0。证据：grep。
+  - rule：配置加载/保存/时区读取行为与重构前一致（`uci show mt5700d` 往返不变）。证据：单测 + 回归。
+- **依赖**：Task 3。
+
+## Task 5: 改造 mock-modem e2e 以适配 libuci
+
+- **优先级**：high
+- **映射 AC**：R-6
+- **目标**：libuci 迁移后，假 `uci` 二进制不再被调用，e2e 必须仍能注入测试配置。
+- **工作**：让后端读取 `MT5700_UCI_DIR`（Task 3 已支持）；`run-e2e.sh` 改为写真实 `<tmp>/config/mt5700d` UCI 文件并 export 该变量；移除 `mock-uci` 注入 PATH 的逻辑（或保留为可选）。
+- **TR**：
+  - rule：`tests/mock-modem/run-e2e.sh` 全绿，后端从注入配置读到正确值。证据：e2e 日志。
+- **依赖**：Task 3（需 `MT5700_UCI_DIR` 生效）。与 Task 4 可并行验证。
+
+## Task 6: ubus 原生绑定与统一 API
+
+- **优先级**：high
+- **映射 AC**：R-3, R-4, R-8
+- **目标**：实现 `system/ubus.rs`：连接 ubusd、对象 lookup、方法调用（带超时）、订阅事件、断连重连；异步封装不阻塞 Tokio。
+- **工作**：libubus FFI 绑定 + 安全 Rust API；调用 netifd（`network.interface.*`）/procd/fw4 的能力；超时与重连。
+- **TR**：
+  - rule：能调用 `network.interface.MT5700M status` 并解析（实机/模拟）。证据：测试。
+  - rule：ubus 断连后自动重连且不泄漏任务。证据：审查 + 断开重连测试。
+- **依赖**：Task 1, Task 2。
+
+## Task 7: 后端注册 ubus 对象（替换 TCP+nc 通道）
+
+- **优先级**：high
+- **映射 AC**：R-3, R-5
+- **目标**：后端启动时注册 ubus 对象（命名见 spec 开放问题 1，暂定 `mt5700d`），暴露与现有 `mt5700` RPC 等价的方法集；保持方法名/参数/返回结构不变。
+- **工作**：将 `rpcserver.rs` 的 TCP JSON 分发逻辑适配到 ubus 方法处理（复用现有 handler）；TCP 服务按开放问题 5 决策保留兼容或移除；方法签名与前端 `rpc.js` 预期逐字段对齐。
+- **TR**：
+  - rule：ubus 上存在后端对象，且其方法签名与现有 `mt5700` 对象等价。证据：`ubus -v list` 对照。
+  - rule：前端全部 RPC 调用经新通道成功（mock-modem e2e 或前端回归）。证据：回归。
+- **依赖**：Task 6。需先决策开放问题 1、5。
+
+## Task 8: 网络原生模块（rtnetlink + sysfs）
+
+- **优先级**：medium
+- **映射 AC**：R-4, R-5
+- **目标**：实现 `system/network.rs`/`route.rs`/`netlink.rs`：接口枚举、状态、v4/v6 地址、路由、默认路由、上下线、链路/地址变化监听。
+- **工作**：用 `rtnetlink`（或 `netlink-sys`）实现查询与监听；`/sys/class/net`、`/proc/net` 辅助只读；**配置修改走 ubus 让 netifd 执行**（不在本模块直接改 netifd 管理状态）。
+- **TR**：
+  - rule：枚举结果与 `ubus call network.device status`/`ip addr` 一致（实机对照）。证据：对照输出。
+  - rule：默认路由识别正确（v4/v6）。证据：单测/实机。
+- **依赖**：Task 1, Task 2。新增 crate 需先过 cargo-deny（Task 1 范围或前置）。
+
+## Task 9: USB/串口 uevent 监听与设备管理
+
+- **优先级**：high
+- **映射 AC**：R-1, R-4, R-5, R-8
+- **目标**：实现 `system/uevent.rs`：监听 `NETLINK_KOBJECT_UEVENT`，结合启动全量扫描 + 丢失补偿（定时重扫）+ 去重 + 异常恢复；维护 `/dev/serial/by-id/` 稳定链接（命名规则与 init.d `sync_serial_by_id` 完全一致）。
+- **工作**：收敛 `serialdetect.rs` 现有 sysfs 扫描到统一模块；新增 uevent 监听；by-id 维护逻辑从 init.d 移植（含 vid/pid/serial/interface 解析、chrdev 校验、失败回退 ttyUSB*）。
+- **TR**：
+  - rule：启动后 by-id 链接集合与原 init.d 生成的完全一致（实机对照 `ls -la /dev/serial/by-id`）。证据：对照。
+  - rule：拔插模组能正确增删链接与设备映射，无重复、无残留。证据：实机/模拟。
+  - rule：事件丢失后定时补偿扫描能恢复一致状态。证据：模拟丢事件测试。
+- **依赖**：Task 2, Task 8（部分）。
+
+## Task 10: 防火墙模块（UCI + fw4 协作）
+
+- **优先级**：medium
+- **映射 AC**：R-4, R-5
+- **目标**：实现 `system/firewall.rs`：经 `system::uci` 操作 firewall 配置（zone 成员增删/重排），经 ubus 或 fw4 触发 reload；不直接写 nftables。
+- **工作**：移植 init.d 的 `fw_find_wan_zone_index`/`fw_ensure_zone_member`/`fw_reorder_zone_members`/`fw_del_iface`/`apply_firewall_rules` 语义到 Rust；保持 wan 区成员语义不变。
+- **TR**：
+  - rule：zone 成员变更后 `uci show firewall` 与原 init.d 结果一致；fw4 reload 成功。证据：对照。
+  - rule：代码中无直接 nftables 写入。证据：grep。
+- **依赖**：Task 3, Task 6。
+
+## Task 11: 迁移 init.d 业务逻辑到 Rust 后端（核心）
+
+- **优先级**：high
+- **映射 AC**：R-1, R-5, R-8
+- **目标**：把 `root/etc/init.d/mt5700d` 中的全部业务函数移植到后端模块（按域：设备发现、by-id、接口管理、拨号协同、DNS、状态检查），由后端在启动/事件回调中执行；init.d 仅留 procd 薄壳。
+- **工作**（分批，每批编译+测试）：
+  1. 进程清理（kill_prog_processes → system::process）。
+  2. USB/串口发现 + by-id（→ Task 9 模块）。
+  3. 接口解析与地址判断（iface_device_name/iface_has_address/resolve_ifaces → system::network + ubus）。
+  4. 接口创建与默认值（ensure_iface_created/ensure_modem_interface → system::uci）。
+  5. 防火墙（→ Task 10）。
+  6. 拨号协同 on_uplink/on_downlink/ensure_interfaces + DNS（→ 后端业务模块 + ubus netifd）。
+  7. 启动后初始化（mt5700d_post_start 的串口探测/接口/防火墙编排）。
+  8. init.d 改为薄壳：`start_service` 仅 procd 实例定义 + 触发后端；`stop_service`/`service_triggers`/`reload_service` 经 ubus 通知后端或保留最小 procd 操作。
+- **TR**：
+  - rule：init.d 中业务函数体实现为 0（仅留 procd 生命周期壳）。证据：grep/审查。
+  - rule：`service mt5700d start/stop/reload` 行为与重构前一致；冷启动拨号、接口创建、防火墙/DNS 结果一致。证据：实机回归对照。
+  - rule：模组未插/串口未就绪场景不报错、不残留错误状态。证据：边界测试。
+- **依赖**：Task 2–Task 10（按子批依赖）。这是最大任务，拆子任务执行。
+
+## Task 12: hotplug 脚本变薄
+
+- **优先级**：medium
+- **映射 AC**：R-1, R-8
+- **目标**：`usb/99-mt5700d`、`iface/99-mt5700d` 改为最薄通知胶水（唤醒后端补扫/通知），业务由后端 uevent/rtnetlink 监听承担。
+- **工作**：按 spec 开放问题 4 决策保留最简 1-2 行或删除；确保不丢事件（后端启动全量扫描 + 补偿已覆盖）。
+- **TR**：
+  - rule：hotplug 脚本不再执行业务识别/配置；仅触发后端通知。证据：脚本内容审查。
+  - rule：拔插/接口事件后端能感知并正确处理（含服务启动前发生的事件）。证据：实机回归。
+- **依赖**：Task 9, Task 11。
+
+## Task 13: 移除 on-uplink.sh，迁移 migrate-legacy.sh 到 Rust
+
+- **优先级**：high
+- **映射 AC**：R-1, R-5
+- **目标**：`on-uplink.sh` 删除，后端拨号成功后直调 on_uplink 业务（Task 11 已落地）；`migrate-legacy.sh` 迁为 Rust `migrate` 模块（幂等、版本标记、备份回滚）。
+- **工作**：删除 on-uplink.sh 并清理 Makefile 安装/exec-mode 登记；实现 `system`/业务 migrate 模块并由 postinst 或后端首次启动调用；保留原脚本语义逐字段等价。
+- **TR**：
+  - rule：全仓库无对 on-uplink.sh 的调用；`REQUIRED_EXECUTABLES` 已同步。证据：grep + 测试。
+  - rule：构造旧版配置，Rust migrate 后 `uci show` 与原脚本结果 diff 为空；重复执行幂等；失败可回滚。证据：迁移测试。
+- **依赖**：Task 11（on_uplink 业务）、Task 3（UCI）。
+
+## Task 14: uci-defaults 默认配置迁入 Rust / ship 默认文件
+
+- **优先级**：medium
+- **映射 AC**：R-1, R-5
+- **目标**：默认配置生成业务迁出 Shell（按开放问题 3：优先 ship `/etc/config/mt5700d` 默认文件 + uci-defaults 兜底，或后端 init-defaults 子命令）。
+- **工作**：生成与当前 uci-defaults 逐字段一致的默认配置；uci-defaults 仅留薄壳（检测缺失 + enable + 调 Rust）。
+- **TR**：
+  - rule：全新安装生成的 `/etc/config/mt5700d` 与当前默认值逐字段一致。证据：diff。
+  - rule：不覆盖已有用户配置。证据：存在配置时不变。
+- **依赖**：Task 3。
+
+## Task 15: Ucode RPC 重写（消除 fs.popen 业务调用）
+
+- **优先级**：high
+- **映射 AC**：R-3, R-5
+- **目标**：`mt5700.uc` 中 `fs.popen(nc)`→ubus-mod-ubus 调后端对象；`fs.popen(uci)`→ucode-mod-uci；`/bin/sh -c` sysfs 枚举→ucode fs/rtnl。RPC 方法契约不变。
+- **工作**：逐项替换；保留后端健康检查（改为 ubus 探测或 `/proc/net/tcp` 直读）；删除 `findNcBin`/`findTimeoutBin` 等 nc 相关。
+- **TR**：
+  - rule：`mt5700.uc` 中 `fs.popen(nc`、`fs.popen(uci`、`/bin/sh -c` 业务出现次数为 0。证据：grep。
+  - rule：全部 RPC 方法行为与重构前一致（前端回归 + mock-modem e2e）。证据：回归。
+- **依赖**：Task 7（后端 ubus 对象）、Task 1 确认 ucode 模块语法。
+
+## Task 16: 包管理器钩子调整
+
+- **优先级**：medium
+- **映射 AC**：R-5
+- **目标**：Makefile 中 preinst/postinst/prerm/postrm 按生命周期保留必要入口；二进制就位后的业务迁 Rust 调用。
+- **工作**：preinst 仅最小准备；postinst 调 `mt5700d migrate` + 初始化；保留 enable/start；`.apk-new` 合并保留；不得因安装失败断网。
+- **TR**：
+  - rule：全新安装/升级/卸载流程不破坏网络与现有配置。证据：安装回归（模拟/实机）。
+- **依赖**：Task 13, Task 14。
+
+## Task 17: 测试与门禁同步更新
+
+- **优先级**：high
+- **映射 AC**：R-6, R-9
+- **目标**：随迁移同步更新测试，保证 CI 持续绿灯。
+- **工作**：更新 `tests/lib/exec-mode.js` `REQUIRED_EXECUTABLES`（移除已删脚本）；`script-mode-test.js`/`static-check.js` 随之；新增 system 模块单元测试；保持 377 基线不下降；新增依赖过 cargo-deny 并登记第三方名单；新增/更新 AGENTS.md 中相关约束（如 libuci 路径、ubus 对象名）。
+- **TR**：
+  - rule：CI 全部门禁通过（cargo test/clippy、shellcheck、node、cargo-deny、e2e）。证据：CI 输出。
+  - rule：无未登记的新依赖；无未说明的功能删除。证据：审查。
+- **依赖**：贯穿各任务，每阶段同步。
+
+## Task 18: OpenWrt SDK 交叉编译与 APK/IPK 打包
+
+- **优先级**：high
+- **映射 AC**：R-6
+- **目标**：目标架构（aarch64）交叉编译成功，生成可安装 APK/IPK；新增 libuci/libubus 依赖在打包中正确声明。
+- **工作**：更新 `src/Makefile`/顶层 `Makefile` 链接与依赖；`scripts/sdk-build.sh` 若需调整；构建产物校验（二进制含预期符号、可在设备运行）。
+- **TR**：
+  - rule：SDK 交叉编译 rc=0；APK/IPK 生成；设备安装成功且服务启动。证据：构建+安装日志。
+- **依赖**：Task 2–Task 16 基本完成。
+
+## Task 19: 实机回归验证
+
+- **优先级**：high
+- **映射 AC**：R-5, R-6, R-8
+- **目标**：在 192.168.88.1（或等价测试设备）上做重构前后行为对照。
+- **工作**：安装新包，逐项验证：服务启停重启、USB 插/拔/重插、串口识别、AT 通信、自动拨号、断网恢复、v4/v6/默认路由变化、UCI 读写、ubus 通信、防火墙、DNS、旧版升级、数据迁移、卸载；与重构前快照对照。
+- **TR**：
+  - rule：全部功能项通过，与重构前行为无回归。证据：回归记录。
+  - rubric：长跑稳定性（0-2，阈值≥1.5）：连续运行无崩溃/泄漏/高频日志。证据：长跑日志。
+- **依赖**：Task 18。需用户授权实机部署写入（当前仅只读）。
+
+## Task 20: 最终 Shell 依赖审计与报告
+
+- **优先级**：high
+- **映射 AC**：R-7
+- **目标**：完成后全仓库重扫，生成 `docs/rust-native-migration-report.md`。
+- **工作**：统计重构前后 Shell 文件数、外部命令调用数；已迁移/保留清单与保留原因；原生 API 使用情况；未完成项；编译/功能测试结果；已知问题。不得通过删脚本/藏调用/改扫描规则制造假象。
+- **TR**：
+  - rule：报告存在且内容完整；扫描无未说明的业务 Shell/`sh -c`/业务 `fs.popen` 残留。证据：报告 + 扫描输出。
+- **依赖**：Task 1–Task 19 完成。
+
+---
+
+## 状态汇总
+
+| Task | 状态 | 优先级 | 依赖 |
+|---|---|---|---|
+| 1 Spike | pending | high | — |
+| 2 system 骨架 | pending | high | 1 |
+| 3 UCI 原生 | pending | high | 1,2 |
+| 4 迁移 uci 调用 | pending | high | 3 |
+| 5 e2e 适配 | pending | high | 3 |
+| 6 ubus 原生 | pending | high | 1,2 |
+| 7 后端注册 ubus | pending | high | 6 |
+| 8 网络原生 | pending | medium | 1,2 |
+| 9 USB/串口 uevent | pending | high | 2,8 |
+| 10 防火墙 | pending | medium | 3,6 |
+| 11 init.d 业务迁移 | pending | high | 2–10 |
+| 12 hotplug 变薄 | pending | medium | 9,11 |
+| 13 on-uplink/migrate-legacy | pending | high | 11,3 |
+| 14 uci-defaults | pending | medium | 3 |
+| 15 ucode 重写 | pending | high | 7,1 |
+| 16 包钩子 | pending | medium | 13,14 |
+| 17 测试/门禁同步 | pending | high | 贯穿 |
+| 18 交叉编译打包 | pending | high | 2–16 |
+| 19 实机回归 | pending | high | 18 |
+| 20 最终审计报告 | pending | high | 1–19 |

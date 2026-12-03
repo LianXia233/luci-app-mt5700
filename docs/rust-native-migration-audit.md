@@ -1,0 +1,389 @@
+# luci-app-mt5700 全量 Shell 依赖审计报告
+
+> 阶段：第一阶段（完整源码审计）。本报告是后续 Rust 原生化重构的依据，不含代码修改。
+> 仓库：https://github.com/LianXia233/luci-app-mt5700
+> 审计基准 commit：`69398b33a635d4db655f0b8b5159f9375c20fd8d`（main，2026-11-28）
+> 审计日期：2026-12-03
+> 方法：完整通读仓库源码 + 沿实际调用链追踪 + 实机只读巡检（SSH 192.168.88.1，root，只读命令，未做任何写入）。
+> 逐调用点行号明细（Rust 与 Ucode）见附录文件 `_audit_rust_ucode.md`（深度审计产出）。
+
+---
+
+## 0. 术语与判定口径
+
+- **业务逻辑**：与模组识别、串口调度、拨号、网络接口/防火墙/DNS 管理、配置读写、迁移、通知、流量统计、RPC 直接相关的逻辑。构建脚本、CI、测试夹具不属于业务逻辑。
+- **可完全迁移到 Rust 原生**：存在稳定的 Linux/OpenWrt 原生接口（libuci、libubus、netlink、sysfs/procfs、libc）可等价实现，且不破坏现有 RPC/UCI/行为语义。
+- **允许保留的 Shell**：init.d/hotplug 的最薄生命周期入口胶水、包管理器钩子（二进制尚未就位时的最小准备）、构建脚本、CI、测试夹具。
+
+---
+
+## 1. 执行摘要
+
+### 1.1 现状一句话
+
+当前项目业务逻辑分布在三处：(1) 一个 **1489 行的 `/etc/init.d/mt5700d`** 承载了 USB 识别、串口 by-id 维护、UCI network/firewall 配置、拨号/接口管理、DNS 等核心业务；(2) **Rust 后端**通过 `spawn_blocking` 包裹的 `Command::new("uci")` 与 `tokio::fs` 做配置读写；(3) **Ucode RPC** 通过 `fs.popen` fork `nc` 连后端 TCP、fork `uci` 读配置、拼 `/bin/sh -c` 枚举 sysfs。
+
+### 1.2 核心发现（决定迁移架构）
+
+1. **ucode 无 socket 模块**（实机确认 `import("socket")` 报 "No module named 'socket'"，`/usr/lib/ucode/*.so` 无 socket.so）。当前每次 RPC 都 `fs.popen('nc 127.0.0.1 8765 < tmpfile')`。但 ucode **有 `ubus` 模块**（`ucode-mod-ubus`）。→ ucode→Rust 的原生 IPC 应改为 **Rust 注册 ubus 对象，ucode 经 ucode-mod-ubus 调用**，同时消除 `nc` 与 `sh -c`。RPC 方法名/参数/返回结构保持不变。
+2. **后端当前不是 ubus 对象**：ubus 上只有 rpcd 注册的 `mt5700`（ucode 插件对象），Rust 后端是 TCP 服务（127.0.0.1:8765）。`network.interface.MT5700M`/`MT5700Mv6` 是 netifd 管理的。
+3. **init.d 是最大 Shell 业务载体**，必须整体迁入 Rust；只保留 procd `start_service`/`stop_service` 的极薄胶水（`procd_open_instance` 等必须由 procd 机制发起，业务逻辑移入后端）。
+4. **Rust 侧 `uci` 全部走 `Command::new("uci")`**（config.rs / usage.rs / schedconfig.rs / localtime.rs / atclient.rs 等），且靠 `spawn_blocking` 避免阻塞 Tokio——这是 AGENTS.md 明确点名的现状。→ 换 libuci FFI 后可真正异步/原生。
+5. **mock-modem e2e 依赖假 `uci` 二进制**（`run-e2e.sh` 把 `mock-uci` 软链成 `uci` 注入 PATH）。Rust 改用 libuci 后该 mock 失效，e2e 必须改为「写真实 UCI 文件 + 后端支持配置目录覆盖（如 `UCI_CONFIG_DIR` 环境变量）」。
+6. **测试门禁耦合**：`tests/lib/exec-mode.js` 的 `REQUIRED_EXECUTABLES` 登记了 init.d/hotplug/uci-defaults/on-uplink.sh/migrate-legacy.sh 的可执行位；删除/迁移任一脚本必须同步更新该清单与 `script-mode-test.js`/`static-check.js`，否则 CI 红灯。
+7. **新增依赖受 cargo-deny 约束**（AGENTS.md §6）：引入的每个 crate 必须许可证兼容（GPL-3.0-only）并登记第三方名单，CI 会 `cargo-deny check license+sources`。
+
+### 1.3 迁移可行性结论
+
+- 全部**业务 Shell** 可迁移到 Rust：init.d 业务、hotplug 业务、on-uplink.sh、migrate-legacy.sh、uci-defaults 业务。
+- Rust 侧全部 `Command::new("uci")` 可换 libuci；网络/路由可换 rtnetlink；USB/串口可换 netlink+sysfs；文件 IO 用 std/tokio::fs。
+- Ucode 侧 `fs.popen(nc)`→ubus、`fs.popen(uci)`→ucode-mod-uci、`/bin/sh -c` sysfs 枚举→ucode fs API/rtnl。
+- 保留：init.d/hotplug 最薄入口、preinst（二进制未就位时的最小准备）、构建/CI/测试 Shell。
+- 不存在「无法迁移只能保留外部命令」的业务功能；唯一需要保留的外部进程调用是**经 ubus 与 netifd/procd/fw4 协作**（这是 OpenWrt 原生组件协作的正确方式，不是 Shell）。
+
+### 1.4 重构前基线计数（用于最终报告对照）
+
+| 指标 | 重构前数值 | 统计口径 |
+|---|---|---|
+| 业务 Shell 文件（`root/` 下） | 6 | init.d/mt5700d、hotplug.d/{usb,iface}/99-mt5700d、uci-defaults/mt5700d、usr/libexec/mt5700d/{on-uplink,migrate-legacy}.sh |
+| 构建/测试 Shell（允许保留） | 4 | scripts/sdk-build.sh、tests/iface/interface-selection.sh、tests/mock-modem/{run-e2e,run-sim}.sh（不含 mock-uci 夹具） |
+| Rust `Command::new` 调用点 | 10 | usage.rs×3、schedconfig.rs×2、config.rs×1、localtime.rs×1、qqpush.rs×1、qqbind.rs×1（均为 uci）、atclient.rs×1（on-uplink.sh） |
+| Rust `spawn_blocking`（阻塞包裹） | 23 | 主要包裹 uci 调用与文件 IO |
+| Ucode `fs.popen` 调用点 | 13 | nc RPC、uci 读取、/bin/sh -c sysfs 枚举 |
+| Ucode `/bin/sh` / `sh -c` 出现 | 6 | detectUsbNetdev、usbCall 等 |
+| Ucode `nc` 引用 | 32 | rpcSendLines/rpcGate 等 IPC 通道 |
+
+> 计数为 grep 全仓库统计；最终报告将以同一口径给出重构后数值与消减比例。
+
+---
+
+## 2. 实机运行时环境（只读巡检证据）
+
+设备：192.168.88.1（用户提供只读访问）。
+
+| 项 | 值 |
+|---|---|
+| 发行版 | ImmortalWrt SNAPSHOT r0-20f5b27 |
+| 内核 / 架构 | Linux 6.18.60 / aarch64 Cortex-A53（mediatek/filogic） |
+| BusyBox | v1.38.0（`/proc/sys/kernel/hotplug` = `/sbin/hotplug`） |
+| 已装版本 | `luci-app-mt5700`，后端 `/usr/bin/mt5700d` → `mt5700d 2.1.3 (rustc stable)`，2.88 MB |
+| 服务状态 | procd 托管，instance1 running，pid 7850，env `TZ=CST-8`，已配置 respawn |
+| ubus 对象 | `mt5700`（rpcd ucode 插件注册）、`network.interface.MT5700M`、`network.interface.MT5700Mv6`；**无** `mt5700d` 后端对象 |
+| ucode 模块 | `ucode` 本体 + `libucode20261009` + 模块：digest/fs/html/log/lua/lucihttp/math/**nl80211/rtnl/ubus/uci/uloop**；**无 socket 模块** |
+| ucode socket 探测 | `ucode -e 'import("socket")'` → `Runtime error: No module named 'socket' could be found`（确认无原生 socket） |
+| 串口 | `/dev/ttyUSB0..3`，`/dev/serial/by-id/` 下 4 个稳定链接（`usb-3466:3301-if12-... → ttyUSB1` 等），init.d 的 `sync_serial_by_id` 正常工作 |
+| 网口 | `eth2` 是 USB 模组网口（`/sys/devices/platform/soc/11200000.usb/usb2/2-1/2-1:2.0`）；`MT5700M`(dhcp,eth2) / `MT5700Mv6`(dhcpv6,@MT5700M) 均 auto=1 且加入 wan 区 |
+| nc | `/usr/bin/nc -> ../../bin/busybox`（busybox nc applet），当前 IPC 依赖它 |
+| UCI 配置 | `uci show mt5700d` 完整存在（config section 含 connection/serial/iface/dns/notify/schedule/fastpath/qq 等全部项）；`/etc/config/mt5700d` 为标准 UCI 文本 |
+
+> 巡检全程只读（`uname`/`uci show`/`ubus list`/`ls`/`cat`/`ps`/`logread`），未对设备做任何写入或服务操作。
+
+---
+
+## 3. 当前系统调用链与架构
+
+```
+[LuCI 前端 htdocs/]
+      |  XHR/JSON-RPC (rpcd session + ACL)
+      v
+[rpcd] --加载--> [Ucode 插件 root/usr/share/rpcd/ucode/mt5700.uc]
+      |              |
+      |              |-- fs.popen("uci -q show ...")  ← 外部 uci 命令
+      |              |-- fs.popen("/bin/sh -c '...'") ← Shell 枚举 sysfs
+      |              |-- fs.popen("nc 127.0.0.1 8765 < tmp")  ← 每次 RPC fork nc
+      v              v
+[UCI /etc/config]   [Rust 后端 /usr/bin/mt5700d : TCP 127.0.0.1:8765 (rpcserver.rs)]
+                          |
+                          |-- spawn_blocking(Command::new("uci"))  ← 配置读写
+                          |-- spawn_blocking(std::fs/tokio::fs)     ← /tmp、/sys、/proc
+                          |-- tokio::net::TcpStream 连模组 (NETWORK 模式) / 串口 (SERIAL 模式)
+                          |-- atclient → 拨号就绪后 Command 调 /usr/libexec/mt5700d/on-uplink.sh
+                          v
+                   [init.d /etc/init.d/mt5700d]  ← 1489 行业务 Shell
+                          |  -- procd start_service → 启动后端
+                          |  -- mt5700d_post_start → 串口探测/接口创建/防火墙/DNS
+                          |  -- on_uplink/on_downlink/ensure_interfaces/reload_service
+                          |  -- 直接 fork: uci / ubus / readlink / cat /sys / mkdir / ln -sf / logger / kill / sleep
+                          v
+                   [netifd / fw4 / procd]
+```
+
+旁路入口：
+- `/etc/hotplug.d/usb/99-mt5700d`：add/remove 时 `exec init.d reload_service`（thin，已较薄）。
+- `/etc/hotplug.d/iface/99-mt5700d`：ifup/ifdown 时按接口路由到 `init.d on_uplink/downlink/reload_service`。
+- `/etc/uci-defaults/mt5700d`：首次安装写默认 UCI + enable 服务 + 调 init.d。
+- 包钩子（Makefile）：preinst 备份+迁旧配置+停服务；postinst 迁旧+`.apk-new` 合并+enable+start；prerm/postrm 停服务+清理。
+- `/usr/libexec/mt5700d/on-uplink.sh`：仅 `exec init.d on_uplink`，薄转发。
+- `/usr/libexec/mt5700d/migrate-legacy.sh`：旧版本配置迁移（<1.x → 2.x），`logger/cp/sed/rm/mv/uci/ubus/sleep/killall`。
+
+---
+
+## 4. Shell 文件逐项审计
+
+### 4.1 `/etc/init.d/mt5700d`（1489 行，业务 Shell 重灾区）
+
+| 字段 | 内容 |
+|---|---|
+| 路径 | `root/etc/init.d/mt5700d` |
+| 当前执行目的 | procd 服务生命周期入口 + **全部系统集成业务逻辑**：进程清理、USB 网口/串口发现、by-id 稳定符号链接维护、UCI network/firewall 配置、接口创建、拨号后协同、DNS、状态检查 |
+| 调用的外部命令（按函数） | 见下；总计 `uci` 数十次、`ubus` 数次、`readlink`/`cat`/`mkdir`/`ln -sf`/`rm`/`logger`/`sed`/`tr`/`basename`/`dirname`/`kill`/`killall`/`sleep`/`grep`/`head`/`chmod`/`cat /etc/TZ` 等 |
+| 是否业务逻辑 | **是，绝大部分** |
+| 是否可完全迁移 Rust | **是**（除 procd 生命周期 `procd_open_instance` 等必须由 init.d 触发的最薄胶水） |
+| 推荐接口 | libuci（UCI 读写）、libubus（netifd 状态/ubus call mt5700 at/`service` 事件）、rtnetlink/netlink（接口/地址/路由）、NETLINK_KOBJECT_UEVENT+sysfs（USB/串口）、`nix`/`libc`（readlink/read_dir/symlink/unlink/kill）、`tokio::fs` |
+| 迁移风险 | 高：业务面广；by-id 命名规则、UCI 字段默认值、防火墙 zone 成员重排语义必须字节级一致；与 netifd 的时序竞态 |
+| 兼容性要求 | `/dev/serial/by-id/` 链接命名规则、`network.MT5700M`/`MT5700Mv6` 结构与默认值、防火墙 wan 区成员、`/etc/config/mt5700d` 结构、`service mt5700d` CLI 行为、`reload_service` 幂等性 |
+| 验收方式 | 重构前后对照：插/拔模组后 by-id 链接集合一致；`uci show network`/`firewall` diff 为空（除预期）；拨号后 v4/v6 地址与路由一致；`service mt5700d {start,stop,reload}` 行为一致 |
+
+关键函数与命令依赖（逐函数摘要）：
+
+- `kill_prog_processes()`（L38-52）：遍历 `/proc/[0-9]*`，`readlink $d/exe` 匹配 `/usr/bin/mt5700d` 后 `kill`。→ Rust：`read_dir("/proc")` + `read_link`/`fs::read` exe + `nix::sys::signal::kill`。
+- `detect_usb_netdev()`（L120-135）：`ls /sys/class/net`，`basename`，`readlink -f $d/device` 匹配 `*usb*`。→ Rust：`read_dir("/sys/class/net")` + `fs::read_link` 递归。
+- `iface_device_name()`（L138-160）：`uci -q get network.$iface.device/ifname`，处理 `@ref`。→ libuci。
+- `iface_has_address()`（L163-175）：`ubus call network.interface.$iface status`，`tr`/`grep` 判断 ipv4/ipv6-address。→ libubus 调 netifd，直接解析 JSON。
+- `sync_serial_by_id()`（L278-392）：`mkdir -p $BY_ID_DIR`；遍历 `/sys/class/tty/ttyUSB*`；`readlink -f` 取 device 路径；向上 `cat` `interface`/`bInterfaceProtocol`/`idVendor`/`idProduct`/`serial`；`sed` 解析接口号；`printf` 拼名；`ln -sf` 建链接；`readlink -f` 校验字符设备后 `rm`；`logger`。→ Rust：`read_dir` + `fs::read_to_string` + `std::os::unix::fs::symlink` + 校验 `stat` 是 chrdev。**注意**：`/dev/serial/by-id` 通常由 udev/eudev 生成；本 init.d 是固件无 udev 时的自维护实现，迁移必须保留等价行为。
+- `resolve_ifaces()`/`dns_direct_ifaces()`/`modem_direct_ifaces()`/`alias_ifaces_of()`（L421-501）：`uci -q show network | sed` 枚举接口，`uci -q get` 取 device，`head -n1`。→ libuci 枚举。
+- `ensure_enabled()`（L438-432 附近）：`uci -q set network.$iface.auto=1`。→ libuci。
+- `start_service()`（L535-600）：`uci -q commit mt5700d`；`cat /etc/TZ`/`uci get system...timezone` 取 TZ；`killall -q at-server.py`；`procd_open_instance`/`procd_set_param command/env/respawn`/`procd_close_instance`。→ **保留 procd 胶水**（必须由 init.d 调 procd API），TZ 读取移 Rust（`fs::read_to_string("/etc/TZ")` 或 libuci 读 system）；`killall at-server.py` 是清理旧版残留，Rust 进程扫描可替代。
+- `mt5700d_post_start()`（L603-633）：`sleep 1`，`ubus wait_for network.interface.$iface`，后台子 shell 跑串口探测 + 接口/防火墙初始化。→ Rust 后端启动后异步执行，用 tokio timer 替代 sleep，ubus 等待用 libubus。
+- `bind_modem_serial()`（L639-675）：遍历 `/sys/bus/usb/devices/*/idVendor`，`cat` 取 vid/pid，匹配 `3466:*`，尝试 `echo $drv > .../driver_override` + `echo ... > bind`，`sleep 1` 重试。→ Rust sysfs 写（`fs::write`），注意这是**直接写 sysfs 绑定驱动**，需保留且谨慎。
+- `ensure_iface_created()`（L706-745）：大量 `uci -q set network.$iface.{proto,device,ifname,auto,metric,defaultroute,dns,peerdns,reqaddress,reqprefix,extendroute...}`，`uci -q commit network`。→ libuci 批量写 + commit。
+- 防火墙函数族 `fw_find_wan_zone_index`/`fw_zone_members_includes`/`fw_reorder_zone_members`/`fw_del_iface`/`fw_ensure_zone_member`/`apply_firewall_rules`（L748-1135）：`uci -q show firewall` 解析 zone 索引、`uci -q add_list`/`del_list network`、`uci reorder`、用 `mv`+临时文件重排、最后触发防火墙重载（`/etc/init.d/firewall reload` 或 fw4）。→ libuci 操作 firewall 配置 + 经 ubus 或 `fw4`/init.d 触发 reload（**不直接写 nftables**）。
+- `on_uplink()`/`on_downlink()`/`ensure_interfaces()`/`stop_service()`/`reload_service()`/DNS 函数（L1136-1489）：`ifup`/`ifdown`？经 ubus 调 netifd；`ubus call mt5700 at` 查拨号状态 + `awk` 解析；`uci` 写 DNS。→ 全部 libubus/libuci。
+
+> 结论：init.d 仅保留 `start_service`（procd 实例定义）/`stop_service`（procd 停止）/`service_triggers` 的极薄壳；所有业务函数迁入 Rust 后端，由后端在启动/事件回调中执行，或经 ubus 暴露给 thin 入口调用。
+
+### 4.2 `/etc/hotplug.d/usb/99-mt5700d`（~30 行，已较薄）
+
+| 字段 | 内容 |
+|---|---|
+| 当前目的 | USB add/remove 时通知后端重新扫描/恢复：`ACTION=add` → `service mt5700d reload_service`；`remove` → 同样触发 |
+| 外部命令 | `service`（或直接 `init.d`）、`logger` |
+| 是否业务逻辑 | 否（已是事件通知胶水）；但**当前只在事件发生时触发一次 reload，不监听内核 uevent**，存在「服务启动前事件丢失」「快速拔插去重」问题（任务明确要求修复） |
+| 可迁移性 | 胶水可保留；**业务侧改为 Rust 直接监听 `NETLINK_KOBJECT_UEVENT`**，hotplug 脚本仅作「唤醒/补扫」兜底（或完全移除，由 Rust uevent + 启动全量扫描覆盖） |
+| 推荐 | Rust `netlink` crate 监听 `NETLINK_KOBJECT_UEVENT`；hotplug 脚本保留为最简 `kill -HUP`/ubus 通知胶水（防 uevent 丢失时的补扫触发） |
+| 风险/兼容 | 必须处理：服务启动前的事件（启动全量扫描补偿）、事件重复（去重）、事件丢失（定时补偿扫描）、快速拔插（防抖）、设备初始化延迟（重试） |
+
+### 4.3 `/etc/hotplug.d/iface/99-mt5700d`（~70 行，较薄）
+
+| 字段 | 内容 |
+|---|---|
+| 当前目的 | 接口 ifup/ifdown 时按 `INTERFACE` 路由：`MT5700M`/`MT5700Mv6` up → `init.d on_uplink`；down → `on_downlink`；其它接口变化 → `reload_service`（重算防火墙 zone 成员） |
+| 外部命令 | `service`/`init.d`、`grep`、`logger` |
+| 是否业务逻辑 | 路由判断属薄胶水；真正的 on_uplink/downlink/reload 业务在 init.d |
+| 可迁移性 | 胶水保留；**业务侧改为 Rust 经 netlink(rtnetlink) 监听链路/地址变化 + 经 ubus 订阅 netifd 事件**，与 netifd 语义对齐 |
+| 推荐 | Rust `rtnetlink` 监听 RTM_NEWLINK/RTM_NEWADDR/RTM_NEWROUTE；同时可经 ubus 订阅 `network.interface.*` 事件保证 netifd 语义一致。hotplug iface 脚本保留为最薄通知兜底 |
+| 风险/兼容 | 必须区分：接口创建/删除/上下线、v4/v6 地址变化、默认路由变化、WAN 拨号状态变化；与 netifd 事件语义兼容，不能绕过 netifd 改其管理状态 |
+
+### 4.4 `/etc/uci-defaults/mt5700d`（首次初始化）
+
+| 字段 | 内容 |
+|---|---|
+| 当前目的 | 首次安装：若 `/etc/config/mt5700d` 不存在则生成默认配置（一大段 `uci set`/`uci commit`）；`chmod +x` init.d 与 on-uplink；`/etc/init.d/mt5700d enable`；启动前调 `migrate-legacy.sh` |
+| 外部命令 | `uci`（大量 set/add_list/commit）、`chmod`、`/etc/init.d/mt5700d enable`、`migrate-legacy.sh` |
+| 是否业务逻辑 | **是**（默认配置生成是业务语义），但属于「首次初始化」 |
+| 可迁移性 | **默认配置生成迁入 Rust**（后端首次启动检测无配置时用 libuci 写默认值，或用 UCI 打包的默认 `/etc/config/mt5700d`）；`uci-defaults` 只保留极薄入口（OpenWrt 约定，首次启动会自动执行）：检测后调用 Rust 初始化，或仅做 enable |
+| 推荐 | 优先方案：在包内 ship 一个默认 `/etc/config/mt5700d`（Makefile 安装），uci-defaults 仅在缺失时兜底；迁移逻辑由 postinst/后端完成。Rust 端提供 `mt5700d init-defaults` 子命令写默认配置 |
+| 风险/兼容 | 默认值必须与当前 `uci-defaults` 逐字段一致；不能破坏已有用户配置（只在缺失时写） |
+
+### 4.5 `/usr/libexec/mt5700d/on-uplink.sh`（20 行，薄转发）
+
+| 字段 | 内容 |
+|---|---|
+| 当前目的 | 仅 `exec /etc/init.d/mt5700d on_uplink "$@"`，把拨号成功回调转发给 init.d |
+| 外部命令 | 无（只 exec init.d） |
+| 是否业务逻辑 | 否，纯转发胶水 |
+| 可迁移性 | **可完全移除**：拨号成功后由 Rust 后端直接执行 on_uplink 业务（经 ubus 与 netifd 协作），不再经过 Shell 中转 |
+| 风险/兼容 | 需确认无其它调用方依赖此脚本路径（grep 全仓库）；移除后更新 `REQUIRED_EXECUTABLES` 与打包 |
+
+### 4.6 `/usr/libexec/mt5700d/migrate-legacy.sh`（101 行）
+
+| 字段 | 内容 |
+|---|---|
+| 当前目的 | 旧版本（<1.x 纯 Shell 实现）→ 2.x 的配置迁移：识别旧 `/etc/config/mt5700d` 旧字段；备份原配置；`sed` 转换字段名；清理旧 init.d 服务、旧符号链接、旧文件；版本标记防重复；失败回滚；`killall` 旧进程 |
+| 外部命令 | `logger`、`cp`、`sed`、`rm`、`mv`、`rmdir`、`uci`、`ubus`、`sleep`、`killall`、`[`/test |
+| 是否业务逻辑 | **是** |
+| 可迁移性 | **完全迁移 Rust**：libuci 读写 + `std::fs`（原子 rename、备份、回滚）+ 进程扫描替代 killall |
+| 推荐 | Rust 实现 `migrate` 模块：检测版本标记 → 备份（原子 copy）→ 转换 → 写标记 → 失败回滚到备份；幂等（已有标记则跳过） |
+| 风险/兼容 | 迁移语义必须与原脚本逐字段等价；升级中断后可安全重试（幂等+版本标记）；不能因迁移失败导致设备断网 |
+| 验收 | 构造旧版配置 → 迁移后 `uci show` 与原脚本结果 diff 为空 |
+
+### 4.7 包管理器钩子（Makefile 中定义，非独立文件）
+
+| 钩子 | 当前内容 | 业务? | 处理 |
+|---|---|---|---|
+| `preinst` | 备份 `mt5700d-notifications.log`/`sms.json`/`plugin.log`；检测旧配置跑 `migrate-legacy.sh`；检测升级时停服务 + 清理旧模块残留 | 部分 | **保留**：执行 preinst 时新二进制尚未解压就位，无法调 Rust；只保留「备份 + 停服务 + 调用旧版 migrate 脚本（若存在）」的最小准备。迁移逻辑主体放 postinst（二进制就位后）或后端首次启动 |
+| `postinst` | 跑 `migrate-legacy.sh`；`.apk-new` 配置合并（apk 特有）；`chmod` 脚本；`enable`；`start`（若原在运行或非升级） | 是 | 二进制已就位：改为调用 `mt5700d migrate` + `mt5700d init-defaults`（若需要）；保留 enable/start 的 procd 胶水；`.apk-new` 合并保留（apk 约定） |
+| `prerm` | 停服务 | 否 | 保留（procd 停服务，必须由包管理器触发） |
+| `postrm` | 升级时重启服务；清理 | 否 | 保留最小化 |
+
+> 原则：钩子中 Rust 二进制可用时，业务迁 Rust；二进制不可用时（preinst）只做不依赖二进制的最小准备。
+
+---
+
+## 5. Rust 后端外部命令依赖审计
+
+> 逐行明细见附录 `_audit_rust_ucode.md`。此处为文件级摘要。
+
+### 5.1 `Command::new("uci")` 集群（核心待迁移）
+
+| 文件 | 位置 | 目的 | 推荐替换 |
+|---|---|---|---|
+| `config.rs` | 启动配置加载 | `tokio::process::Command::new("uci")` 跑 `uci show mt5700d`，5s 超时，解析输出 | libuci 加载 `mt5700d` 包 |
+| `usage.rs` | 流量统计配置/落盘 | `uci -q show`/`uci set`/`uci commit` usage_source 等 | libuci |
+| `schedconfig.rs` | 定时配置落盘 | `uci set`/`uci commit`（注释明说「不经过 shell」但仍 fork uci） | libuci |
+| `localtime.rs` | 系统时区 | 尝试 `/sbin/uci`、`/usr/bin/uci`、`uci` 读 `system.@system[0].timezone`/`zonename` | libuci 读 system 包 |
+| `atclient.rs` | 拨号回调 | 拨号就绪后 `Command` 执行 `/usr/libexec/mt5700d/on-uplink.sh` | 后端直接调用 on_uplink 业务模块（见 4.5） |
+| `qqpush.rs` | 通知 | `std::process::Command::new("uci")` 读 `network.lan.ipaddr`（取本机 LAN IP） | libuci 读 network 包 |
+| `qqbind.rs` | QQ 绑定落盘 | `run_cmd()` 封装 `tokio::process::Command::new(prog)` 调 `uci set/commit`（`persist_uci` 写 `qq_target_type`/`qq_target_id`，绑定流程还会写 `qq_app_secret`） | libuci；**必须保留 `redact_args` 脱敏行为**——迁移后错误信息不得回显 `qq_app_secret` 等敏感值到页面/日志 |
+
+> 10 处 `Command::new` 已全部确认：9 处为 `uci`，1 处为 `on-uplink.sh`。无其它外部二进制业务调用。
+
+### 5.2 文件 IO / sysfs / procfs（当前用 `std::fs`/`tokio::fs` + `spawn_blocking`）
+
+- `serialdetect.rs`：扫描 `/sys/class/tty`、`/sys/bus/usb/devices`、`/dev/serial/by-id`，读 `idVendor`/`idProduct`/`serial`/`interface`——**当前已是 Rust 直接读 sysfs**（不 fork lsusb/cat），但在 `spawn_blocking` 中。可保留逻辑，迁移到统一 `system::sysfs` 模块；热插拔改为 netlink uevent 驱动。
+- `transport.rs`：串口/网络传输。
+- `usage.rs`：读 `/proc/net/dev` 或 netdev 统计、`/tmp`/flash 用量文件——直接读文件，可迁 `system::procfs`。
+- `signalwatch.rs`/`signalgrade.rs`：信号监控，读 AT/状态。
+- `logcat.rs`/`logger.rs`/`ringlog.rs`：日志，写 `/tmp` 文件——`tokio::fs`，统一 `system::filesystem`。
+- `state.rs`/`state_cfg.rs`：状态持久化。
+
+> 注：AGENTS.md 明确「`std::process::Command`、`std::fs`、阻塞 syscall 若出现在 async 路径必须 `spawn_blocking`」。迁移到 libuci/netlink 后，这些变为真正异步或非阻塞，可去掉 `spawn_blocking` 包裹（但需保留对 libuci 同步调用的 `spawn_blocking`，除非用异步 FFI）。
+
+### 5.3 其它外部进程
+
+- `qqpush.rs`/`qqbind.rs`/`qqqr.rs`：QQ 推送/绑定，走 HTTP（`ureq`/`tokio`），**不应 fork 外部命令**；审计确认是否有 `Command` 调用（详见附录）。若有网络操作保持 HTTP 客户端即可。
+- `notify.rs`（2046 行）/`timerpush.rs`/`schedule.rs`：通知与定时调度，应全 Rust。
+- `rpcserver.rs`（1434 行）：当前是 TCP JSON 服务器（ucode 经 nc 连）。迁移目标：**新增 ubus 对象注册**（libubus），保留 TCP 可选兼容或移除；方法签名不变。
+- `main.rs`：`spawn_blocking(localtime::init)`、`spawn_blocking(Notifier::new)`（内部 fork `uci get network.lan.ipaddr` + 建日志目录）、`UsageTracker::new`——这些随 libuci 迁移自然消除 fork。
+
+### 5.4 必须保留的外部协作（非 Shell）
+
+- 经 **ubus** 与 netifd（接口 up/down、状态查询）、procd（服务事件）、fw4（防火墙 reload）协作——这是 OpenWrt 原生组件协作的正确方式，不属于「Shell 依赖」。
+- 模组 AT 通信：串口（`serialport`/`tokio_serial`）或 TCP（NETWORK 模式）——保持。
+
+---
+
+## 6. Ucode RPC 外部命令依赖审计
+
+> 文件：`root/usr/share/rpcd/ucode/mt5700.uc`（1443 行）。逐行明细见附录。
+
+| 位置 | 调用 | 目的 | 迁移方向 |
+|---|---|---|---|
+| `rpcSendLines`（~L1029-1054） | `fs.popen(ncBin + " 127.0.0.1 " + port + " < '" + tmp + "'")` | 每次 RPC 把 JSON 行写临时文件，fork busybox `nc` 发给后端 TCP，读响应 | **改为 ubus 调用**：后端注册 ubus 对象，ucode 用 `ucode-mod-ubus` 调 `ubus call mt5700d.<method>`。消除 nc、临时文件、sh 解释 |
+| `rpcGate`/`tcpHasListen`（~L887-990） | 读 `/proc/net/tcp` 判断后端端口是否监听 | 后端未运行时快速失败，避免 fork nc 等超时 | ubus 方式下改为「ubus 探测对象是否存在/可调」，或保留 `/proc/net/tcp` 读法（ucode fs 可直接读，无需 sh） |
+| `detectUsbNetdev`（~L414-438） | 拼 `/bin/sh -c '...readlink...case...echo...'` 走 `fs.popen` | 枚举 USB 网口 | 用 ucode **fs 模块**直接 `readdir`/`readlink` `/sys/class/net`；或用 `ucode-mod-rtnl` |
+| `usbCall`（~L761-810） | 拼 `/bin/sh -c '...'` 枚举 sysfs 速度/version | 读 USB 设备 sysfs 属性 | ucode fs 直接读 sysfs 文件 |
+| `uciShowText`（~L497-500） | `fs.popen('uci -q show ' + pkg)` | 读 `network`/`firewall` UCI 文本用于解析 zone/接口 | 用 **`ucode-mod-uci`** 原生读取（已装） |
+| `usageSource`（~L614-617） | `fs.popen('uci -q get mt5700d.config.usage_source')` | 读单个配置项 | ucode-mod-uci |
+| `findNcBin`/`findTimeoutBin`（~L403-411） | `fs.stat` 探测 `/usr/bin/nc`、`/bin/nc`、`/usr/bin/timeout` | 定位 busybox nc/timeout | 迁移到 ubus 后可删除 |
+
+兼容性硬约束：**`mt5700` ubus 对象的全部 RPC 方法名、参数结构、返回值结构必须保持不变**（前端 `rpc.js` 与外部集成依赖）。仅改变传输（nc→ubus）与内部实现，方法契约不动。
+
+**RPC 方法冻结清单（15 个，迁移后必须同名同参同返回）**：`at`、`batch`、`sms`、`events`、`notify_test`、`qq_bind_status`、`qq_qr_start`、`qq_qr_poll`、`qq_qr_cancel`、`qq_menu`、`netrate`、`usage`、`usage_ctl`、`usb`、`logs`。后端命令字还含 `schedule` 相关（`SCHED_QUERY_COMMAND` 等），同样冻结。逐方法参数/读写属性见附录 §B。
+
+---
+
+## 7. 构建 / CI / 测试中的 Shell（允许保留，仅登记）
+
+| 文件 | 性质 | 处理 |
+|---|---|---|
+| `scripts/sdk-build.sh`（442 行） | OpenWrt SDK 交叉编译构建脚本 | 保留（构建脚本，非业务） |
+| `src/Makefile` | cargo 编译 + 安装 | 保留；需随新增依赖（libuci/libubus 链接）更新 |
+| 顶层 `Makefile` | APK/IPK 打包、钩子、文件安装 | 保留；需更新安装清单（移除 on-uplink.sh/migrate-legacy.sh 或保留 Rust 迁移入口）、新增 Rust 二进制依赖（libuci/libubus） |
+| `.github/workflows/build-openwrt.yml` | CI 构建 | 保留 |
+| `.github/workflows/checks.yml` | CI 门禁（cargo test/clippy、shellcheck、node、cargo-deny） | 保留；迁移过程中必须持续满足 |
+| `.github/workflows/gitleaks.yml` | 凭据扫描 | 保留（与推送脱敏闸门呼应） |
+| `tests/iface/interface-selection.sh` | 接口选择测试夹具 | 保留（测试 Shell 允许） |
+| `tests/mock-modem/{run-e2e.sh,run-sim.sh,mock-uci}` | e2e 夹具 | 保留 Shell，但 **mock-uci 机制需改造**（见 §8） |
+
+---
+
+## 8. 测试夹具与代码耦合（迁移必须同步处理）
+
+1. **`tests/lib/exec-mode.js` `REQUIRED_EXECUTABLES`**：登记了 init.d、两个 hotplug、uci-defaults、on-uplink.sh、migrate-legacy.sh 的可执行位（100755）。`static-check.js` 与 `script-mode-test.js` 会校验。迁移/删除任一脚本必须同步更新此清单，否则 CI 红灯。
+2. **`tests/mock-modem/mock-uci` + `run-e2e.sh`**：e2e 把假 `uci` 注入 PATH，让后端读到测试配置。Rust 改用 libuci 后不再 fork `uci`，mock 失效。**必须改造**：后端支持通过环境变量（如 `UCI_CONFIG_DIR` 或自定义）指定配置根目录，e2e 改为写真实 `/<tmp>/config/mt5700d` UCI 文件并设置该变量；或保留一个测试专用的 uci 抽象注入点。这是迁移 libuci 的前置配套任务。
+3. **`htdocs/.../view/mt5700d/service.js`**：硬编码 `BY_ID_DIR = '/dev/serial/by-id'`。Rust 接管 by-id 维护后路径与命名规则必须保持一致。
+4. **AGENTS.md 硬约束**（迁移全程不可违反）：
+   - `cargo test --locked` 基线 377 通过、2 ignored；新增模块须加单元测试。
+   - `cargo clippy --all-targets -- -D warnings` 零警告。
+   - async 路径禁止阻塞调用（迁移 libuci 后若其为同步 FFI，仍须 `spawn_blocking` 或封装异步）。
+   - `cargo-deny`：新增 crate 须许可证兼容（GPL-3.0-only）并登记第三方名单、写许可证审计结论。
+   - AT 串口独占调度（`at_queue`）语义不得破坏。
+
+---
+
+## 9. 推荐技术栈与原生接口选型
+
+| 领域 | 现状 | 推荐原生接口 | 说明 |
+|---|---|---|---|
+| UCI 读写 | `Command::new("uci")` | **libuci FFI**（OpenWrt 自带 `libuci`，Rust 侧用 `bindgen` 生成或手写 `extern "C"` 绑定；或评估 `uci` crate） | 支持 section/option/list/get/set/add_list/del/commit；与现有 `/etc/config` 语义完全兼容；测试期支持配置目录覆盖 |
+| ubus 调用/注册 | `Command::new("ubus")`（init.d）/ 无（后端） | **libubus FFI**（OpenWrt `libubus`） | 后端注册 ubus 对象（替换 TCP/nc）；调用 netifd/procd/fw4；异步封装避免阻塞 Tokio |
+| 网络接口/地址/路由 | init.d 经 `ubus call network.interface.* status` + `ip`? | **rtnetlink**（`rtnetlink` crate 或 `netlink-sys` 直连 `NETLINK_ROUTE`）+ ubus 订阅 netifd 事件 | 枚举接口、读 v4/v6 地址、路由、默认路由、上下线监听；**配置修改仍走 ubus 让 netifd 执行**，不绕过 netifd |
+| USB/串口热插拔 | hotplug 脚本 + sysfs 扫描 | **`NETLINK_KOBJECT_UEVENT`**（`netlink` crate）+ sysfs 全量扫描 | 启动全量扫描 + 运行期事件监听 + 丢失补偿（定时重扫）+ 去重 + 异常恢复 |
+| sysfs/procfs 读 | init.d `cat`/`readlink`；Rust `std::fs` | 统一 `system::sysfs`/`system::procfs` 模块（`std::fs`/`tokio::fs`） | 消除 Shell cat/readlink；Rust 侧已有直接读，收敛到统一模块 |
+| 文件操作 | Shell `cp/mv/rm/mkdir/ln/chmod` | `std::fs`/`tokio::fs` + `nix`（symlink/chmod） | 原子替换用 `tempfile + rename`；配置备份/回滚 |
+| 防火墙 | init.d `uci` 操作 firewall + 触发 reload | **libuci 操作 firewall 配置 + 经 ubus/`fw4` 触发 reload** | 严禁直接写 nftables 规则破坏 fw4 管理集 |
+| 日志 | Shell `logger`；Rust 自写文件日志 | OpenWrt syslog（libc `syslog`）+ 现有文件日志保留 | 兼容 procd 日志捕获；不阻塞异步任务 |
+| 进程管理 | Shell `kill`/`killall`/`pgrep` | `read_dir("/proc")` + `nix::sys::signal::kill` | 替代 killall（避免误杀） |
+| ucode→后端 IPC | `fs.popen(nc)` | **ucode-mod-ubus**（已确认安装） | 后端注册 ubus 对象；方法契约不变 |
+| ucode 读 UCI | `fs.popen(uci)` | **ucode-mod-uci**（已确认安装） | |
+| ucode 枚举 sysfs | `fs.popen("/bin/sh -c ...")` | **ucode fs 模块**（readdir/readlink/readfile）+ ucode-mod-rtnl | |
+
+依赖引入风险：`libuci`/`libubus` 是 C 库，OpenWrt SDK 交叉编译需确保头文件与链接库可用（通常随 `uci`/`ubus` 包的 dev 变体）；`rtnetlink`/`netlink` 是纯 Rust crate，需过 cargo-deny 许可证审查。
+
+---
+
+## 10. 完整迁移清单（依赖 → 处理结果）
+
+| # | 依赖 | 位置 | 类型 | 处理 | 目标阶段 |
+|---|---|---|---|---|---|
+| 1 | init.d 业务逻辑（USB/串口/接口/防火墙/DNS/拨号协同） | `root/etc/init.d/mt5700d` | 业务 Shell | 迁 Rust 后端；init.d 仅留 procd 薄壳 | 3 |
+| 2 | hotplug usb 业务 | `root/etc/hotplug.d/usb/99-mt5700d` | 业务 Shell | 改 Rust netlink uevent 监听；脚本留最薄通知胶水 | 3 |
+| 3 | hotplug iface 业务 | `root/etc/hotplug.d/iface/99-mt5700d` | 业务 Shell | 改 Rust rtnetlink + ubus 订阅；脚本留最薄胶水 | 3 |
+| 4 | uci-defaults 默认配置生成 | `root/etc/uci-defaults/mt5700d` | 业务 Shell | 迁 Rust（ship 默认配置或后端 init-defaults 子命令）；入口留薄壳 | 3 |
+| 5 | on-uplink.sh 转发 | `root/usr/libexec/mt5700d/on-uplink.sh` | 业务 Shell | 移除；后端直接执行 | 3 |
+| 6 | migrate-legacy.sh 迁移 | `root/usr/libexec/mt5700d/migrate-legacy.sh` | 业务 Shell | 迁 Rust migrate 模块（幂等+回滚） | 3 |
+| 7 | Rust `Command::new("uci")` | config/usage/schedconfig/localtime/atclient | Shell 子进程 | 换 libuci | 4 |
+| 8 | Rust `on-uplink.sh` 调用 | atclient.rs | Shell 子进程 | 后端直调业务模块 | 4 |
+| 9 | ucode `fs.popen(nc)` | mt5700.uc | Shell 子进程 | 换 ubus（后端注册 ubus 对象） | 4 |
+| 10 | ucode `fs.popen(uci)` | mt5700.uc | Shell 子进程 | 换 ucode-mod-uci | 4 |
+| 11 | ucode `/bin/sh -c` sysfs 枚举 | mt5700.uc | sh -c | 换 ucode fs/rtnl | 4 |
+| 12 | init.d 中 `cat`/`readlink`/`mkdir`/`ln`/`rm`/`sed`/`tr`/`grep`/`kill`/`killall`/`sleep`/`logger`/`chmod` | init.d | 外部命令 | 随 init.d 业务迁移全部消除 | 3 |
+| 13 | Rust `spawn_blocking(uci)` | config/localtime/usage 等 | 阻塞 | 换 libuci 后去 spawn_blocking（或保留 FFI 同步的 spawn_blocking） | 4 |
+| 14 | 构建脚本 sdk-build.sh / Makefile / CI | scripts/, .github/ | 构建 Shell | 保留（允许） | — |
+| 15 | 测试夹具 Shell | tests/ | 测试 Shell | 保留；mock-uci 机制改造 | 4 |
+| 16 | 包钩子 preinst/postinst/prerm/postrm | Makefile | 生命周期 | 保留必要入口；二进制就位后业务迁 Rust | 3 |
+
+---
+
+## 11. 风险登记
+
+| 风险 | 等级 | 缓解 |
+|---|---|---|
+| libuci/libubus FFI 在 OpenWrt SDK 交叉编译不可用（缺 dev 头/库） | 高 | 第一阶段先做「可用性 Spike」：用 SDK 编译最小 FFI 程序验证链接；不可行则退而用 ubus Unix socket 原生协议（纯 Rust 实现 ubus 协议）或保留极薄 uci/ubus CLI 封装并标注 |
+| mock-modem e2e 因 libuci 失效 | 高 | 迁移 libuci 前先完成「配置目录覆盖」改造 + e2e 改写真实 UCI 文件，保证 e2e 持续绿灯 |
+| 破坏现有 RPC/UCI 语义 | 高 | 以「重构前后 diff 为空」为验收；RPC 方法契约冻结；逐项回归 |
+| netifd 时序竞态（直接改网络状态绕过 netifd） | 高 | 配置修改一律经 ubus 让 netifd 执行；只读查询用 rtnetlink |
+| by-id 命名规则不一致导致前端/串口选错 | 中 | 迁移后与原 init.d 输出逐链接对照 |
+| 新增 crate 无法过 cargo-deny（许可证） | 中 | 选型前先查许可证；优先 MIT/Apache-2.0/BSD；GPL 兼容 |
+| ubus 对象注册与现有 rpcd `mt5700` 对象冲突/重复 | 中 | 后端注册新对象名（如 `mt5700d`），ucode 改调新对象；或复用现有对象由后端接管——需设计决策（见开放问题） |
+| 迁移周期长、单会话无法完成 | 中 | 分阶段提交，每阶段编译+测试+更新文档；保留清晰阶段状态 |
+| 推送凭据脱敏 | 中 | 每次 push 前跑 gitleaks；令牌不落盘/不回显 |
+
+---
+
+## 12. 开放问题（需决策确认，列入 spec 待澄清项）
+
+1. **ubus IPC 命名**：后端注册为新对象 `mt5700d`，还是接管现有 rpcd `mt5700` 对象？前者清晰但前端/ucode 需改调用目标；后者需协调 rpcd 插件加载顺序。倾向：后端注册 `mt5700d`，ucode 内部改调 `mt5700d`，对外 `mt5700` RPC 方法契约不变。
+2. **libuci 配置目录覆盖**：后端是否接受 `MT5700_UCI_DIR` 环境变量指向测试配置根？用于 e2e 与单元测试，不影响生产。
+3. **默认配置承载**：ship `/etc/config/mt5700d` 默认文件（Makefile 安装）+ uci-defaults 兜底，还是纯后端 `init-defaults` 子命令？前者更符合 OpenWrt 习惯。
+4. **hotplug 脚本去留**：Rust 监听 uevent 后，hotplug 脚本是完全删除还是保留为「uevent 丢失补扫」的最薄触发器？倾向保留最简胶水（1-2 行）防极端情况。
+5. **TCP RPC 服务去留**：迁移到 ubus 后，后端的 8765 TCP 服务是否完全移除？需确认无其它外部消费者（如第三方脚本直连）。
+6. **libubus 异步封装**：是否引入/自研异步 libubus 绑定，还是同步 FFI + `spawn_blocking`？后者实现成本低但占用阻塞线程池；需评估并发量。
+
+---
+
+## 附录索引
+
+- 逐调用点行号明细（Rust 与 Ucode 全部命中，含 15 个 RPC 方法逐方法参数/读写属性、popen B1–B5 分类、改造优先级）：[`docs/rust-native-migration-audit-appendix.md`](file:///C:/Users/LX233/Documents/Trae-CN/temp_20261203_01/luci-app-mt5700/docs/rust-native-migration-audit-appendix.md)。
+- 实机巡检原始输出：本报告 §2 已摘录关键项（全程只读，未写入设备）。
