@@ -100,12 +100,12 @@
 
 ## 8. 开放问题（待澄清，影响实现方向）
 
-1. ubus IPC 命名：后端注册新对象 `mt5700d` 还是接管现有 rpcd `mt5700`？（倾向注册 `mt5700d`，ucode 内部改调，对外方法契约不变）
-2. 后端是否接受 `MT5700_UCI_DIR` 环境变量覆盖配置根，用于 e2e/单测？
-3. 默认配置承载：ship `/etc/config/mt5700d` 默认文件 + uci-defaults 兜底，还是后端 `init-defaults` 子命令？（倾向 ship 默认文件）
-4. hotplug 脚本完全删除还是保留最薄补扫触发器？（倾向保留 1-2 行最简胶水）
-5. 后端 8765 TCP RPC 服务是否完全移除？（需确认无外部消费者）
-6. libubus 封装：异步绑定 vs 同步 FFI+spawn_blocking？
+1. ubus IPC 命名：**已决策（Task 7）**——后端注册新对象 `mt5700d`，现有 rpcd ucode 的 `mt5700` 对象在 Task 15 改调它；对外 LuCI RPC 方法契约不变。
+2. 后端是否接受 `MT5700_UCI_DIR` 环境变量覆盖配置根，用于 e2e/单测？**已实现（Task 3/5）**。
+3. 默认配置承载：ship `/etc/config/mt5700d` 默认文件 + uci-defaults 兜底，还是后端 `init-defaults` 子命令？（倾向 ship 默认文件，Task 14 决策）
+4. hotplug 脚本完全删除还是保留最薄补扫触发器？（倾向保留 1-2 行最简胶水，Task 12 决策）
+5. 后端 8765 TCP RPC 服务是否完全移除？**已决策（Task 7）**——Task 7/15 期间暂时保留，避免 ucode 切换前前端断链；Task 15 完成全量 RPC 切换与回归后删除监听及相关配置项，最终清理随 Task 17。
+6. libubus 封装：**已决策（Task 6）**——使用纯 Rust `ubus` crate；同步连接置于专用线程，异步业务通过 Tokio 任务与 mpsc/oneshot 交互，不阻塞 reactor。
 
 ## 9. 验收标准
 

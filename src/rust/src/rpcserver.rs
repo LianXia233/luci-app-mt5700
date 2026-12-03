@@ -153,6 +153,14 @@ struct RpcRequest {
     params: serde_json::Value,
 }
 
+/// 一条 RPC 调用失败（供 ubus 通道映射为 STATUS + 错误数据）。
+#[derive(Debug, Clone)]
+pub struct RpcCallError {
+    /// 原 JSON-RPC 错误码（-32001 认证、-32602 参数等）。
+    pub code: i32,
+    pub message: String,
+}
+
 pub struct RpcServer {
     client: Arc<AtClient>,
     auth_key: String,
@@ -332,58 +340,66 @@ impl RpcServer {
                 return serde_json::json!({ "id": null, "error": { "code": -32700, "message": format!("无效的 RPC 请求: {e}") } });
             }
         };
-        let id = req.id;
+        self.authorize(&req).await
+    }
 
-        // 认证：配置了密钥时，每个请求必须携带匹配的 auth_key（rpcd ucode 代理从 UCI 读取并附加；
-        // 页面登录态由 LuCI/rpcd 会话保证，密钥保持原配置语义兼容）。
+    /// 认证通过后分发；TCP 与 ubus 两条通道共用。
+    async fn authorize(&self, req: &RpcRequest) -> serde_json::Value {
         let key = req.params.get("auth_key").and_then(|v| v.as_str()).unwrap_or("");
         if !self.auth_key.is_empty() && key != self.auth_key {
             log_warn!("RPC 请求被拒绝: 密钥错误 (method={})", req.method);
-            return serde_json::json!({ "id": id, "error": { "code": -32001, "message": "认证失败" } });
+            return serde_json::json!({ "id": req.id, "error": { "code": -32001, "message": "认证失败" } });
         }
+        self.handle_method(req).await
+    }
 
+    /// 处理一条 ubus 调用：认证 + 分发，返回业务 `result` 或结构化错误。
+    ///
+    /// ubus 没有 JSON-RPC id，因此不复用外层 `{"id":...}` 信封。
+    #[cfg(target_os = "linux")]
+    pub async fn dispatch_call(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcCallError> {
+        let req = RpcRequest {
+            id: serde_json::Value::Null,
+            method: method.to_string(),
+            params,
+        };
+        let response = self.authorize(&req).await;
+        if let Some(error) = response.get("error") {
+            return Err(RpcCallError {
+                code: error.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
+                message: error
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("RPC 错误")
+                    .to_string(),
+            });
+        }
+        Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+    }
+
+    async fn handle_method(&self, req: &RpcRequest) -> serde_json::Value {
+        let id = req.id.clone();
         match req.method.as_str() {
             "at" => {
                 let cmd = req.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
                 if cmd.is_empty() {
                     return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmd" } });
                 }
-                // IMEI 写入防护：AT^PHYNUM=IMEI,<imei> 是「修改IMEI」功能的写入通道。
-                // 前端已做格式 + Luhn 校验，这里在后端再兜一层（防绕过 UI 直调 RPC）。
-                if let Err(reason) = validate_imei_write(cmd) {
-                    log_warn!(Cat::At, "拒绝 IMEI 写入（{}）: {:?}", reason, cmd);
-                    return serde_json::json!({ "id": id, "error": { "code": -32002, "message": format!("IMEI 校验失败：{reason}") } });
-                }
-                // 新旧一致检查：写入前回读当前 IMEI，相同则拒发（写同值只会白耗一次
-                // NVRAM 写入）。回读失败时不拦截，交由结构校验与模组自身兜底。
-                if let Some(new_imei) = cmd.strip_prefix("AT^PHYNUM=IMEI,").map(str::trim) {
-                    let cur = self.run_command("AT+CGSN").await;
-                    if cur.success {
-                        if let Some(actual) = extract_imei15(cur.data.as_deref().unwrap_or("")) {
-                            if actual == new_imei {
-                                log_warn!(Cat::At, "拒绝 IMEI 写入（新 IMEI 与当前 IMEI 相同）: {:?}", cmd);
-                                return serde_json::json!({ "id": id, "error": { "code": -32003, "message": "新 IMEI 与当前 IMEI 相同，无需修改" } });
-                            }
-                        }
-                    }
-                }
-                let resp = self.run_command(cmd).await;
-                /* at_ms：后端权威时刻（nettime::now_ms，NTP 优先）。
-                 * 前端某些页面要把「命令发出/应答到达」当业务时间展示（终端回显、
-                 * 网络拒绝时间、信号采样横轴）。这些时刻不能取浏览器时钟 ——
-                 * 手机时区设错或系统时间偏了就会显示成毫无意义的点。统一从这里取，
-                 * 与日志/通知/清零判定共用同一个插件时间源。 */
-                let mut result = serde_json::json!({
-                    "success": resp.success,
-                    "data": resp.data,
-                    "error": resp.error,
-                    "at_ms": crate::nettime::now_ms(),
-                });
-                /* 仅失败应答带 cause：skip_serializing_if 只作用于 serde 序列化，
-                 * json! 手工拼接必须自己判空，否则成功应答也会多出 cause:null。 */
-                if let Some(cause) = resp.cause {
-                    result["cause"] = serde_json::Value::String(cause);
-                }
+                let result = match self.handle_at_command(cmd).await {
+                    Ok(result) => result,
+                    // 与其它业务方法一致：IMEI 拒绝是业务失败，放在 result 里，
+                    // 而不是 JSON-RPC error 信封（旧实现用 error 会让 ucode
+                    // 丢掉 cause，前端只能显示笼统的“RPC 错误”）。
+                    Err(err) => serde_json::json!({
+                        "success": false,
+                        "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
+                        "error": err.message,
+                    }),
+                };
                 serde_json::json!({ "id": id, "result": result })
             }
             "events" => {
@@ -628,8 +644,148 @@ impl RpcServer {
                     .collect();
                 serde_json::json!({ "id": id, "result": { "tasks": items } })
             }
+            // 批量 AT：与 ucode 旧实现的 batch 方法等价，一次调用顺序执行多条命令。
+            // 每条命令仍走同一个 at handler（含 IMEI 校验与 AT 队列），互不影响。
+            "batch" => {
+                let list = req.params.get("cmds").and_then(|v| v.as_array());
+                let Some(list) = list else {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmds（需为命令数组）" } });
+                };
+                if list.is_empty() {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmds（需为命令数组）" } });
+                }
+                if list.len() > 32 {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "一次最多 32 条命令" } });
+                }
+                let mut items: Vec<serde_json::Value> = Vec::with_capacity(list.len());
+                for cmd in list {
+                    let Some(cmd) = cmd.as_str() else {
+                        return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "cmds 中存在非字符串项" } });
+                    };
+                    if cmd.is_empty() {
+                        return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "cmds 中存在空命令" } });
+                    }
+                    let mut item = match self.handle_at_command(cmd).await {
+                        Ok(result) => result,
+                        Err(err) => serde_json::json!({
+                            "success": false,
+                            "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
+                            "error": err.message,
+                            "code": err.code,
+                        }),
+                    };
+                    item["cmd"] = serde_json::Value::String(cmd.to_string());
+                    items.push(item);
+                }
+                serde_json::json!({ "id": id, "result": { "success": true, "items": items } })
+            }
+            // USB 模组信息：旧 rpcd 对象直接扫描 sysfs；Task 9 会把设备发现统一到
+            // system::uevent，这里先保持返回字段与判定顺序不变。
+            "usb" => {
+                let info = Self::usb_module_info().await;
+                serde_json::json!({ "id": id, "result": info })
+            }
             _ => serde_json::json!({ "id": id, "error": { "code": -32601, "message": format!("未知方法: {}", req.method) } }),
         }
+    }
+
+    /// `at` 命令执行（含 IMEI 写入防护），返回业务 result。
+    /// 抽成独立方法供 `at` 与 `batch` 复用，避免 async 递归。
+    async fn handle_at_command(&self, cmd: &str) -> Result<serde_json::Value, RpcCallError> {
+        // IMEI 写入防护：AT^PHYNUM=IMEI,<imei> 是「修改IMEI」功能的写入通道。
+        // 前端已做格式 + Luhn 校验，这里在后端再兜一层（防绕过 UI 直调 RPC）。
+        if let Err(reason) = validate_imei_write(cmd) {
+            log_warn!(Cat::At, "拒绝 IMEI 写入（{}）: {:?}", reason, cmd);
+            return Err(RpcCallError {
+                code: -32002,
+                message: format!("IMEI 校验失败：{reason}"),
+            });
+        }
+        // 新旧一致检查：写入前回读当前 IMEI，相同则拒发（写同值只会白耗一次
+        // NVRAM 写入）。回读失败时不拦截，交由结构校验与模组自身兜底。
+        if let Some(new_imei) = cmd.strip_prefix("AT^PHYNUM=IMEI,").map(str::trim) {
+            let cur = self.run_command("AT+CGSN").await;
+            if cur.success {
+                if let Some(actual) = extract_imei15(cur.data.as_deref().unwrap_or("")) {
+                    if actual == new_imei {
+                        log_warn!(Cat::At, "拒绝 IMEI 写入（新 IMEI 与当前 IMEI 相同）: {:?}", cmd);
+                        return Err(RpcCallError {
+                            code: -32003,
+                            message: "新 IMEI 与当前 IMEI 相同，无需修改".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        let resp = self.run_command(cmd).await;
+        /* at_ms：后端权威时刻（nettime::now_ms，NTP 优先）。
+         * 前端某些页面要把「命令发出/应答到达」当业务时间展示（终端回显、
+         * 网络拒绝时间、信号采样横轴）。这些时刻不能取浏览器时钟 ——
+         * 手机时区设错或系统时间偏了就会显示成毫无意义的点。统一从这里取，
+         * 与日志/通知/清零判定共用同一个插件时间源。 */
+        let mut result = serde_json::json!({
+            "success": resp.success,
+            "data": resp.data,
+            "error": resp.error,
+            "at_ms": crate::nettime::now_ms(),
+        });
+        /* 仅失败应答带 cause：skip_serializing_if 只作用于 serde 序列化，
+         * json! 手工拼接必须自己判空，否则成功应答也会多出 cause:null。 */
+        if let Some(cause) = resp.cause {
+            result["cause"] = serde_json::Value::String(cause);
+        }
+        Ok(result)
+    }
+
+    /// USB 模组信息（sysfs 只读扫描）。
+    ///
+    /// 与旧 `mt5700.uc::usbCall` 同口径：遍历 USB 设备，跳过根集线器
+    /// （idVendor=1d6b），取第一个有 `product` 的设备，返回
+    /// `success/speed_mbps/product/version`。扫描是阻塞文件 IO，必须放进
+    /// `spawn_blocking`；Task 9 会把它收敛到统一的设备发现模块。
+    #[cfg(target_os = "linux")]
+    async fn usb_module_info() -> serde_json::Value {
+        match tokio::task::spawn_blocking(Self::scan_usb_module).await {
+            Ok(value) => value,
+            Err(_) => serde_json::json!({ "success": false, "error": "USB 扫描任务已结束" }),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn usb_module_info() -> serde_json::Value {
+        serde_json::json!({ "success": false, "error": "USB 信息仅在 Linux 上可用" })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn scan_usb_module() -> serde_json::Value {
+        use std::fs;
+        let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
+            return serde_json::json!({ "success": false, "error": "无法读取 USB 信息" });
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let Ok(product) = fs::read_to_string(dir.join("product")) else {
+                continue;
+            };
+            let product = product.trim();
+            if product.is_empty() {
+                continue;
+            }
+            let vendor = fs::read_to_string(dir.join("idVendor")).unwrap_or_default();
+            if vendor.trim() == "1d6b" {
+                continue;
+            }
+            let speed = fs::read_to_string(dir.join("speed")).unwrap_or_default();
+            let version = fs::read_to_string(dir.join("version")).unwrap_or_default();
+            let speed_mbps = speed.trim().parse::<u64>().unwrap_or(0);
+            return serde_json::json!({
+                "success": true,
+                "speed_mbps": speed_mbps,
+                "product": product,
+                "version": version.trim(),
+            });
+        }
+        serde_json::json!({ "success": false, "error": "未检测到 USB 模组设备" })
     }
 
     /// 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。

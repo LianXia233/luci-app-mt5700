@@ -1,0 +1,284 @@
+// Copyright (C) 2026 LianXia233
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! 把 [`RpcServer`] 注册为 ubus 对象 `mt5700d`（仅 Linux）。
+//!
+//! # 线程模型
+//!
+//! ubus 连接是同步阻塞 IO，放在专用的 `ubus-rpc` 线程里。该线程只负责：
+//!
+//! 1. 接收 INVOKE，立即把请求投递给 Tokio 运行时（不等待业务完成）；
+//! 2. 从应答通道取出已完成的请求，通过同一连接回 DATA + STATUS。
+//!
+//! 业务 handler 全部在 Tokio 任务里执行，AT 队列/短信长事务不会卡住收包，
+//! 因此多个 ubus 调用可以并发到达、按各自耗时完成（与 TCP 每连接独立任务一致）。
+//!
+//! # 生命周期
+//!
+//! 连接断开时丢弃当前连接并按指数退避重连、重新注册对象。退出标志由
+//! `watch` 通道通知；线程用 `poll` 等待可读，每 200 ms 检查一次退出，
+//! 不会在阻塞 read 上无法结束。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use crate::rpcserver::RpcServer;
+use crate::system::ubus::{
+    blob_params, json_reply, rpc_method_specs, Backoff, OwnedRequest, UbusError, UbusServer,
+};
+use crate::{log_debug, log_info, log_warn};
+
+/// 轮询间隔：决定服务停止时线程最多多久能退出。
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// 重连尝试之间的最长退避。
+const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
+
+/// 已完成、等待 ubus 线程回包的应答。
+struct Reply {
+    /// 连接代次：断线重连后，旧连接上的任务应答必须丢弃。
+    generation: u64,
+    header: ::ubus::UbusMsgHeader,
+    outcome: Result<serde_json::Value, crate::rpcserver::RpcCallError>,
+}
+
+/// ubus RPC 服务句柄；`Drop` 通知线程退出并 join。
+pub struct UbusRpcService {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl UbusRpcService {
+    /// 启动 ubus RPC 服务。ubusd 尚不可达时不视为致命错误：
+    /// 后台线程会持续重试，直到 ctx 结束。
+    pub fn spawn(rpc: Arc<RpcServer>, mut ctx: tokio::sync::watch::Receiver<bool>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        // 必须在进入 std::thread 之前取 Handle：新线程没有 Tokio 运行时上下文。
+        let runtime = tokio::runtime::Handle::current();
+        let join = thread::Builder::new()
+            .name("ubus-rpc".to_string())
+            .spawn(move || {
+                let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<Reply>();
+                let mut backoff = Backoff::new(Duration::from_millis(200), RECONNECT_MAX_DELAY);
+                let mut generation = 0u64;
+                loop {
+                    if *ctx.borrow_and_update() {
+                        break;
+                    }
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let methods = rpc_method_specs();
+                    match UbusServer::register(crate::system::ubus::socket_path(), &methods) {
+                        Ok(mut server) => {
+                            generation = generation.wrapping_add(1);
+                            log_info!("ubus RPC: 已注册对象 {}", crate::system::ubus::SERVICE_OBJECT);
+                            match serve_connection(
+                                &mut server,
+                                ConnectionCtx {
+                                    generation,
+                                    rpc: &rpc,
+                                    runtime: &runtime,
+                                    ctx: &ctx,
+                                    stop: &thread_stop,
+                                    reply_tx: reply_tx.clone(),
+                                    reply_rx: &mut reply_rx,
+                                },
+                            ) {
+                                Ok(()) => break,
+                                Err(err) => {
+                                    log_warn!("ubus RPC 连接中断: {err}，将自动重连");
+                                }
+                            }
+                            // 成功注册过说明 ubusd 可达，断线后的首次重连不必再等
+                            // 多个失败周期；下一次注册失败会继续退避。
+                            backoff.reset();
+                        }
+                        Err(err) => {
+                            log_warn!("ubus RPC 注册失败: {err}，稍后重试");
+                        }
+                    }
+                    wait_reconnect(&thread_stop, &mut ctx, &mut backoff);
+                }
+                log_info!("ubus RPC 线程已退出");
+            })
+            .expect("spawn ubus-rpc 线程");
+        Self {
+            stop,
+            join: Some(join),
+        }
+    }
+
+    /// 停止服务并等待线程结束。
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for UbusRpcService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// 一条连接的运行上下文（避免在多个函数间传递过长参数列表）。
+struct ConnectionCtx<'a> {
+    generation: u64,
+    rpc: &'a Arc<RpcServer>,
+    runtime: &'a tokio::runtime::Handle,
+    ctx: &'a tokio::sync::watch::Receiver<bool>,
+    stop: &'a AtomicBool,
+    reply_tx: mpsc::UnboundedSender<Reply>,
+    reply_rx: &'a mut mpsc::UnboundedReceiver<Reply>,
+}
+
+/// 在一条已注册连接上循环收包与回包。
+///
+/// 返回 `Ok(())` 表示收到退出信号；`Err` 表示连接错误，需要重连。
+fn serve_connection(
+    server: &mut UbusServer,
+    cx: ConnectionCtx<'_>,
+) -> Result<(), UbusError> {
+    loop {
+        if cx.stop.load(Ordering::Acquire) || *cx.ctx.borrow() {
+            return Ok(());
+        }
+        // 先回已完成的请求，避免业务很快时应答在通道里积压。
+        while let Ok(reply) = cx.reply_rx.try_recv() {
+            // 上一条连接上的旧请求即使现在才完成，也不能写到新连接：
+            // header.sequence/peer 只对原连接有意义。
+            if reply.generation == cx.generation {
+                send_reply(server, reply)?;
+            }
+        }
+        let readable = server.wait_readable(POLL_INTERVAL)?;
+        if !readable {
+            continue;
+        }
+        let Some(req) = server.recv_request()? else {
+            continue;
+        };
+        if req.no_reply {
+            // NO_REPLY 调用不需要应答，但仍要执行。
+            dispatch(cx.rpc, cx.runtime, cx.generation, req, None);
+            continue;
+        }
+        dispatch(
+            cx.rpc,
+            cx.runtime,
+            cx.generation,
+            req,
+            Some(cx.reply_tx.clone()),
+        );
+    }
+}
+
+/// 把一条请求交给 Tokio；任务结束后把结果送回 ubus 线程。
+fn dispatch(
+    rpc: &Arc<RpcServer>,
+    runtime: &tokio::runtime::Handle,
+    generation: u64,
+    req: OwnedRequest,
+    reply_tx: Option<mpsc::UnboundedSender<Reply>>,
+) {
+    let rpc = Arc::clone(rpc);
+    runtime.spawn(async move {
+        let outcome = match blob_params(&req.data) {
+            Ok(params) => rpc.dispatch_call(&req.method, params).await,
+            Err(err) => Err(crate::rpcserver::RpcCallError {
+                code: -32700,
+                message: format!("解析 ubus 参数失败: {err}"),
+            }),
+        };
+        if let Some(tx) = reply_tx {
+            let _ = tx.send(Reply {
+                generation,
+                header: req.header,
+                outcome,
+            });
+        }
+    });
+}
+
+/// 编码并发送一条应答。
+fn send_reply(server: &mut UbusServer, reply: Reply) -> Result<(), UbusError> {
+    match reply.outcome {
+        Ok(value) => {
+            let data = json_reply(&value)?;
+            server.reply_data(reply.header, &data)?;
+            server.reply_status(reply.header, ::ubus::UbusStatus::OK)?;
+        }
+        Err(err) => {
+            log_debug!("ubus RPC 调用失败 (code={}): {}", err.code, err.message);
+            // 不用非零 STATUS：libubus/ucode 在错误状态下可能丢弃 DATA，
+            // 前端就只剩一句笼统的“调用失败”。改为 STATUS(OK) + 与 TCP
+            // JSON-RPC 错误等价的扁平对象，ucode 侧可直接沿用 shapeReply 的
+            // 错误搬运逻辑；认证仍然在 dispatch_call 内强制执行。
+            let payload = serde_json::json!({
+                "success": false,
+                "cause": "backend-error",
+                "code": err.code,
+                "error": err.message,
+            });
+            let data = json_reply(&payload)?;
+            server.reply_data(reply.header, &data)?;
+            server.reply_status(reply.header, ::ubus::UbusStatus::OK)?;
+        }
+    }
+    Ok(())
+}
+
+/// 断线后的可中断等待：ctx 结束或 stop 置位立即返回。
+fn wait_reconnect(
+    stop: &AtomicBool,
+    ctx: &mut tokio::sync::watch::Receiver<bool>,
+    backoff: &mut Backoff,
+) {
+    let delay = backoff.next_delay().min(RECONNECT_MAX_DELAY);
+    let mut left = delay;
+    while !left.is_zero() {
+        if stop.load(Ordering::Acquire) || *ctx.borrow_and_update() {
+            return;
+        }
+        let step = left.min(Duration::from_millis(100));
+        thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `send_reply` 需要真实连接才能验证写入；这里只验证错误对象的 JSON 形状，
+    /// 把「ubus 非零状态会丢掉错误文本」的决策固定成可回归断言。
+    #[test]
+    fn error_payload_keeps_message_and_code() {
+        let err = crate::rpcserver::RpcCallError {
+            code: -32001,
+            message: "认证失败".to_string(),
+        };
+        let payload = serde_json::json!({
+            "success": false,
+            "cause": "backend-error",
+            "code": err.code,
+            "error": err.message,
+        });
+        assert_eq!(payload["success"], false);
+        assert_eq!(payload["cause"], "backend-error");
+        assert_eq!(payload["code"], -32001);
+        assert_eq!(payload["error"], "认证失败");
+
+        // 该 JSON 必须能编码成 ubus blob（字符串中文不丢失）。
+        let bytes = json_reply(&payload).expect("encode");
+        let back = blob_params(&bytes).expect("decode");
+        assert_eq!(back, payload);
+    }
+}

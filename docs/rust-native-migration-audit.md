@@ -574,3 +574,36 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - Linux mock e2e **41/41**；`node tests/static-check.js` 5 项全过；全部 `tests/*-test.js` 通过。
 
 **后续**：Task 7 注册 `mt5700d` ubus 对象后，在实机用 `ubus list` / `ubus call` 验证与 ImmortalWrt ubusd 的 wire 协议互通（§13.4 遗留项）。
+
+### 14.5 Task 7：后端注册 ubus 对象（已完成后端侧，2026-12-04）
+
+新增 `src/rust/src/ubus_rpc.rs`（仅 Linux），把现有 `RpcServer` 暴露为 ubus 对象 `mt5700d`。
+
+**对象与方法**：
+
+- 覆盖 rpcd `mt5700` 的 15 个既有方法：`at` / `batch` / `sms` / `events` / `notify_test` / `qq_bind_status` / `qq_qr_start` / `qq_qr_poll` / `qq_qr_cancel` / `qq_menu` / `netrate` / `usage` / `usage_ctl` / `usb` / `logs`，另提供 `task_status` / `task_cancel` / `task_list`。
+- `RPC_METHODS` 的参数策略逐项对应 `mt5700.uc` 的 `args` 声明，并额外接受 `auth_key`。未声明字段会被 libubus 的 JSON 编码器跳过，后续新增参数必须同步该表。
+- `RpcServer` 拆出 `authorize` / `handle_method`；新增 Linux-only `dispatch_call` 返回 `result` 或 `RpcCallError`。TCP JSON-RPC 信封与错误码保持原样。
+- 后端新增原生 `batch`（最多 32 条，顺序执行，逐条复用 IMEI 校验与 AT 队列）与 `usb`（sysfs 扫描，`spawn_blocking`），不再依赖 ucode 实现。
+
+**线程与可靠性**：
+
+1. `ubus-rpc` 线程负责 socket 收发；INVOKE 解码为自有 `OwnedRequest` 后立即投递 Tokio，业务并发执行，长 AT/短信事务不阻塞其它调用与 PING。
+2. 完成结果经 mpsc 回到该线程，由同一连接回 DATA + STATUS。连接代次 `generation` 在重连时递增，旧连接的迟到应答直接丢弃，避免无效序号写到新连接。
+3. `poll` 每 200 ms 检查 ctx/停止标志，`Drop` 至多等待一个轮询周期后 join；ubusd 不可达只记日志并按 200 ms–5 s 退避重试，不影响 TCP 与其它后台任务。
+4. 业务/参数/认证错误统一回 STATUS(OK) + `{success:false,cause:"backend-error",code,error}` DATA。原因：libubus/ucode 在非零 STATUS 下可能不返回 DATA，会丢掉最关键的中文错误文本。认证仍在每次调用时强制校验，并未因 STATUS(OK) 放松。
+
+**兼容决策**（spec §8 已更新）：对象名 `mt5700d`；8765 TCP 在 Task 15 完成 ucode/前端切换前继续保留；Task 15 回归通过后再移除监听与相关配置。
+
+**验证证据**：
+
+- Windows `cargo test --locked` **425 通过 / 2 ignored**；Linux **455 通过 / 2 ignored**；双端 clippy 零告警。
+- mock-modem e2e **41/41**，证明 TCP 通道与 `at` 重构无回归。
+- **真实 ubusd**（WSL 编译上游 `openwrt/libubox` + `openwrt/ubus`，root uid + 独立 socket）：
+  - `ubus -v list mt5700d` 列出全部 18 个方法及参数类型；
+  - 完整后端下 `events` / `task_list` / `usage` 调用成功，返回结构与 TCP result 一致；
+  - 错误密钥返回 `success:false`、`code:-32001`、`error:"认证失败"`；
+  - 杀死 ubusd 并重启后，后端自动重连、重新注册，20 s 内 `events` 调用恢复。
+- 协议层另有假 ubusd 测试覆盖 ADD_OBJECT、INVOKE、参数嵌套编解码、DATA/STATUS 回包与方法表完整性。
+
+**遗留**：ucode-mod-ubus 的实际调用与 LuCI 前端全量回归在 Task 15 进行；ImmortalWrt 实机 ubusd 版本差异留到 Task 19 实机回归最终确认。

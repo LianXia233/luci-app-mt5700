@@ -37,7 +37,258 @@ use std::time::Duration;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 
-use ::ubus::{BlobIter, Connection, UbusError as RawUbusError, UbusStatus};
+use ::ubus::{
+    BlobIter, Connection, MethodSpec, ObjectSpec, UbusCmdType, UbusMsgHeader, UbusStatus,
+    UbusError as RawUbusError,
+};
+
+/// 后端在 ubus 上注册的对象名（Task 7 暂定 `mt5700d`，见 spec 开放问题 1）。
+pub const SERVICE_OBJECT: &str = "mt5700d";
+
+/// 对象方法参数策略。
+///
+/// 与 `root/usr/share/rpcd/ucode/mt5700.uc` 的 `args` 声明逐项对应；
+/// 另外接受 `auth_key`（旧通道由 ucode 注入，直连 ubus 的调用方需要它）。
+/// 未声明的字段会被 `ubus call` 的 JSON 编码器跳过，因此新增参数时必须同步本表。
+pub const RPC_METHODS: &[(&str, &[(&str, ::ubus::BlobMsgType)])] = &[
+    ("at", &[("cmd", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("batch", &[("cmds", ::ubus::BlobMsgType::ARRAY), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("sms", &[
+        ("action", ::ubus::BlobMsgType::STRING),
+        ("destination", ::ubus::BlobMsgType::STRING),
+        ("message", ::ubus::BlobMsgType::STRING),
+        ("smsc", ::ubus::BlobMsgType::STRING),
+        ("mem", ::ubus::BlobMsgType::STRING),
+        ("indices", ::ubus::BlobMsgType::ARRAY),
+        ("session_id", ::ubus::BlobMsgType::INT32),
+        ("ttl_ms", ::ubus::BlobMsgType::INT32),
+        ("dedup_key", ::ubus::BlobMsgType::STRING),
+        ("enable", ::ubus::BlobMsgType::BOOL),
+        ("number", ::ubus::BlobMsgType::STRING),
+        ("items", ::ubus::BlobMsgType::ARRAY),
+        ("all", ::ubus::BlobMsgType::BOOL),
+        ("_rid", ::ubus::BlobMsgType::STRING),
+        ("auth_key", ::ubus::BlobMsgType::STRING),
+    ]),
+    ("events", &[("since", ::ubus::BlobMsgType::INT32), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("notify_test", &[("channel", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("qq_bind_status", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("qq_qr_start", &[("source", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("qq_qr_poll", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("qq_qr_cancel", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("qq_menu", &[("action", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("netrate", &[("device", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("usage", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("usage_ctl", &[
+        ("action", ::ubus::BlobMsgType::STRING),
+        ("day", ::ubus::BlobMsgType::INT32),
+        ("source", ::ubus::BlobMsgType::STRING),
+        ("_rid", ::ubus::BlobMsgType::STRING),
+        ("auth_key", ::ubus::BlobMsgType::STRING),
+    ]),
+    ("logs", &[
+        ("since", ::ubus::BlobMsgType::INT32),
+        ("limit", ::ubus::BlobMsgType::INT32),
+        ("cats", ::ubus::BlobMsgType::STRING),
+        ("_rid", ::ubus::BlobMsgType::STRING),
+        ("auth_key", ::ubus::BlobMsgType::STRING),
+    ]),
+    ("usb", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("task_status", &[("id", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("task_cancel", &[("id", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("task_list", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+];
+
+/// 构造 [`ObjectSpec`]（方法名与策略的生命周期需由调用方持有）。
+pub fn service_object_spec<'a>(methods: &'a [MethodSpec<'a>]) -> ObjectSpec<'a> {
+    ObjectSpec {
+        path: Some(SERVICE_OBJECT),
+        methods,
+    }
+}
+
+/// 后端 RPC 方法的 ubus 签名表。
+pub fn rpc_method_specs() -> Vec<MethodSpec<'static>> {
+    RPC_METHODS
+        .iter()
+        .map(|(name, policy)| MethodSpec { name, policy })
+        .collect()
+}
+
+/// 把 JSON 值编码成 ubus blob 应答。
+///
+/// 空对象/`null` 编码为空 blob；ubus 调用方会得到 `{}`。
+pub fn json_reply(value: &serde_json::Value) -> Result<Vec<u8>, UbusError> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    ::ubus::to_blob(value).map_err(UbusError::from)
+}
+
+/// 把收到的 ubus blob 参数解码为 JSON。
+pub fn blob_params(data: &[u8]) -> Result<serde_json::Value, UbusError> {
+    if data.is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let table = ::ubus::BlobTable(data);
+    serde_json::to_value(table).map_err(|e| UbusError::Invalid(e.to_string()))
+}
+
+/// 服务端收到的一条完整请求（所有权独立于接收缓冲区）。
+#[derive(Debug, Clone)]
+pub struct OwnedRequest {
+    pub header: UbusMsgHeader,
+    pub method: String,
+    pub data: Vec<u8>,
+    pub no_reply: bool,
+}
+
+/// 已注册 `mt5700d` 对象的服务端连接。
+pub struct UbusServer {
+    conn: Connection<UnixStream>,
+    object_id: u32,
+    path: PathBuf,
+}
+
+impl UbusServer {
+    /// 连接 ubusd 并注册服务对象。
+    pub fn register(path: impl AsRef<Path>, methods: &[MethodSpec<'_>]) -> Result<Self, UbusError> {
+        let path = path.as_ref().to_path_buf();
+        let mut client = UbusClient::connect_path(&path)?;
+        let specs = ObjectSpec {
+            path: Some(SERVICE_OBJECT),
+            methods,
+        };
+        let registered = client.conn.add_object(&specs)?;
+        Ok(Self {
+            conn: client.conn,
+            object_id: registered.id,
+            path,
+        })
+    }
+
+    pub fn object_id(&self) -> u32 {
+        self.object_id
+    }
+
+    /// 设置读超时；超时按传输错误处理，调用方应重连。
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), UbusError> {
+        self.conn.set_timeout(Some(timeout))?;
+        Ok(())
+    }
+
+    /// 等待 socket 可读（`poll`），避免工作线程在阻塞 read 上无法检查退出标志。
+    ///
+    /// 返回 `true` 表示有数据可读；`false` 表示等待超时。
+    pub fn wait_readable(&self, timeout: Duration) -> Result<bool, UbusError> {
+        use std::os::unix::io::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: self.conn.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX).max(1);
+        let rc = unsafe { libc::poll(&mut fd, 1, ms) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(map_io(err));
+        }
+        if rc == 0 {
+            return Ok(false);
+        }
+        if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(UbusError::Io("ubus socket 已断开".to_string()));
+        }
+        Ok(fd.revents & libc::POLLIN != 0)
+    }
+
+    /// 读取下一条发给本对象的 INVOKE；PING 自动应答，其它消息忽略。
+    ///
+    /// 与 `dispatch_one` 不同，本方法**不会**提前回 STATUS：异步业务完成后
+    /// 由 [`Self::reply_data`] / [`Self::reply_status`] 回包。
+    pub fn recv_request(&mut self) -> Result<Option<OwnedRequest>, UbusError> {
+        use ::ubus::UbusMsgAttr;
+        let message = self.conn.next_message()?;
+        match message.header.cmd_type {
+            UbusCmdType::PING => {
+                let header = message.header;
+                self.conn
+                    .reply_status(header, self.object_id, UbusStatus::OK)?;
+                Ok(None)
+            }
+            UbusCmdType::INVOKE => {
+                let mut obj_id = None;
+                let mut method = None;
+                let mut data: &[u8] = &[];
+                let mut no_reply = false;
+                for attr in BlobIter::<UbusMsgAttr>::new(message.blob.data) {
+                    match attr {
+                        UbusMsgAttr::ObjId(id) => obj_id = Some(id),
+                        UbusMsgAttr::Method(m) => method = Some(m),
+                        UbusMsgAttr::Data(d) => data = d,
+                        UbusMsgAttr::NoReply(v) => no_reply = v,
+                        _ => {}
+                    }
+                }
+                if obj_id != Some(self.object_id) {
+                    return Ok(None);
+                }
+                let Some(method) = method else {
+                    let header = message.header;
+                    self.conn.reply_status(
+                        header,
+                        self.object_id,
+                        UbusStatus::INVALID_ARGUMENT,
+                    )?;
+                    return Ok(None);
+                };
+                // 引用的是连接内部缓冲区，必须复制后才能继续读下一条消息。
+                Ok(Some(OwnedRequest {
+                    header: message.header,
+                    method: method.to_string(),
+                    data: data.to_vec(),
+                    no_reply,
+                }))
+            }
+            // 服务端连接不订阅事件；NOTIFY/REMOVE_OBJECT 等直接忽略。
+            _ => Ok(None),
+        }
+    }
+
+    /// 回一段 DATA。
+    pub fn reply_data(&mut self, header: UbusMsgHeader, data: &[u8]) -> Result<(), UbusError> {
+        self.conn
+            .reply_data(header, self.object_id, data)
+            .map_err(UbusError::from)
+    }
+
+    /// 回最终 STATUS。
+    pub fn reply_status(
+        &mut self,
+        header: UbusMsgHeader,
+        status: UbusStatus,
+    ) -> Result<(), UbusError> {
+        self.conn
+            .reply_status(header, self.object_id, status)
+            .map_err(UbusError::from)
+    }
+
+    /// 断线后重连并重新注册对象。
+    pub fn reconnect(&mut self, methods: &[MethodSpec<'_>]) -> Result<(), UbusError> {
+        self.conn.reconnect(&self.path)?;
+        let specs = ObjectSpec {
+            path: Some(SERVICE_OBJECT),
+            methods,
+        };
+        let registered = self.conn.add_object(&specs)?;
+        self.object_id = registered.id;
+        Ok(())
+    }
+}
+
 
 /// ubusd 的标准 socket 路径。
 pub const DEFAULT_SOCKET: &str = "/var/run/ubus/ubus.sock";
@@ -932,6 +1183,134 @@ mod tests {
             "worker 未及时退出: {:?}",
             started.elapsed()
         );
+    }
+
+#[test]
+    fn blob_params_roundtrip_nested_values() {
+        let args = serde_json::json!({
+            "cmd": "AT+CSQ",
+            "since": 12u64,
+            "enable": true,
+            "indices": [1, 2, 3],
+            "nested": { "action": "list" },
+            "nothing": null,
+        });
+        let encoded = ::ubus::json_to_blob(&args.to_string()).expect("encode args");
+        let decoded = blob_params(&encoded).expect("decode args");
+        assert_eq!(decoded["cmd"], "AT+CSQ");
+        assert_eq!(decoded["since"], 12);
+        assert_eq!(decoded["enable"], true);
+        assert_eq!(decoded["indices"], serde_json::json!([1, 2, 3]));
+        assert_eq!(decoded["nested"]["action"], "list");
+        // null 在 blob 里没有对应类型，编码时会被跳过；缺失与 null 对业务等价。
+        assert!(decoded.get("nothing").is_none());
+
+        let reply = serde_json::json!({ "success": true, "items": [{"cmd": "AT+CSQ"}] });
+        let bytes = json_reply(&reply).expect("encode reply");
+        let back = blob_params(&bytes).expect("decode reply");
+        assert_eq!(back, reply);
+
+        let empty = blob_params(&[]).expect("empty args");
+        assert_eq!(empty, serde_json::json!({}));
+    }
+
+    #[test]
+    fn server_receives_invoke_and_replies_data() {
+        let (_dir, path, listener) = temp_socket();
+
+        let fake = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.write_all(TEST_HELLO).expect("hello");
+
+            // ADD_OBJECT：回 OBJID + STATUS。
+            let (add_hdr, _) = read_msg(&mut stream).expect("add object");
+            let mut buf = [0u8; 32];
+            let mut builder = BlobBuilder::from_bytes(&mut buf);
+            builder
+                .push_u32(BlobAttrId::OBJID.value(), 4242)
+                .unwrap();
+            let len = builder.len();
+            write_msg(
+                &mut stream,
+                header(UbusCmdType::DATA, add_hdr.sequence, 0),
+                &buf[..len],
+            );
+            write_status(&mut stream, add_hdr.sequence, 0, 0);
+
+            // 直接向已注册对象发一条 INVOKE（绕过 lookup，模拟 ubusd 转发）。
+            let args = ::ubus::json_to_blob(r#"{"since":7}"#).expect("args blob");
+            let mut inv_buf = [0u8; 128];
+            let mut ib = BlobBuilder::from_bytes(&mut inv_buf);
+            ib.push_u32(BlobAttrId::OBJID.value(), 4242).unwrap();
+            ib.push_str(BlobAttrId::METHOD.value(), "events").unwrap();
+            ib.push_slice(BlobAttrId::DATA.value(), &args).unwrap();
+            let inv_len = ib.len();
+            let invoke_hdr = header(UbusCmdType::INVOKE, 77u16.into(), 1);
+            write_msg(&mut stream, invoke_hdr, &inv_buf[..inv_len]);
+
+            // 读服务端 DATA 与 STATUS。
+            let (data_hdr, data_body) = read_msg(&mut stream).expect("data reply");
+            assert_eq!(data_hdr.cmd_type, UbusCmdType::DATA);
+            let mut payload = &[][..];
+            for attr in BlobIter::<::ubus::UbusMsgAttr>::new(&data_body) {
+                if let ::ubus::UbusMsgAttr::Data(d) = attr {
+                    payload = d;
+                }
+            }
+            let json = blob_params(payload).expect("reply json");
+            assert_eq!(json["seq"], 9);
+            assert_eq!(json["events"], serde_json::json!([]));
+            let (status_hdr, _) = read_msg(&mut stream).expect("status reply");
+            assert_eq!(status_hdr.cmd_type, UbusCmdType::STATUS);
+        });
+
+        let methods = rpc_method_specs();
+        let mut server = UbusServer::register(&path, &methods).expect("register");
+        assert_eq!(server.object_id(), 4242);
+
+        let req = server
+            .recv_request()
+            .expect("recv")
+            .expect("expected invoke");
+        assert_eq!(req.method, "events");
+        assert_eq!(blob_params(&req.data).expect("params")["since"], 7);
+
+        let reply = json_reply(&serde_json::json!({ "seq": 9, "events": [] })).expect("reply");
+        server
+            .reply_data(req.header, &reply)
+            .expect("reply data");
+        server
+            .reply_status(req.header, UbusStatus::OK)
+            .expect("reply status");
+        drop(server);
+        fake.join().expect("fake server");
+    }
+
+    #[test]
+    fn rpc_method_table_covers_existing_rpc_methods() {
+        let names: Vec<&str> = rpc_method_specs().iter().map(|m| m.name).collect();
+        for expected in [
+            "at",
+            "batch",
+            "sms",
+            "events",
+            "notify_test",
+            "qq_bind_status",
+            "qq_qr_start",
+            "qq_qr_poll",
+            "qq_qr_cancel",
+            "qq_menu",
+            "netrate",
+            "usage",
+            "usage_ctl",
+            "logs",
+            "usb",
+            "task_status",
+            "task_cancel",
+            "task_list",
+        ] {
+            assert!(names.contains(&expected), "缺少方法 {expected}");
+        }
     }
 
     #[test]

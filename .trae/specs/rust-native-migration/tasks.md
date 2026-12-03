@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定已完成（见各任务「完成情况」与汇总表）；Task 7 起按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 起按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 
 ## 依赖与阶段总览
@@ -118,6 +118,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：ubus 上存在后端对象，且其方法签名与现有 `mt5700` 对象等价。证据：`ubus -v list` 对照。
   - rule：前端全部 RPC 调用经新通道成功（mock-modem e2e 或前端回归）。证据：回归。
 - **依赖**：Task 6。需先决策开放问题 1、5。
+- **完成情况**：已完成（后端侧；前端/ucode 切换随 Task 15 关闭最终验收）。新增 `src/rust/src/ubus_rpc.rs`，启动时在 Linux 上注册 `mt5700d` 对象，方法集覆盖现有 rpcd `mt5700` 的 15 个方法并补 `task_status`/`task_cancel`/`task_list`，参数策略与 `mt5700.uc` 的 `args` 逐项对应（另接受 `auth_key`）。ubus 线程只做收发，INVOKE 投递给 Tokio 并发执行，完成后同一连接回 DATA+STATUS；断线按退避重连并重新注册，连接代次防止旧请求回包写入新连接；`Drop`/ctx 停止可在 200ms 内 join。`RpcServer` 抽出 `authorize`/`handle_method` 与 `dispatch_call`，TCP 行为保持不变；新增后端原生 `batch`（≤32 条，逐条复用 at 防护）与 `usb`（sysfs 扫描，spawn_blocking）方法。业务/参数错误以 STATUS(OK)+`{success:false,cause,code,error}` DATA 返回，避免 libubus/ucode 在非零状态下丢弃错误文本；认证仍逐条强制。8765 TCP 暂留（Task 15 切 ucode 后再按开放问题 5 移除）。验证：Linux 455 通过（+1 ubus 错误编码）、Windows 425 通过、双端 clippy 零告警、mock e2e 41/41。**真实 ubusd 端到端已通过**：在 WSL 自行编译上游 libubox/ubus，以 root uid + 独立 socket 运行真实 `ubusd`，`ubus -v list mt5700d` 显示全部方法与签名；完整后端下 `events`/`task_list`/`usage` 返回正确 DATA，错误密钥返回中文「认证失败」；杀死并重启 ubusd 后 20s 内自动重新注册且 `events` 调用恢复。ucode-mod-ubus 调用与实机验证仍随 Task 15 前端切换进行。
 
 ## Task 8: 网络原生模块（rtnetlink + sysfs）
 
@@ -281,7 +282,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 4 迁移 uci 调用 | completed | high | 3 |
 | 5 e2e 适配 | completed | high | 3 |
 | 6 ubus 原生 | completed | high | 1,2 |
-| 7 后端注册 ubus | pending | high | 6 |
+| 7 后端注册 ubus | completed（后端侧；前端切换随 Task 15） | high | 6 |
 | 8 网络原生 | pending | medium | 1,2 |
 | 9 USB/串口 uevent | pending | high | 2,8 |
 | 10 防火墙 | pending | medium | 3,6 |

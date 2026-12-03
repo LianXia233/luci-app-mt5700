@@ -40,6 +40,8 @@ mod state;
 mod state_cfg;
 mod system;
 mod timerpush;
+#[cfg(target_os = "linux")]
+mod ubus_rpc;
 mod transport;
 mod urc;
 mod usage;
@@ -335,6 +337,11 @@ async fn run(verbose: bool) -> Result<(), String> {
         async move { rpc.serve(port, &bind).await }
     });
 
+    // ubus RPC 对象（Linux）：与 TCP 通道并存，供 rpcd ucode 直接调用。
+    // ubusd 不可达时后台线程持续重试，不影响 TCP 通道与其它业务。
+    #[cfg(target_os = "linux")]
+    let mut ubus_rpc = Some(ubus_rpc::UbusRpcService::spawn(rpc.clone(), ctx_rx.clone()));
+
     // 等待退出信号或服务异常。
     let mut serve_handle = serve_task;
     let serve_result = tokio::select! {
@@ -350,6 +357,10 @@ async fn run(verbose: bool) -> Result<(), String> {
     }
 
     // 给后台任务一点时间优雅收尾。
+    #[cfg(target_os = "linux")]
+    if let Some(service) = ubus_rpc.as_mut() {
+        service.shutdown();
+    }
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = client_task.await;
         let _ = notify_task.await;
