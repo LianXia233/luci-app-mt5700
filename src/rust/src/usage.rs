@@ -459,9 +459,10 @@ impl UsageTracker {
 
     /// 物理网卡来源：只认 WAN 区域自动识别出的模组网口。
     ///
-    /// [`wan_netdev`] 要 fork 两次 `uci show` 并读 sysfs 与 `/proc/net/dev`，
-    /// 全是阻塞调用；本函数在常驻采样循环里每秒跑一次，留在 reactor 线程上
-    /// 会直接拖慢同一运行时里的 AT/RPC 任务调度，因此整段搬到 blocking 池。
+    /// [`wan_netdev`] 每轮要读 UCI 配置（`system::uci`，不再 fork 子进程）并读
+    /// sysfs 网卡计数，全是阻塞调用；本函数在常驻采样循环里每秒跑一次，留在
+    /// reactor 线程上会直接拖慢同一运行时里的 AT/RPC 任务调度，因此整段搬到
+    /// blocking 池。
     async fn read_counters_netdev(&self) -> Option<(String, u64, u64)> {
         match tokio::task::spawn_blocking(read_counters_netdev_blocking).await {
             Ok(v) => v,

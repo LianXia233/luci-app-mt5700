@@ -38,7 +38,8 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 
 use ::ubus::{
-    BlobIter, Connection, MethodSpec, ObjectSpec, UbusCmdType, UbusMsgHeader, UbusStatus,
+    BlobIter, BlobMsgType, BlobTag, Connection, MethodSpec, ObjectSpec, UbusCmdType, UbusMsgHeader,
+    UbusStatus,
     UbusError as RawUbusError,
 };
 
@@ -60,8 +61,11 @@ pub const RPC_METHODS: &[(&str, &[(&str, ::ubus::BlobMsgType)])] = &[
         ("smsc", ::ubus::BlobMsgType::STRING),
         ("mem", ::ubus::BlobMsgType::STRING),
         ("indices", ::ubus::BlobMsgType::ARRAY),
-        ("session_id", ::ubus::BlobMsgType::INT32),
-        ("ttl_ms", ::ubus::BlobMsgType::INT32),
+        // u64（会话 id 与租期毫秒），必须声明 INT64：声明 INT32 会让超过
+        // 2^31 的值在 ubusd 策略校验或编码截断处出问题。调用方（ucode 通道）
+        // 需按 INT64 编码。
+        ("session_id", ::ubus::BlobMsgType::INT64),
+        ("ttl_ms", ::ubus::BlobMsgType::INT64),
         ("dedup_key", ::ubus::BlobMsgType::STRING),
         ("enable", ::ubus::BlobMsgType::BOOL),
         ("number", ::ubus::BlobMsgType::STRING),
@@ -70,7 +74,8 @@ pub const RPC_METHODS: &[(&str, &[(&str, ::ubus::BlobMsgType)])] = &[
         ("_rid", ::ubus::BlobMsgType::STRING),
         ("auth_key", ::ubus::BlobMsgType::STRING),
     ]),
-    ("events", &[("since", ::ubus::BlobMsgType::INT32), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    // since 是日志/事件的 seq 游标（u64），长期运行会超过 INT32 上限。
+    ("events", &[("since", ::ubus::BlobMsgType::INT64), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
     ("notify_test", &[("channel", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
     ("qq_bind_status", &[("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
     ("qq_qr_start", &[("source", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
@@ -87,7 +92,7 @@ pub const RPC_METHODS: &[(&str, &[(&str, ::ubus::BlobMsgType)])] = &[
         ("auth_key", ::ubus::BlobMsgType::STRING),
     ]),
     ("logs", &[
-        ("since", ::ubus::BlobMsgType::INT32),
+        ("since", ::ubus::BlobMsgType::INT64),
         ("limit", ::ubus::BlobMsgType::INT32),
         ("cats", ::ubus::BlobMsgType::STRING),
         ("_rid", ::ubus::BlobMsgType::STRING),
@@ -126,12 +131,41 @@ pub fn json_reply(value: &serde_json::Value) -> Result<Vec<u8>, UbusError> {
 }
 
 /// 把收到的 ubus blob 参数解码为 JSON。
+///
+/// 解码前先做深度预算扫描（见 [`check_blob_depth`]），恶意或损坏的深层
+/// 嵌套直接拒绝，避免递归反序列化在解析线程上栈溢出。
 pub fn blob_params(data: &[u8]) -> Result<serde_json::Value, UbusError> {
     if data.is_empty() {
         return Ok(serde_json::json!({}));
     }
+    check_blob_depth(data, 1)?;
     let table = ::ubus::BlobTable(data);
     serde_json::to_value(table).map_err(|e| UbusError::Invalid(e.to_string()))
+}
+
+/// blob 嵌套深度上限。真实调用方最深不过两三层；超限视为畸形输入。
+const MAX_BLOB_DEPTH: u32 = 32;
+
+/// 按与 crate 序列化相同的帧遍历规则做一次只读深度扫描，把栈溢出风险
+/// 挡在递归反序列化之外。步进复用 `BlobTag::size() + align_padding`，
+/// 与 crate 内部 `next_blob` 一致（尾部残缺按帧边界截断，交给反序列化报错）。
+fn check_blob_depth(mut data: &[u8], depth: u32) -> Result<(), UbusError> {
+    if depth > MAX_BLOB_DEPTH {
+        return Err(UbusError::Invalid(format!(
+            "blob 嵌套超过 {MAX_BLOB_DEPTH} 层"
+        )));
+    }
+    while !data.is_empty() {
+        let blob = ::ubus::Blob::from_bytes(data).map_err(UbusError::from)?;
+        let (_, payload) = blob.into_named_payload().map_err(UbusError::from)?;
+        let raw: &[u8] = payload.into();
+        if matches!(BlobMsgType::from(blob.tag.id()), BlobMsgType::TABLE | BlobMsgType::ARRAY) {
+            check_blob_depth(raw, depth + 1)?;
+        }
+        let advance = blob.tag.size() + BlobTag::align_padding(blob.tag.size());
+        data = &data[advance.min(data.len())..];
+    }
+    Ok(())
 }
 
 /// 服务端收到的一条完整请求（所有权独立于接收缓冲区）。
@@ -199,10 +233,15 @@ impl UbusServer {
         if rc == 0 {
             return Ok(false);
         }
+        // 先看 POLLIN 再判断挂断：对端关闭（FIN）后缓冲区里仍可能有完整帧，
+        // 反序会把最后一条消息误判成传输错误丢弃。
+        if fd.revents & libc::POLLIN != 0 {
+            return Ok(true);
+        }
         if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             return Err(UbusError::Io("ubus socket 已断开".to_string()));
         }
-        Ok(fd.revents & libc::POLLIN != 0)
+        Ok(false)
     }
 
     /// 读取下一条发给本对象的 INVOKE；PING 自动应答，其它消息忽略。
@@ -1248,6 +1287,30 @@ mod tests {
 
         let empty = blob_params(&[]).expect("empty args");
         assert_eq!(empty, serde_json::json!({}));
+    }
+
+    #[test]
+    fn blob_params_rejects_over_deep_nesting() {
+        // 正常深度放行
+        let mut value = serde_json::json!({ "leaf": 1 });
+        for _ in 0..8 {
+            value = serde_json::json!({ "wrap": value });
+        }
+        let encoded = ::ubus::json_to_blob(&value.to_string()).expect("encode");
+        blob_params(&encoded).expect("浅层嵌套应正常解码");
+
+        // 超过深度上限：构造一个 40 层的嵌套 TABLE，必须被深度预算扫描拒绝，
+        // 而不是把栈溢出风险留给递归反序列化。
+        let mut value = serde_json::json!({ "leaf": 1 });
+        for _ in 0..40 {
+            value = serde_json::json!({ "wrap": value });
+        }
+        let encoded = ::ubus::json_to_blob(&value.to_string()).expect("encode");
+        let err = blob_params(&encoded).expect_err("超限嵌套必须报错");
+        assert!(
+            err.to_string().contains("层"),
+            "应是深度上限错误: {err}"
+        );
     }
 
     #[test]

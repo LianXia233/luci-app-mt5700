@@ -20,11 +20,20 @@
 //! 再更新内存缓存；`commit` 重新读正文、合并增量、原子替换正文，最后清空增量文件。
 //! 这样未提交改动对其他 UCI 消费者（LuCI、其他进程）可见，语义与 `uci` 命令行一致。
 //!
-//! 与 libuci 的差异仅两点：
+//! 与 libuci 的差异仅三点：
 //!
 //! - `commit` 合并完成后直接删除空增量文件（libuci 是 `ftruncate` 到 0，效果相同）。
 //! - `commit` 用「临时文件 + rename」原子替换正文，不会出现 libuci 在极端情况下
 //!   文件被截断却未写完的中间态。
+//! - 增量文件里解析失败的行（进程崩溃留下的半行）直接丢弃并继续，不会让整个
+//!   配置包不可读；libuci 会报错拒载。
+//!
+//! # 并发（对齐 libuci 的锁协议）
+//!
+//! `commit` / `revert` / 追加增量期间对配置文件与增量文件持 `flock` 排它锁
+//! （libuci `uci_file_commit` 同样对这两个文件加锁），避免与真实 `uci`、LuCI
+//! 的并发写互相覆盖。锁是 advisory 的，rename 替换 inode 后旧 fd 上的锁不迁移，
+//! 这是该协议固有的窄窗口，双方一致使用即可接受。
 //!
 //! # 线程模型
 //!
@@ -121,7 +130,8 @@ pub fn validate_text(value: &str) -> bool {
 	!value.contains(['\0', '\n', '\r'])
 }
 
-const DEFAULT_CONFDIR: &str = "/etc/config";
+/// 生产环境的配置根（`MT5700_UCI_DIR` 可覆盖，见 [`Uci::new`]）。
+pub const DEFAULT_CONFDIR: &str = "/etc/config";
 const DEFAULT_SAVEDIR: &str = "/tmp/.uci";
 
 /// UCI 上下文。一次操作创建一个，语义对齐 `uci` 命令行。
@@ -154,8 +164,7 @@ impl Uci {
 				let savedir = dir.join("delta");
 				filesystem::create_dir_all(&confdir)
 					.map_err(|e| format!("创建 UCI 配置目录 {} 失败: {e}", confdir.display()))?;
-				filesystem::create_dir_all(&savedir)
-					.map_err(|e| format!("创建 UCI 增量目录 {} 失败: {e}", savedir.display()))?;
+				Self::ensure_savedir(&savedir)?;
 				Ok(Self {
 					confdir,
 					savedir,
@@ -168,6 +177,20 @@ impl Uci {
 				packages: HashMap::new(),
 			}),
 		}
+	}
+
+	/// 确保增量目录存在且仅属主可入。
+	///
+	/// 增量文件在 commit 前暂存原始选项值（可能含 AppSecret 等敏感项），
+	/// 目录权限对齐 libuci 的 `UCI_DIRMODE`（0700），不能是 create_dir_all 的 0755。
+	fn ensure_savedir(savedir: &Path) -> Result<(), String> {
+		filesystem::create_dir_all(savedir)
+			.map_err(|e| format!("创建 UCI 增量目录 {} 失败: {e}", savedir.display()))?;
+		#[cfg(unix)]
+		{
+			let _ = filesystem::chmod(savedir, 0o700);
+		}
+		Ok(())
 	}
 
 	/// 读取整个配置包（等价于 `uci show <package>`）。
@@ -208,63 +231,89 @@ impl Uci {
 		Ok(sec.get(option).cloned())
 	}
 
-	/// 设置标量选项，不存在则创建（包或段不存在也会创建）。需再调用 [`Uci::commit`]。
+	/// 设置标量选项（等价 `uci set pkg.section.option=v`）。需再调用 [`Uci::commit`]。
 	///
-	/// 改动先追加到增量文件，提交前对配置文件正文不可见。
+	/// 段必须已存在（对齐 libuci：对不存在的段设选项返回 `UCI_ERR_INVAL`）；
+	/// 新建段请用 [`Uci::add_section`]。空值等价于删除该选项（libuci `list.c`
+	/// 的空值分支：`set x.y.z=` 即 `uci delete x.y.z`）。改动先追加到增量文件，
+	/// 提交前对配置文件正文不可见。
 	pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
 		if !validate_text(value) {
 			return Err(format!("{key} 的值含换行等 UCI 无法表达的字符"));
 		}
+		if value.is_empty() {
+			return self.delete_quiet(key);
+		}
 		let (pkg, section, option) = split_key(key)?;
 		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		validate_selector(section)?;
+		validate_selector(option)?;
 		self.ensure_loaded(pkg, true)?;
 
-		// 记录段是否为本次新建：新建时要先写一条「建段」增量，否则重放会失败。
-		let created = {
+		let name = {
 			let loaded = self.packages.get_mut(pkg).expect("刚加载过");
-			let existed = section_index(&loaded.sections, section)?.is_some();
-			let si = section_index_or_insert(&mut loaded.sections, section)?;
-			let sec = &mut loaded.sections[si];
-			let created = if existed {
-				None
-			} else {
-				Some((sec.name.clone(), sec.type_.clone()))
-			};
-			set_option(sec, option, Value::Single(value.to_string()));
-			created
-		};
-
-		let name = match created {
-			Some((name, type_)) => {
-				self.append_delta(pkg, '\0', &name, None, Some(&type_))?;
-				name
-			}
-			None => {
-				let sections = &self.packages[pkg].sections;
-				let si = section_index(sections, section)?.expect("刚访问过");
-				sections[si].name.clone()
-			}
+			let si = section_index(&loaded.sections, section)?
+				.ok_or_else(|| format!("{key} 的段 {section} 不存在，需先用 add_section 创建"))?;
+			set_option(&mut loaded.sections[si], option, Value::Single(value.to_string()));
+			loaded.sections[si].name.clone()
 		};
 		self.append_delta(pkg, '\0', &name, Some(option), Some(value))
+	}
+
+	/// 新建具名段（等价 `uci set pkg.name=type`）。需再调用 [`Uci::commit`]。
+	///
+	/// 同名段已存在时对齐 libuci：类型相同视为幂等成功，类型不同报错。
+	pub fn add_section(&mut self, key: &str, type_: &str) -> Result<(), String> {
+		let (pkg, section) = split_section(key)?;
+		validate_selector(section)?;
+		if !validate_text(type_) {
+			return Err(format!("{key} 的类型含 UCI 无法表达的字符"));
+		}
+		self.ensure_loaded(pkg, true)?;
+
+		let existed = {
+			let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+			match section_index(&loaded.sections, section)? {
+				Some(si) => {
+					if loaded.sections[si].type_ != type_ {
+						return Err(format!(
+							"{key} 已存在且类型是 {}，与 {} 冲突",
+							loaded.sections[si].type_, type_
+						));
+					}
+					true
+				}
+				None => {
+					loaded.sections.push(Section {
+						name: section.to_string(),
+						type_: type_.to_string(),
+						anonymous: false,
+						options: Vec::new(),
+					});
+					false
+				}
+			}
+		};
+		if existed {
+			return Ok(());
+		}
+		// 建段增量是两段式 CHANGE 行，重放时按「设段类型」恢复。
+		self.append_delta(pkg, '\0', section, None, Some(type_))
 	}
 
 	/// 向列表追加一项；若当前是标量，会先把它转成列表首项。
 	pub fn add_list(&mut self, key: &str, value: &str) -> Result<(), String> {
 		let (pkg, section, option) = split_key(key)?;
 		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		validate_selector(section)?;
+		validate_selector(option)?;
 		self.ensure_loaded(pkg, true)?;
 
-		let (created, name) = {
+		let name = {
 			let loaded = self.packages.get_mut(pkg).expect("刚加载过");
-			let existed = section_index(&loaded.sections, section)?.is_some();
-			let si = section_index_or_insert(&mut loaded.sections, section)?;
+			let si = section_index(&loaded.sections, section)?
+				.ok_or_else(|| format!("{key} 的段 {section} 不存在"))?;
 			let sec = &mut loaded.sections[si];
-			let created = if existed {
-				None
-			} else {
-				Some(sec.type_.clone())
-			};
-			let name = sec.name.clone();
 			match sec.options.iter_mut().find(|(k, _)| *k == option) {
 				Some((_, Value::List(items))) => items.push(value.to_string()),
 				Some((_, slot)) => {
@@ -277,11 +326,8 @@ impl Uci {
 					.options
 					.push((option.to_string(), Value::List(vec![value.to_string()]))),
 			}
-			(created, name)
+			sec.name.clone()
 		};
-		if let Some(type_) = created {
-			self.append_delta(pkg, '\0', &name, None, Some(&type_))?;
-		}
 		self.append_delta(pkg, '|', &name, Some(option), Some(value))
 	}
 
@@ -291,6 +337,8 @@ impl Uci {
 	pub fn del_list(&mut self, key: &str, value: &str) -> Result<(), String> {
 		let (pkg, section, option) = split_key(key)?;
 		let option = option.ok_or_else(|| format!("{key} 缺少选项名"))?;
+		validate_selector(section)?;
+		validate_selector(option)?;
 		self.ensure_loaded(pkg, true)?;
 
 		let name = {
@@ -321,6 +369,10 @@ impl Uci {
 	/// 删除选项；只给到段时删除整个段。
 	pub fn delete(&mut self, key: &str) -> Result<(), String> {
 		let (pkg, section, option) = split_key(key)?;
+		validate_selector(section)?;
+		if let Some(option) = option {
+			validate_selector(option)?;
+		}
 		self.ensure_loaded(pkg, true)?;
 
 		let name = {
@@ -348,10 +400,36 @@ impl Uci {
 		self.append_delta(pkg, '-', &name, option, None)
 	}
 
+	/// [`Uci::set`] 的空值路径：静默删除选项（不存在时无事发生），
+	/// 与 `uci -q delete` 的容错语义一致。
+	fn delete_quiet(&mut self, key: &str) -> Result<(), String> {
+		let (pkg, section, option) = split_key(key)?;
+		let Some(option) = option else {
+			return Err(format!("{key} 缺少选项名"));
+		};
+		validate_selector(section)?;
+		validate_selector(option)?;
+		self.ensure_loaded(pkg, true)?;
+
+		let name = {
+			let loaded = self.packages.get_mut(pkg).expect("刚加载过");
+			let Some(si) = section_index(&loaded.sections, section)? else {
+				return Ok(());
+			};
+			let name = loaded.sections[si].name.clone();
+			delete_option(&mut loaded.sections[si], option);
+			name
+		};
+		self.append_delta(pkg, '-', &name, Some(option), None)
+	}
+
 	/// 提交到配置文件：重新读正文、合并增量、原子写入，最后清空增量文件。
 	///
 	/// 必须重新读盘：其他进程（LuCI 等）可能在本进程加载后又追加了增量，
-	/// 只写内存快照会把它们的改动覆盖掉。
+	/// 只写内存快照会把它们的改动覆盖掉。全程对配置文件与增量文件持
+	/// `flock` 排它锁（对齐 libuci `uci_file_commit`），与真实 `uci` 并发提交
+	/// 时不会互相吞掉改动；rename 后旧 inode 上的锁不迁移，是该协议固有的
+	/// 窄窗口。写入保留目标文件原有权限位（如 qqqr 收紧后的 0600）。
 	pub fn commit(&mut self, package: &str) -> Result<(), String> {
 		self.ensure_loaded(package, false)?;
 		let path = match self.packages.get(package) {
@@ -359,22 +437,27 @@ impl Uci {
 			None => self.confdir.join(package),
 		};
 
+		// 锁必须在「读正文」之前拿到，覆盖整个读-合并-写-清增量窗口。
+		let _pkg_lock = filesystem::FileLock::exclusive(&path, true)
+			.map_err(|e| format!("锁定 {} 失败: {e}", path.display()))?;
+		let delta = self.delta_path(package);
+		// 无条件锁增量文件（不存在则创建）：仅在「已存在」时加锁会与并发
+		// 创建的增量文件赛跑，可能漏锁后把它整个删掉。提交结束会删除它。
+		let _delta_lock = filesystem::FileLock::exclusive(&delta, true)
+			.map_err(|e| format!("锁定增量文件 {} 失败: {e}", delta.display()))?;
+
 		let text = match std::fs::read_to_string(&path) {
 			Ok(text) => text,
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
 			Err(e) => return Err(format!("读取 {} 失败: {e}", path.display())),
 		};
 		let mut sections = parse_config(package, &text)?;
-		let delta = self.delta_path(package);
 		apply_delta(&mut sections, package, &delta)?;
 
 		let out = export(&sections);
+		// 权限位由 atomic_write 保留（目标已存在时），不再硬编码 0644。
 		filesystem::atomic_write(&path, out.as_bytes())
 			.map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
-		#[cfg(unix)]
-		{
-			let _ = filesystem::chmod(&path, 0o644);
-		}
 
 		// 已合并进正文，删除增量文件（libuci 是截断到 0，效果相同）。
 		match filesystem::remove_file(&delta) {
@@ -382,7 +465,6 @@ impl Uci {
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
 			Err(e) => return Err(format!("删除增量文件 {} 失败: {e}", delta.display())),
 		}
-
 		if let Some(loaded) = self.packages.get_mut(package) {
 			loaded.sections = sections;
 		}
@@ -392,7 +474,8 @@ impl Uci {
 	/// 撤销未提交的改动：按 key 过滤增量文件，再重新从磁盘加载。
 	///
 	/// 行为对齐 libuci `uci_filter_delta`：`pkg` 清空整包增量，
-	/// `pkg.section[.option]` 只删掉匹配的记录。
+	/// `pkg.section[.option]` 只删掉匹配的记录。段支持 `@type[N]` 写法，
+	/// 会先解析成段的内部名再过滤（增量里记录的是内部名）。
 	pub fn revert(&mut self, key: &str) -> Result<(), String> {
 		let mut parts = key.split('.');
 		let pkg = parts.next().unwrap_or("");
@@ -405,7 +488,18 @@ impl Uci {
 			return Err(format!("{key} 不是合法的 UCI 键"));
 		}
 
-		self.filter_delta(pkg, section, option)?;
+		// `@type[N]` 需要先解析成内部名：增量行里记录的是 cfgXXXX，不是选择器。
+		let section = match section {
+			Some(spec) if parse_type_index(spec).is_some() => {
+				self.ensure_loaded(pkg, false)?;
+				let loaded = self.packages.get(pkg).expect("刚加载过");
+				section_index(&loaded.sections, spec)?.map(|si| loaded.sections[si].name.clone())
+			}
+			other => other.map(str::to_string),
+		};
+		if section.is_some() || key.split('.').count() == 1 {
+			self.filter_delta(pkg, section.as_deref(), option)?;
+		}
 		self.packages.remove(pkg);
 		self.ensure_loaded(pkg, false).map(|_| ())
 	}
@@ -427,8 +521,7 @@ impl Uci {
 		option: Option<&str>,
 		value: Option<&str>,
 	) -> Result<(), String> {
-		filesystem::create_dir_all(&self.savedir)
-			.map_err(|e| format!("创建增量目录 {} 失败: {e}", self.savedir.display()))?;
+		Self::ensure_savedir(&self.savedir)?;
 
 		let mut line = String::new();
 		if cmd != '\0' {
@@ -450,6 +543,9 @@ impl Uci {
 
 		let path = self.delta_path(package);
 		use std::io::Write;
+		// 单行 O_APPEND + flock：与真实 uci 的增量写入互不覆盖、互不交错。
+		let _lock = filesystem::FileLock::exclusive(&path, true)
+			.map_err(|e| format!("锁定增量文件 {} 失败: {e}", path.display()))?;
 		let mut f = std::fs::OpenOptions::new()
 			.create(true)
 			.append(true)
@@ -460,6 +556,8 @@ impl Uci {
 	}
 
 	/// 从增量文件里删除匹配 `(package, section, option)` 的记录，其余原样保留。
+	///
+	/// 重写期间持锁，避免与并发的追加/提交交错。
 	fn filter_delta(
 		&self,
 		package: &str,
@@ -467,6 +565,13 @@ impl Uci {
 		option: Option<&str>,
 	) -> Result<(), String> {
 		let path = self.delta_path(package);
+		// 锁必须覆盖「读 - 过滤 - 重写」整个窗口：只在写时加锁会让并发追加
+		// 的行在读到之后、加锁之前落地，随后被 atomic_write 覆盖丢失。
+		let _lock = match filesystem::FileLock::exclusive(&path, false) {
+			Ok(lock) => lock,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+			Err(e) => return Err(format!("锁定增量文件 {} 失败: {e}", path.display())),
+		};
 		let text = match std::fs::read_to_string(&path) {
 			Ok(text) => text,
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -556,6 +661,39 @@ fn split_key(key: &str) -> Result<(&str, &str, Option<&str>), String> {
 	Ok((pkg, section, option))
 }
 
+/// 把 `pkg.section` 拆成两段（[`Uci::add_section`] 用）。
+fn split_section(key: &str) -> Result<(&str, &str), String> {
+	let mut it = key.split('.');
+	let pkg = it.next().unwrap_or("");
+	let section = it.next();
+	if pkg.is_empty() || section.is_none() || it.next().is_some() {
+		return Err(format!("{key} 不是合法的 UCI 键（应为 pkg.section）"));
+	}
+	let section = section.expect("已判空");
+	if section.is_empty() {
+		return Err(format!("{key} 不是合法的 UCI 键"));
+	}
+	Ok((pkg, section))
+}
+
+/// 写入路径的段/选项名校验：与 libuci `uci_validate_str` 一致，
+/// 仅允许 `[A-Za-z0-9_]`；`@type[N]` 选择器除外（由 [`section_index`] 解析）。
+fn validate_selector(name: &str) -> Result<(), String> {
+	if parse_type_index(name).is_some() {
+		return Ok(());
+	}
+	if !valid_plain_name(name) {
+		return Err(format!(
+			"{name:?} 不是合法的 UCI 名称（仅允许字母、数字与下划线）"
+		));
+	}
+	Ok(())
+}
+
+fn valid_plain_name(name: &str) -> bool {
+	!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// 解析 `@type[N]`，返回 (type, index)。
 fn parse_type_index(spec: &str) -> Option<(&str, i32)> {
 	let rest = spec.strip_prefix('@')?;
@@ -585,32 +723,6 @@ fn section_index(sections: &[Section], spec: &str) -> Result<Option<usize>, Stri
 		return Err(format!("{spec} 不是合法的段选择器"));
 	}
 	Ok(sections.iter().position(|s| s.name == spec))
-}
-
-/// 找到段；不存在则按需创建（具名段用给定名，`@type[N]` 无法创建具名段）。
-fn section_index_or_insert(sections: &mut Vec<Section>, spec: &str) -> Result<usize, String> {
-	if let Some(idx) = section_index(sections, spec)? {
-		return Ok(idx);
-	}
-	if let Some((ty, _)) = parse_type_index(spec) {
-		sections.push(Section {
-			name: String::new(),
-			type_: ty.to_string(),
-			anonymous: true,
-			options: Vec::new(),
-		});
-		let idx = sections.len() - 1;
-		let name = anonymous_name(idx + 1, &sections[idx]);
-		sections[idx].name = name;
-		return Ok(idx);
-	}
-	sections.push(Section {
-		name: spec.to_string(),
-		type_: "config".to_string(),
-		anonymous: false,
-		options: Vec::new(),
-	});
-	Ok(sections.len() - 1)
 }
 
 fn set_option(section: &mut Section, key: &str, value: Value) {
@@ -709,23 +821,43 @@ fn parse_config(package: &str, text: &str) -> Result<Vec<Section>, String> {
 			sec.name = anonymous_name(i + 1, sec);
 		}
 	}
-	if let Some(dup) = first_duplicate(&sections) {
-		return Err(format!("配置包 {package} 存在重名段 {dup}"));
-	}
+	// 与 libuci file.c 一致：同名同类型的具名段合并为一个，类型不同报错。
+	merge_duplicate_sections(&mut sections, package)?;
 	Ok(sections)
 }
 
-fn first_duplicate(sections: &[Section]) -> Option<String> {
-	let mut seen = std::collections::HashSet::new();
-	sections
-		.iter()
-		.find(|s| !seen.insert(s.name.as_str()))
-		.map(|s| s.name.clone())
+/// 合并同名段。libuci 默认行为：同名且同类型的段合并（后段选项接在前段之后），
+/// 同名不同类型返回 `UCI_ERR_DUPLICATE`。
+fn merge_duplicate_sections(sections: &mut Vec<Section>, package: &str) -> Result<(), String> {
+	let mut i = 0;
+	while i < sections.len() {
+		let mut j = i + 1;
+		while j < sections.len() {
+			if sections[j].name != sections[i].name {
+				j += 1;
+				continue;
+			}
+			if sections[j].type_ != sections[i].type_ {
+				return Err(format!(
+					"配置包 {package} 的段 {} 类型冲突（{} 与 {}）",
+					sections[i].name, sections[i].type_, sections[j].type_
+				));
+			}
+			let later = sections.remove(j);
+			sections[i].options.extend(later.options);
+		}
+		i += 1;
+	}
+	Ok(())
 }
 
 fn check_name(name: &str, line: usize) -> Result<(), String> {
-	if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace()) {
-		return Err(format!("第 {line} 行: 名称 {name:?} 含空白字符"));
+	// 与 libuci uci_validate_str 一致：段类型、段名、选项名仅允许
+	// [A-Za-z0-9_]。更宽的名字真实 uci 也无法解析，不能写出它读不回的文件。
+	if !valid_plain_name(name) {
+		return Err(format!(
+			"第 {line} 行: 名称 {name:?} 含非法字符（UCI 名称仅允许字母、数字与下划线）"
+		));
 	}
 	Ok(())
 }
@@ -823,7 +955,7 @@ impl Parser {
 						None => return Err(format!("第 {} 行: 反斜杠后缺少字符", self.line)),
 					}
 				}
-				Some(c) if c == ' ' || c == '\t' => break,
+				Some(c) if c == ' ' || c == '\t' || c == '\r' => break,
 				Some(c) => {
 					any = true;
 					out.push(c);
@@ -841,7 +973,8 @@ impl Parser {
 	}
 
 	fn skip_inline_ws(&mut self) {
-		while matches!(self.peek(), Some(' ') | Some('\t')) {
+		// `\r` 也算空白：编辑器留下的 CRLF 文件要能正常解析（libuci 用 isspace）。
+		while matches!(self.peek(), Some(' ') | Some('\t') | Some('\r')) {
 			self.pos += 1;
 		}
 	}
@@ -874,7 +1007,7 @@ impl Parser {
 	fn assert_eol(&mut self) -> Result<(), String> {
 		self.skip_inline_ws();
 		match self.peek() {
-			None | Some('\n') | Some('#') => Ok(()),
+			None | Some('\n') | Some('\r') | Some('#') => Ok(()),
 			Some(';') => {
 				self.bump();
 				Ok(())
@@ -997,7 +1130,7 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 	let Ok(text) = std::fs::read_to_string(path) else {
 		return Ok(());
 	};
-	for (n, raw) in text.lines().enumerate() {
+	for raw in text.lines() {
 		let line = raw.trim();
 		if line.is_empty() || line.starts_with('#') {
 			continue;
@@ -1009,7 +1142,9 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 		let (lhs, value) = match body.split_once('=') {
 			Some((lhs, rhs)) => (lhs, Some(unquote(rhs))),
 			None if cmd == '-' => (body, None),
-			None => return Err(format!("增量文件 {} 第 {} 行格式错误", path.display(), n + 1)),
+			// 半行/残行（进程在 O_APPEND 中途崩溃）直接丢弃，不让整个
+			// 配置包因增量文件损坏而不可读。
+			None => continue,
 		};
 		let mut parts = lhs.split('.');
 		let Some(pkg) = parts.next() else { continue };
@@ -1022,7 +1157,7 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 		match cmd {
 			'@' | '^' => continue,
 			'-' => {
-				let Some(si) = section_index(sections, section)? else {
+				let Ok(Some(si)) = section_index(sections, section) else {
 					continue;
 				};
 				match option {
@@ -1036,7 +1171,9 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 				let (Some(option), Some(value)) = (option, value) else {
 					continue;
 				};
-				let si = section_index_or_insert(sections, section)?;
+				let Ok(Some(si)) = section_index(sections, section) else {
+					continue;
+				};
 				let sec = &mut sections[si];
 				match sec.options.iter_mut().find(|(k, _)| k == option) {
 					Some((_, Value::List(items))) => items.push(value),
@@ -1055,7 +1192,7 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 				let (Some(option), Some(value)) = (option, value) else {
 					continue;
 				};
-				if let Some(si) = section_index(sections, section)? {
+				if let Ok(Some(si)) = section_index(sections, section) {
 					if let Some((_, Value::List(items))) = sections[si]
 						.options
 						.iter_mut()
@@ -1068,12 +1205,14 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 			'+' => {
 				let Some(value) = value else { continue };
 				match option {
+					// 带选项的 `+` 行：目标段必须已由前面的建段行创建。
 					Some(option) => {
-						let si = section_index_or_insert(sections, section)?;
-						set_option(&mut sections[si], option, Value::Single(value));
+						if let Ok(Some(si)) = section_index(sections, section) {
+							set_option(&mut sections[si], option, Value::Single(value));
+						}
 					}
 					None => {
-						if section_index(sections, section)?.is_none() {
+						if matches!(section_index(sections, section), Ok(None)) {
 							// `uci add` 产生的匿名段：名字由增量行给出，导出时不写名字。
 							sections.push(Section {
 								name: section.to_string(),
@@ -1089,17 +1228,21 @@ fn apply_delta(sections: &mut Vec<Section>, package: &str, path: &Path) -> Resul
 				let Some(value) = value else { continue };
 				match option {
 					Some(option) => {
-						let si = section_index_or_insert(sections, section)?;
-						set_option(&mut sections[si], option, Value::Single(value));
+						// 选项级 CHANGE 行：段不存在说明建段行已被删或损坏，跳过。
+						if let Ok(Some(si)) = section_index(sections, section) {
+							set_option(&mut sections[si], option, Value::Single(value));
+						}
 					}
-					None => match section_index(sections, section)? {
-						Some(si) => sections[si].type_ = value,
-						None => sections.push(Section {
+					None => match section_index(sections, section) {
+						Ok(Some(si)) => sections[si].type_ = value,
+						// `uci set pkg.name=type` 建的具名段。
+						Ok(None) => sections.push(Section {
 							name: section.to_string(),
 							type_: value,
 							anonymous: false,
 							options: Vec::new(),
 						}),
+						Err(_) => continue,
 					},
 				}
 			}
@@ -1266,6 +1409,9 @@ config schedule 'night'
 		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
 		let mut uci = Uci::open(Some(&dir)).unwrap();
 		uci.set("mt5700d.main.brand_new", "1").unwrap();
+		// 新建段走 add_section（等价 `uci set mt5700d.fresh=config`），
+		// libuci 不允许对不存在的段直接设选项。
+		uci.add_section("mt5700d.fresh", "config").unwrap();
 		uci.set("mt5700d.fresh.option_a", "x").unwrap();
 		uci.commit("mt5700d").unwrap();
 		let text = read_back(&dir);
@@ -1276,6 +1422,159 @@ config schedule 'night'
 		assert_eq!(
 			uci.get("mt5700d.fresh.option_a").unwrap(),
 			Some(Value::Single("x".to_string()))
+		);
+	}
+
+	#[test]
+	fn set_on_missing_section_is_rejected() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert!(uci.set("mt5700d.nosuch.opt", "x").is_err());
+		assert!(uci.add_list("mt5700d.nosuch.names", "x").is_err());
+		// @type[N] 不存在同样拒绝
+		assert!(uci.set("mt5700d.@schedule[7].x", "1").is_err());
+		assert!(!delta_of(&dir).contains("nosuch"));
+	}
+
+	#[test]
+	fn add_section_is_idempotent_for_same_type() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.add_section("mt5700d.main", "config").unwrap();
+		assert!(uci.add_section("mt5700d.main", "other").is_err(), "类型冲突应报错");
+		let delta = delta_of(&dir);
+		assert_eq!(delta, "", "已存在的同名同类型段不应产生增量");
+	}
+
+	#[test]
+	fn empty_set_deletes_option_like_libuci() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.port", "").unwrap();
+		assert_eq!(uci.get("mt5700d.main.port").unwrap(), None);
+		assert!(delta_of(&dir).contains("-mt5700d.main.port"));
+		// 不存在的选项：静默成功（uci -q delete 语义）
+		uci.set("mt5700d.main.never_existed", "").unwrap();
+		uci.commit("mt5700d").unwrap();
+		let text = read_back(&dir);
+		assert!(!text.contains("port"), "{text}");
+	}
+
+	#[test]
+	fn crlf_files_are_parsed() {
+		let (_t, dir) = confdir(&[(
+			"mt5700d",
+			"config config 'main'\r\n\toption port '8765'\r\n\tlist names 'a'\r\n",
+		)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("8765".to_string()))
+		);
+	}
+
+	#[test]
+	fn duplicate_named_sections_merge_or_conflict() {
+		// 同名同类型 → 合并（libuci file.c 行为）
+		let sections = parse_config(
+			"t",
+			"config config 'main'\n\toption a '1'\n\nconfig config 'main'\n\toption b '2'\n",
+		)
+		.unwrap();
+		assert_eq!(sections.len(), 1);
+		assert_eq!(sections[0].get_str("a"), Some("1"));
+		assert_eq!(sections[0].get_str("b"), Some("2"));
+
+		// 同名不同类型 → 报错
+		let err = parse_config(
+			"t",
+			"config config 'main'\nconfig zone 'main'\n",
+		)
+		.unwrap_err();
+		assert!(err.contains("类型冲突"), "{err}");
+	}
+
+	#[test]
+	fn invalid_names_are_rejected() {
+		assert!(parse_config("t", "config config 'my-name'\n").is_err());
+		assert!(parse_config("t", "config config 'm'\n\toption a-b 'x'\n").is_err());
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert!(uci.set("mt5700d.main.a-b", "x").is_err());
+		assert!(uci.set("mt5700d.main.合法", "x").is_err());
+		assert!(uci.add_section("mt5700d.new-sec", "config").is_err());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn commit_preserves_file_mode() {
+		use std::os::unix::fs::PermissionsExt;
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let path = dir.join("mt5700d");
+		std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.port", "4321").unwrap();
+		uci.commit("mt5700d").unwrap();
+		let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+		assert_eq!(mode, 0o600, "commit 后必须保留 0600（含 AppSecret 的场景）");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn delta_dir_is_private() {
+		use std::os::unix::fs::PermissionsExt;
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.port", "1").unwrap();
+		let mode = std::fs::metadata(dir.join("delta")).unwrap().permissions().mode() & 0o777;
+		assert_eq!(mode, 0o700, "增量目录在 commit 前暂存敏感值，仅属主可入");
+	}
+
+	#[test]
+	fn revert_resolves_type_index_selector() {
+		let (_t, dir) = confdir(&[(
+			"mt5700d",
+			"config zone\n\toption name 'lan'\n\nconfig zone\n\toption name 'wan'\n",
+		)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.@zone[1].name", "wan2").unwrap();
+		uci.revert("mt5700d.@zone[1].name").unwrap();
+		let delta = delta_of(&dir);
+		assert_eq!(delta, "", "@type[N] revert 应过滤掉对应内部名的增量: {delta}");
+		assert_eq!(
+			uci.get("mt5700d.@zone[1].name").unwrap(),
+			Some(Value::Single("wan".to_string()))
+		);
+	}
+
+	#[test]
+	fn torn_delta_line_is_skipped() {
+		let (t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let delta = t.join("config").join("delta");
+		std::fs::create_dir_all(&delta).unwrap();
+		std::fs::write(
+			delta.join("mt5700d"),
+			"mt5700d.main.po",
+		)
+		.unwrap(); // 进程崩溃留下的半行
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("8765".to_string())),
+			"半行增量不应让整包不可读"
+		);
+		// 半行之后追加的有效增量仍要生效
+		drop(uci);
+		std::fs::write(
+			delta.join("mt5700d"),
+			"mt5700d.main.po\nmt5700d.main.port='1111'\n",
+		)
+		.unwrap();
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.port").unwrap(),
+			Some(Value::Single("1111".to_string()))
 		);
 	}
 
@@ -1441,6 +1740,7 @@ config schedule 'night'
 		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
 		let mut uci = Uci::open(Some(&dir)).unwrap();
 		uci.set("mt5700d.main.port", "2222").unwrap();
+		uci.add_section("mt5700d.fresh", "config").unwrap();
 		uci.set("mt5700d.fresh.option_a", "x").unwrap();
 		uci.add_list("mt5700d.main.names", "c").unwrap();
 		uci.del_list("mt5700d.main.names", "a").unwrap();

@@ -32,20 +32,102 @@ pub fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// 原子替换目标文件内容：先在同目录写临时文件，`fsync` 后 rename 覆盖。
 ///
 /// 保证：失败时目标保持原内容不变，临时文件被清理；成功时目标为新内容。
+/// 目标已存在时**保留其权限位**（对齐 libuci 提交配置前保留原 mode 的行为），
+/// 防止 rename 用新建文件的 0644 覆盖用户收紧过的 0600。
 /// 父目录必须已存在且可写。
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = unique_tmp_path(path);
-    {
+    let result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(data)?;
         // 尽力刷盘；失败不致命（rename 仍是原子的，只是断电窗口略大）。
         let _ = f.sync_all();
-    }
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
+        #[cfg(unix)]
+        {
+            if let Ok(meta) = std::fs::metadata(path) {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = meta.permissions().mode() & 0o7777;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        }),
+        // 写失败同样要清理临时文件，避免磁盘满时在配置目录里堆积 .tmp。
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
+        }
+    }
+}
+
+/// 配置文件的 advisory 排它锁（`flock(2)`）。
+///
+/// unix 上打开文件并持 `LOCK_EX` 到 `Drop`；非 unix 平台是不持锁的占位实现
+/// （锁协议只用于与真实 uci/LuCI 进程并发，那些路径只在 Linux 上存在）。
+/// `rename` 替换 inode 后锁仍挂在旧 inode 上，这是「flock + rename」协议的
+/// 固有窄窗口，libuci 同样如此；关键是双方都按同一协议锁同一文件。
+#[derive(Debug)]
+pub struct FileLock {
+    #[cfg(unix)]
+    file: std::fs::File,
+}
+
+impl FileLock {
+    /// 打开 `path` 并加排它锁；`create` 为真且文件不存在时创建。
+    pub fn exclusive(path: &Path, create: bool) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create(create);
+            let file = opts.open(path)?;
+            // SAFETY: flock 只作用于本进程刚打开的 fd；失败时 fd 随 file drop 关闭。
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { file })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, create);
+            Ok(Self {})
+        }
+    }
+
+    /// 尝试加排它锁（`LOCK_NB`），已被占用时返回 `WouldBlock`。测试与
+    /// 「锁是否存在」探测用。
+    pub fn try_exclusive(path: &Path, create: bool) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create(create);
+            let file = opts.open(path)?;
+            // SAFETY: 同 [`FileLock::exclusive`]。
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { file })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, create);
+            Ok(Self {})
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: 解锁自己持有的 fd；失败时关闭 fd 也会释放锁。
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -243,6 +325,47 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         // 目标内容未被破坏
         assert_eq!(read_bytes(&p).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_target_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempDir::new().unwrap();
+        let p = t.join("cfg.conf");
+        write(&p, b"v1").unwrap();
+        chmod(&p, 0o600).unwrap();
+        atomic_write(&p, b"v2").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        // 新文件没有原 mode 可保留，落默认 0644（受 umask 影响，只验证可读）
+        let fresh = t.join("fresh.conf");
+        atomic_write(&fresh, b"v").unwrap();
+        assert_eq!(read_bytes(&fresh).unwrap(), b"v");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_excludes_and_releases() {
+        let t = TempDir::new().unwrap();
+        let p = t.join("locked.conf");
+        write(&p, b"x").unwrap();
+        let first = FileLock::exclusive(&p, false).unwrap();
+        // 同进程不同 fd 上的第二个排它锁必须失败（否则锁协议无效）
+        let second = FileLock::try_exclusive(&p, false);
+        assert!(second.is_err(), "持锁期间再次加锁应失败");
+        assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        drop(first);
+        let third = FileLock::try_exclusive(&p, false).unwrap();
+        drop(third);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn file_lock_is_noop_without_unix() {
+        let t = TempDir::new().unwrap();
+        let p = t.join("locked.conf");
+        let _first = FileLock::exclusive(&p, true).unwrap();
+        let _second = FileLock::try_exclusive(&p, false).unwrap();
     }
 
     #[test]

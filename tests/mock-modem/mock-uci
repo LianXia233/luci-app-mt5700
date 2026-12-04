@@ -1,6 +1,8 @@
 #!/bin/sh
-# 假 uci 命令：仅供本地链路测试（无 OpenWrt 环境时让 Rust 后端读到测试配置）
-# 用法：把本目录加入 PATH 前端（export PATH="$(dirname $0):$PATH"）
+# 假 uci show：仅供本地链路测试。
+# 后端已不再 fork uci 子进程（UCI 读取全部走 Rust 原生实现），
+# 本脚本只被 run-e2e.sh 以 `sh mock-uci show mt5700d` 调用，
+# 把夹具配置转成真实 /etc/config 文件，覆盖其余调用是无意义参数，返回失败。
 if [ "$1" = "show" ] && [ "$2" = "mt5700d" ]; then
 	cat <<'EOF'
 mt5700d.config.enabled='1'
@@ -55,26 +57,5 @@ mt5700d.config.schedule_day_nr_pcis=''
 EOF
 	exit 0
 fi
-# 时区查询（localtime 启动时调用）：回 OpenWrt 常见的 POSIX TZ 串（CST-8 = UTC+8）
-if [ "$1" = "-q" ] && [ "$2" = "get" ] && [ "$3" = "system.@system[0].timezone" ]; then
-	echo "CST-8"
-	exit 0
-fi
-# 其它 uci 调用回退真实 uci（若存在）。
-# 必须排除自身：测试目录就在 PATH 前端，command -v uci 会命中本脚本的 uci 符号链接，
-# 直接 exec 会变成无限自递归空转（后端曾因此卡死在启动第一步，一条日志都不打）。
-SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
-REAL_UCI=""
-for d in $(echo "$PATH" | tr ':' ' '); do
-	[ -n "$d" ] || d="."
-	c="$d/uci"
-	[ -x "$c" ] || continue
-	r=$(readlink -f "$c" 2>/dev/null || echo "$c")
-	[ "$r" = "$SELF" ] && continue
-	REAL_UCI="$c"
-	break
-done
-if [ -n "$REAL_UCI" ]; then
-	exec "$REAL_UCI" "$@"
-fi
+echo "mock-uci: 未支持的调用: $*" >&2
 exit 1

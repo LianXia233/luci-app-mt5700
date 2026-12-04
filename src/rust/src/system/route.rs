@@ -72,6 +72,7 @@ const RTA_PRIORITY: u16 = 6;
 const RTA_MULTIPATH: u16 = 9;
 const RTA_TABLE: u16 = 15;
 const RTN_UNICAST: u8 = 1;
+const RTN_BLACKHOLE: u8 = 6;
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL_TIMEOUT: Duration = Duration::from_millis(200);
@@ -743,6 +744,9 @@ fn event_loop(
     let mut socket = Some(initial_socket);
     let mut pending_resync = Some("startup snapshot required".to_string());
 
+    // 接收缓冲整场复用：事件循环每秒可能被唤醒多次，避免每次 poll 后
+    // 都分配/释放 64 KiB。
+    let mut buffer = vec![0u8; RECV_BUFFER];
     while !stop.load(Ordering::Acquire) && !tx.is_closed() {
         if socket.is_none() {
             sleep_stop(stop, backoff.next_delay());
@@ -807,7 +811,6 @@ fn event_loop(
             continue;
         }
 
-        let mut buffer = vec![0u8; RECV_BUFFER];
         let len = match current.recv(&mut &mut buffer[..], 0) {
             Ok(len) => len,
             Err(err) => {
@@ -824,46 +827,11 @@ fn event_loop(
             }
         };
 
-        let mut offset = 0usize;
-        while offset + NLMSG_HDR_LEN <= len {
-            let packet_len = native_u32(&buffer, offset) as usize;
-            if packet_len < NLMSG_HDR_LEN || offset + packet_len > len {
-                pending_resync = Some("invalid event datagram; full snapshot required".to_string());
-                break;
-            }
-            let kind = native_u16(&buffer, offset + 4);
-            let payload = &buffer[offset + NLMSG_HDR_LEN..offset + packet_len];
-            offset += align4(packet_len);
-            if kind == NLMSG_OVERRUN {
-                pending_resync = Some("NLMSG_OVERRUN: event gap; full snapshot required".to_string());
-                break;
-            }
-            let event_kind = match kind {
-                RTM_NEWLINK => Some(RouteEventKind::LinkNew),
-                RTM_DELLINK => Some(RouteEventKind::LinkDel),
-                RTM_NEWADDR => Some(RouteEventKind::AddressNew),
-                RTM_DELADDR => Some(RouteEventKind::AddressDel),
-                RTM_NEWROUTE => Some(RouteEventKind::RouteNew),
-                RTM_DELROUTE => Some(RouteEventKind::RouteDel),
-                _ => None,
-            };
-            let Some(event_kind) = event_kind else {
-                continue;
-            };
-            let index = match event_kind {
-                RouteEventKind::LinkNew | RouteEventKind::LinkDel => {
-                    payload.get(4..8).map(|bytes| native_u32(bytes, 0)).unwrap_or(0)
-                }
-                RouteEventKind::AddressNew | RouteEventKind::AddressDel => {
-                    payload.get(4..8).map(|bytes| native_u32(bytes, 0)).unwrap_or(0)
-                }
-                RouteEventKind::RouteNew | RouteEventKind::RouteDel => {
-                    route_event_index(payload).unwrap_or(0)
-                }
-            };
-            if index == 0 {
-                continue;
-            }
+        let (parsed, resync_reason) = parse_event_datagram(&buffer, len);
+        if let Some(reason) = resync_reason {
+            pending_resync = Some(reason);
+        }
+        for (event_kind, index) in parsed {
             let event = RouteEvent::Update {
                 kind: event_kind,
                 index,
@@ -879,6 +847,76 @@ fn event_loop(
             }
         }
     }
+}
+
+/// 解析一个事件数据报：返回按序要上抛的 `(事件种类, ifindex)` 列表，
+/// 以及检测到缺口时应置位的 Resync 原因（`None` 表示无缺口）。
+///
+/// 纯函数，畸形/截断输入的语义在这里集中并可单测：无效包长、内核溢出、
+/// 尾部残缺都按缺口处理（增量可能已丢，必须全量重查）。
+fn parse_event_datagram(
+    buffer: &[u8],
+    len: usize,
+) -> (Vec<(RouteEventKind, u32)>, Option<String>) {
+    let mut events = Vec::new();
+    let mut resync = None;
+    let mut offset = 0usize;
+    while offset + NLMSG_HDR_LEN <= len {
+        let packet_len = native_u32(buffer, offset) as usize;
+        if packet_len < NLMSG_HDR_LEN || offset + packet_len > len {
+            resync = Some("invalid event datagram; full snapshot required".to_string());
+            break;
+        }
+        let kind = native_u16(buffer, offset + 4);
+        let payload = &buffer[offset + NLMSG_HDR_LEN..offset + packet_len];
+        offset += align4(packet_len);
+        if kind == NLMSG_OVERRUN {
+            resync = Some("NLMSG_OVERRUN: event gap; full snapshot required".to_string());
+            break;
+        }
+        let event_kind = match kind {
+            RTM_NEWLINK => Some(RouteEventKind::LinkNew),
+            RTM_DELLINK => Some(RouteEventKind::LinkDel),
+            RTM_NEWADDR => Some(RouteEventKind::AddressNew),
+            RTM_DELADDR => Some(RouteEventKind::AddressDel),
+            RTM_NEWROUTE => Some(RouteEventKind::RouteNew),
+            RTM_DELROUTE => Some(RouteEventKind::RouteDel),
+            _ => None,
+        };
+        let Some(event_kind) = event_kind else {
+            continue;
+        };
+        let index = match event_kind {
+            RouteEventKind::LinkNew | RouteEventKind::LinkDel => {
+                payload.get(4..8).map(|bytes| native_u32(bytes, 0)).unwrap_or(0)
+            }
+            RouteEventKind::AddressNew | RouteEventKind::AddressDel => {
+                payload.get(4..8).map(|bytes| native_u32(bytes, 0)).unwrap_or(0)
+            }
+            RouteEventKind::RouteNew | RouteEventKind::RouteDel => {
+                route_event_index(payload).unwrap_or(0)
+            }
+        };
+        // link/addr 事件必然带 ifindex，index==0 只能是解析异常，丢弃。
+        // 路由事件不同：blackhole/throw 等不绑定 oif 的合法路由就是
+        // index==0，静默丢掉会漏掉「默认路由变成 blackhole」这类变化，
+        // 原样上抛让消费方决定是否重查。
+        if index == 0
+            && !matches!(
+                event_kind,
+                RouteEventKind::RouteNew | RouteEventKind::RouteDel
+            )
+        {
+            continue;
+        }
+        events.push((event_kind, index));
+    }
+    // 尾部残缺（<16 字节的截断尾巴）说明数据报被损坏，可能有整条事件
+    // 没解析到，按缺口处理要求全量重查。
+    if len > offset && resync.is_none() {
+        resync = Some("truncated netlink datagram tail; full snapshot required".to_string());
+    }
+    (events, resync)
 }
 
 fn route_event_index(payload: &[u8]) -> Option<u32> {
@@ -1201,5 +1239,64 @@ mod tests {
         }
         monitor.stop();
         assert!(monitor.join.is_none());
+    }
+
+    /// 组一个 netlink 报文：16 字节 nlmsghdr + payload。
+    fn nlmsg(kind: u16, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_u32(&mut out, (16 + payload.len()) as u32);
+        push_u16(&mut out, kind);
+        push_u16(&mut out, 0); // flags
+        push_u32(&mut out, 1); // seq
+        push_u32(&mut out, 0); // pid
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// ifinfomsg：16 字节固定头，ifindex 在偏移 4。
+    fn ifinfomsg(index: u32) -> Vec<u8> {
+        let mut out = vec![0u8; 16];
+        out[4..8].copy_from_slice(&index.to_ne_bytes());
+        out
+    }
+
+    #[test]
+    fn event_datagram_with_truncated_tail_requires_resync() {
+        let mut data = nlmsg(RTM_NEWLINK, &ifinfomsg(3));
+        // 追加 7 字节截断尾巴（不足 nlmsghdr 长度）
+        data.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef, 1, 2, 3]);
+        let (events, resync) = parse_event_datagram(&data, data.len());
+        assert_eq!(events, vec![(RouteEventKind::LinkNew, 3)]);
+        assert!(resync.is_some(), "尾部残包必须按缺口处理: {resync:?}");
+    }
+
+    #[test]
+    fn route_event_without_oif_is_delivered_with_index_zero() {
+        // blackhole 路由：只有 rtmsg，没有 RTA_OIF/RTA_MULTIPATH。
+        let mut payload = vec![0u8; 12];
+        payload[0] = AF_INET;
+        payload[4] = 254; // table main
+        payload[7] = RTN_BLACKHOLE;
+        let data = nlmsg(RTM_NEWROUTE, &payload);
+        let (events, resync) = parse_event_datagram(&data, data.len());
+        assert_eq!(events, vec![(RouteEventKind::RouteNew, 0)]);
+        assert!(resync.is_none(), "合法的 blackhole 事件不是缺口: {resync:?}");
+
+        // 对照：link/addr 的 index==0 仍应丢弃（解析异常）。
+        let bad = nlmsg(RTM_NEWADDR, &[0u8; 12]);
+        let (events, resync) = parse_event_datagram(&bad, bad.len());
+        assert!(events.is_empty());
+        assert!(resync.is_none());
+    }
+
+    #[test]
+    fn event_datagram_invalid_length_requires_resync() {
+        // 报文头声明长度超出数据报实际长度
+        let mut data = nlmsg(RTM_NEWLINK, &ifinfomsg(2));
+        data[0] = 0xff;
+        data[3] = 0xff; // packet_len = 0x00ff00ff > len
+        let (events, resync) = parse_event_datagram(&data, data.len());
+        assert!(events.is_empty());
+        assert!(resync.is_some());
     }
 }

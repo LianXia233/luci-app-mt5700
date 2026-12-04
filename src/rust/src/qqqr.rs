@@ -450,16 +450,32 @@ pub async fn persist_credentials(app_id: &str, app_secret: &str, openid: &str) -
     .map_err(|e| format!("保存 QQ 凭据任务失败: {e}"))?
     .map_err(|e| format!("保存 QQ 凭据失败: {e}"))?;
     // 凭据落盘后收紧权限：UCI 默认 0644，而扫码绑定让「密钥落盘」变成默认路径。
-    // 用 busybox chmod 而不是 std::os::unix：本项目的单测还要在 Windows 上跑，
-    // `cfg(unix)` 分支在本地没有任何编译验证机会；chmod 失败也不影响绑定本身。
+    // chmod 失败也不影响绑定本身。
     harden_config_permissions().await;
     Ok(())
 }
 
-/// `/etc/config/mt5700d` 收紧到 0600（仅 root 可读）。
+/// 配置文件收紧到 0600（仅 root 可读）。
+///
+/// 配置根可能被 `MT5700_UCI_DIR` 覆盖（e2e/多实例环境），必须解析当前生效的
+/// 配置文件路径而不是硬编码 `/etc/config`；文件权限走 `system::filesystem`
+/// 的跨平台 chmod，不再 fork busybox。
 async fn harden_config_permissions() {
-    if let Err(e) = crate::qqbind::run_cmd("chmod", &["600", "/etc/config/mt5700d"]).await {
-        log_debug!("QQ 扫码绑定：收紧配置文件权限失败（不影响绑定）: {e}");
+    let result = tokio::task::spawn_blocking(|| {
+        let dir = std::env::var_os("MT5700_UCI_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(crate::system::uci::DEFAULT_CONFDIR));
+        crate::system::filesystem::chmod(&dir.join("mt5700d"), 0o600)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            log_debug!("QQ 扫码绑定：收紧配置文件权限失败（不影响绑定）: {e}");
+        }
+        Err(e) => {
+            log_debug!("QQ 扫码绑定：收紧配置文件权限失败（不影响绑定）: {e}");
+        }
     }
 }
 

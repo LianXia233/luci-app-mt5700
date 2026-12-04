@@ -5,6 +5,7 @@
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
 > 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
+> 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 
 ## 依赖与阶段总览
 
@@ -130,7 +131,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：枚举结果与 `ubus call network.device status`/`ip addr` 一致（实机对照）。证据：对照输出。
   - rule：默认路由识别正确（v4/v6）。证据：单测/实机。
 - **依赖**：Task 1, Task 2。新增 crate 需先过 cargo-deny（Task 1 范围或前置）。
-- **完成情况**：代码完成，实机验收项待 Task 19（2026-12-04）。新增 `system/network.rs`（跨平台纯逻辑 + sysfs）与 `system/route.rs`（Linux-only rtnetlink）：接口/地址/路由查询、main 与指定表默认路由、link/address/route 事件、启动/重连/溢出后的 `Resync`；提供 `iface_device_name`、`iface_has_address`（netifd ubus）、`resolve_ifaces`、`dns_direct_ifaces`、`modem_direct_ifaces`、`alias_ifaces_of` 与 WAN 归属判定。`usage.rs` 已复用 zone/别名/USB/sysfs 计数逻辑，原选口优先级不变。新增 `netlink-sys 0.9.0`（MIT），cargo-deny licenses/sources/bans 全过并登记第三方说明。验证：Linux 478 项通过 + 1 个 root 下需过滤的权限用例在 `nobody` 下单独通过（合计 479 项）、Windows/Wine 439 项通过、双端 clippy 零告警、mock e2e 41/41、全部 Node/static-check 通过；真实宿主 rtnetlink 与 `ip -j address/route` 的 links/地址/MTU/flags/v4 默认路由逐项一致，IPv6/多路径由构造报文测试覆盖。**尚未在 OpenWrt 上对照 `ubus call network.device status`、v4/v6 默认路由与 netifd 状态，故 Task 8 保持 in_progress，不提前记为 completed。**
+- **完成情况**：代码完成，实机验收项待 Task 19（2026-12-04）。新增 `system/network.rs`（跨平台纯逻辑 + sysfs）与 `system/route.rs`（Linux-only rtnetlink）：接口/地址/路由查询、main 与指定表默认路由、link/address/route 事件、启动/重连/溢出后的 `Resync`；提供 `iface_device_name`、`iface_has_address`（netifd ubus）、`resolve_ifaces`、`dns_direct_ifaces`、`modem_direct_ifaces`、`alias_ifaces_of` 与 WAN 归属判定。`usage.rs` 已复用 zone/别名/USB/sysfs 计数逻辑，原选口优先级不变。新增 `netlink-sys 0.9.0`（MIT），cargo-deny licenses/sources/bans 全过并登记第三方说明。验证：Linux 495 项通过 + 1 个 root 下需过滤的权限用例在 `nobody` 下单独通过（合计 496 项）、Windows/Wine 449 项通过、双端 clippy 零告警、mock e2e 41/41、全部 Node/static-check 通过；真实宿主 rtnetlink 与 `ip -j address/route` 的 links/地址/MTU/flags/v4 默认路由逐项一致，IPv6/多路径由构造报文测试覆盖。**尚未在 OpenWrt 上对照 `ubus call network.device status`、v4/v6 默认路由与 netifd 状态，故 Task 8 保持 in_progress，不提前记为 completed。**
 
 ## Task 9: USB/串口 uevent 监听与设备管理
 

@@ -583,7 +583,7 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 
 - 覆盖 rpcd `mt5700` 的 15 个既有方法：`at` / `batch` / `sms` / `events` / `notify_test` / `qq_bind_status` / `qq_qr_start` / `qq_qr_poll` / `qq_qr_cancel` / `qq_menu` / `netrate` / `usage` / `usage_ctl` / `usb` / `logs`，另提供 `task_status` / `task_cancel` / `task_list`。
 - `RPC_METHODS` 的参数策略逐项对应 `mt5700.uc` 的 `args` 声明，并额外接受 `auth_key`。未声明字段会被 libubus 的 JSON 编码器跳过，后续新增参数必须同步该表。
-- `RpcServer` 拆出 `authorize` / `handle_method`；新增 Linux-only `dispatch_call` 返回 `result` 或 `RpcCallError`。TCP JSON-RPC 信封与错误码保持原样。
+- `RpcServer` 拆出 `authorize` / `handle_method`；新增 Linux-only `dispatch_call` 返回 `result` 或 `RpcCallError`。TCP JSON-RPC 信封与错误码保持原样，唯一例外是 `at` / `batch` 的 IMEI 写入拒绝：由旧的 JSON-RPC `error` 信封改为 `result.success=false + cause`（`imei-invalid` / `imei-unchanged`），与其它业务失败形状一致；前端 `Ui.atErrorText` 读 `result.error`，已兼容。
 - 后端新增原生 `batch`（最多 32 条，顺序执行，逐条复用 IMEI 校验与 AT 队列）与 `usb`（sysfs 扫描，`spawn_blocking`），不再依赖 ucode 实现。
 
 **线程与可靠性**：
@@ -628,11 +628,48 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 
 **验证证据（2026-12-04，当前 Linux 容器 + Windows GNU/Wine）**：
 
-- Linux：`cargo test --locked -- --skip atomic_write_preserves_target_on_permission_error` **478 passed / 0 failed / 2 ignored / 1 filtered**。被过滤的既有权限测试在 root 下会因 `CAP_DAC_OVERRIDE` 使只读目录仍可写；同一测试以 `nobody`（uid 65534）单独运行 **1 passed**。这不是本次网络改动引入的失败，也未通过删除/弱化断言处理。
-- Windows：`x86_64-pc-windows-gnu` 测试二进制经 Wine 实际运行 **439 passed / 0 failed / 2 ignored**；`cargo clippy --target x86_64-pc-windows-gnu --all-targets -D warnings` 零告警。Linux clippy 同样零告警。
+- Linux：`cargo test --locked -- --skip atomic_write_preserves_target_on_permission_error` **495 passed / 0 failed / 2 ignored / 1 filtered**。被过滤的既有权限测试在 root 下会因 `CAP_DAC_OVERRIDE` 使只读目录仍可写；同一测试以 `nobody`（uid 65534）单独运行 **1 passed**。这不是本次网络改动引入的失败，也未通过删除/弱化断言处理。
+- Windows：`x86_64-pc-windows-gnu` 测试二进制经 Wine 实际运行 **449 passed / 0 failed / 2 ignored**；`cargo clippy --target x86_64-pc-windows-gnu --all-targets -D warnings` 零告警。Linux clippy 同样零告警。
 - 实时 rtnetlink 对照：当前宿主返回 `lo` / `eth0`、IPv4 地址与默认路由；`realtime_matches_ip_json_when_ip_is_available` 与 `ip -j address`、`ip -j route show table main` / `ip -6 -j route show table main` 比较接口数、ifindex/name、MTU、UP/LOWER_UP、地址/前缀、默认路由存在性、gateway 与 device，全部通过。当前宿主无 IPv6 默认路由；IPv6 `::/0`、未知 NLA 与多路径由构造二进制报文测试覆盖。
 - 假 ubusd 按真实 wire 协议验证 netifd 地址对象、`NOT_FOUND` 与非法接口名；事件监听验证初始 `Resync` 与停止 join。
 - `cargo deny --config ../../deny.toml check licenses sources bans`：**licenses ok / sources ok / bans ok**（仅有既存的未遇许可证白名单 warning）。
 - mock-modem e2e **41/41**；`tests/static-check.js` 5 项、i18n 与全部 `tests/*-test.js` 通过；改动文件 LF=100%、CRLF/loneCR/NUL 均为 0。
 
 **未关闭验收**：尚未在 ImmortalWrt/OpenWrt 实机上对照 `ubus call network.device status`、`ubus call network.interface.<iface> status`、v4/v6 默认路由及 USB 模组网口。当前只有等价 Linux 内核与假 ubusd 证据，因此 Task 8 在任务表中保持 `in_progress`，实机对照归入 Task 19；Task 9 可以复用这些 API，但不得把实机项描述为已完成。
+
+### 14.7 分支全量审查与修复（2026-12-04）
+
+对 `feat/rust-native-migration` 相对 `main` 的 11 个提交做了逐模块审查（UCI / ubus / 网络路由 / 调用点 / 构建门禁），并按审查结论完成修复。审查基线提醒：UCI 的 `flock` 与权限保留、blob 深度上限等此前只存在于工作区，本轮才随提交固化。
+
+**UCI（`system/uci.rs`、`system/filesystem.rs`）**
+
+1. `commit` 不再硬编码 `chmod 0644`，改由 `atomic_write` 保留目标原权限位；qqqr 扫码后收紧到 0600 的配置文件不会再被下一次提交放宽。`atomic_write` 的 `write_all`/rename 失败都会清理临时文件。
+2. `commit`/`filter_delta`/`append_delta` 全程对正文与增量文件持 `flock`；`filter_delta` 的锁覆盖「读-过滤-重写」，修掉并发追加被覆盖的 TOCTOU。非 unix 平台是不持锁的占位实现。
+3. `set pkg.sec.opt=` 空值按 libuci 语义等价删除；对不存在段设选项改为报错，新建段必须走 `add_section`（同名同类型幂等，异类型报错）。
+4. 段/选项名按 `uci_validate_str` 限定 `[A-Za-z0-9_]`；CRLF 文件按空白正常解析。
+5. 重名段与 libuci 一致：同类型合并、异类型报错（不再一律拒读）。
+6. 增量目录按 `0700` 创建（提交前暂存可能含 AppSecret 的原始值）；解析失败的半行增量直接丢弃并继续，不再让整包不可读；`revert` 支持 `@type[N]`（先解析内部名再过滤）。
+7. 已知与 libuci 的剩余差异：`commit` 直接删除增量文件（libuci 截断到 0）；两者对外可观察效果相同。
+
+**ubus（`system/ubus.rs`）**
+
+8. `blob_params` 反序列化前做深度预算扫描，超过 32 层直接拒绝，避免恶意嵌套在解析线程栈溢出；步进复用 crate 的 `tag.size()+align_padding`，`size>=4` 由 `BlobTag::is_valid` 保证，不会空转。
+9. `wait_readable` 先判 `POLLIN` 再判挂断，对端 FIN 后缓冲区里剩余的完整帧不再被丢弃。
+10. `session_id` / `ttl_ms` / `since` 由 `INT32` 改为 `INT64`，避免长期运行超过 2³¹ 时被截断（ucode 通道需按 INT64 编码）。
+
+**路由（`system/route.rs`）**
+
+11. 事件数据报解析抽成纯函数：尾部残缺（<16 字节）与无效包长都置 `Resync`；`blackhole`/`throw` 等无 `RTA_OIF` 的合法路由事件以 `index=0` 上抛，不再静默丢弃；link/addr 的 `index=0` 仍视为解析异常丢弃。
+12. 事件循环的 64 KiB 接收缓冲改为整场复用；`Drop`/`shutdown` 用 `let _ = join.join()`，线程 panic 不再在 `Drop` 中二次 panic。
+
+**调用点与配置**
+
+13. `qqqr::harden_config_permissions` 不再 fork `chmod`/硬编码 `/etc/config`，改为按 `MT5700_UCI_DIR` 解析实际配置根并在 `spawn_blocking` 中调用 `system::filesystem::chmod`；`qqbind::run_cmd`/`redact_args` 随之删除（已无调用点）。
+14. `rpcd` ACL 新增 `mt5700d`：read 段列全 18 个方法，write 段列 11 个写方法。Task 15 切换 ucode 前，rpcd 会话已可发现并调用该对象；对象内部的 `auth_key` 校验不变。
+
+**测试与夹具**
+
+15. 新增 UCI 用例：权限保留、增量目录 0700、空值删除、缺失段拒绝、`add_section` 幂等/冲突、CRLF、重名合并/冲突、非法名、`@type[N]` revert、半行增量容错；ubus 新增深度上限与 `since/session_id` 类型用例；route 新增残包/无效长度/no-OIF 事件用例；network 新增 `device=''` 回退 `ifname` 与 `key=''` 解析用例。
+16. `tests/mock-modem/mock-uci` 删除已失效的 PATH 回退与时区分支（后端不再 fork `uci`）；`run-e2e.sh` 的夹具转换支持列表值（多值写成 `list` 行），避免静默截成标量。
+
+**本轮验证（2026-12-04）**：Linux `495 passed / 2 ignored`（`nobody` 下权限用例 1 passed）、Windows/Wine `449 passed / 2 ignored`、双端 clippy 零告警、`cargo deny` licenses/sources/bans ok、`static-check` 5 项、31 个 Node 测试、shellcheck error 级、mock e2e **41/41** 全部通过。OpenWrt 实机项仍归 Task 19。

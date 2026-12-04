@@ -36,8 +36,9 @@ pub fn uci_values(raw: &str) -> Vec<String> {
         .map(|(_, s)| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if out.is_empty() {
+    if out.is_empty() && !raw.contains('\'') {
         // 少数版本对标量值不带引号，按空白取首项即可。
+        // 带引号的空值（`key=''`）不能走这条兜底，否则会取出字面量 "''"。
         if let Some(v) = raw.split_whitespace().next() {
             out.push(v.to_string());
         }
@@ -582,6 +583,31 @@ mod tests {
         assert!(iface_in_wan_zone(&fw, "MT5700M"));
         assert!(!iface_in_wan_zone(&fw, "lan"));
         assert!(iface_in_wan_zone(&UciShow::new(), "anything"));
+    }
+
+    #[test]
+    fn quoted_empty_value_is_empty_not_literal_quote_pair() {
+        // `uci show` 对空选项输出 `key=''`；解析结果必须是空，而不是字面量 "''"。
+        assert_eq!(uci_values("''"), Vec::<String>::new());
+        assert_eq!(uci_values("eth5"), vec!["eth5".to_string()]);
+        assert_eq!(
+            uci_values("'MT5700M' 'MT5700Mv6'"),
+            vec!["MT5700M".to_string(), "MT5700Mv6".to_string()]
+        );
+    }
+
+    #[test]
+    fn empty_device_falls_back_to_ifname_like_shell() {
+        // init.d shell 把空 device 视为未设置并回退 ifname，usage 选口路径
+        // 与其保持同一口径；这是审查补充的边界用例，锁定该行为。
+        let cfg = parse_uci_show("network.wan.device=''\nnetwork.wan.ifname='eth5'\n");
+        assert_eq!(configured_device(&cfg, "wan"), Some("eth5"));
+
+        let cfg = parse_uci_show("network.wan.device='eth6'\nnetwork.wan.ifname='eth5'\n");
+        assert_eq!(configured_device(&cfg, "wan"), Some("eth6"));
+
+        let cfg = parse_uci_show("network.wan.ifname='eth5'\n");
+        assert_eq!(configured_device(&cfg, "wan"), Some("eth5"));
     }
 
     #[test]

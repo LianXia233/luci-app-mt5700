@@ -36,8 +36,27 @@ mkdir -p "$UCI_ROOT"
 TAB=$(printf '\t')
 {
 	echo "config mt5700d 'config'"
+	# 转换规则：mt5700d.config.key='v' → option key 'v'；
+	# 多值列表（key='a' 'b'）→ 每个值一条 list 行（option 行无法表达多值，
+	# 静默截成标量会让 e2e 掩盖真实回归）。
 	sh ./mock-uci show mt5700d |
-		sed -n "s/^mt5700d\.config\.\([^=]*\)=/${TAB}option \1 /p"
+		sed -n "s/^mt5700d\.config\.\([^=]*\)=/\1=/p" |
+		while IFS= read -r rest; do
+			key=${rest%%=*}
+			vals=${rest#*=}
+			# 值个数 = 引号数 / 2；去掉成对引号间的空格边界后逐值输出。
+			pairs=$(printf %s "$vals" | grep -o "'" | wc -l)
+			if [ "$pairs" -gt 2 ]; then
+				# `|| [ -n "$v" ]`：sed 输出的最后一行可能没有换行符，
+				# read 会以非零退出但仍填好变量，不能丢。
+				printf %s "$vals" | sed "s/' '/'\n'/g" |
+					while IFS= read -r v || [ -n "$v" ]; do
+						[ -n "$v" ] && printf "%slist %s %s\n" "$TAB" "$key" "$v"
+					done
+			else
+				printf "%soption %s %s\n" "$TAB" "$key" "$vals"
+			fi
+		done
 } > "$UCI_ROOT/mt5700d"
 export MT5700_UCI_DIR="$UCI_ROOT"
 
