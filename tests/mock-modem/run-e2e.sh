@@ -58,6 +58,10 @@ TAB=$(printf '\t')
 			fi
 		done
 } > "$UCI_ROOT/mt5700d"
+# 时区夹具：旧 mock-uci 被 PATH 注入时通过 `uci -q get system.@system[0].timezone`
+# 回 CST-8；后端改为纯 Rust 读盘后必须落一份真实 system 配置，否则 localtime
+# 会回退到宿主 libc 时区，e2e 的时间口径分支等于悄悄失去覆盖。
+printf "config system 'system'\n%soption timezone 'CST-8'\n" "$TAB" > "$UCI_ROOT/system"
 export MT5700_UCI_DIR="$UCI_ROOT"
 
 # fuser 不是所有环境都有；没有时退化为 pkill（失败也不阻断）。

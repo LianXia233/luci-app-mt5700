@@ -161,6 +161,20 @@ pub struct RpcCallError {
     pub message: String,
 }
 
+/// IMEI 写入被拒时统一返回的业务失败对象。
+///
+/// 单条 `at` 与批量 `batch` 必须给前端完全相同的字段（`cause` / `code` /
+/// `error`），否则同一条非法命令在两个页面会走出不同的错误分支。TCP 与
+/// ubus 两条通道也都复用这个形状。
+fn imei_reject_result(err: &RpcCallError) -> serde_json::Value {
+    serde_json::json!({
+        "success": false,
+        "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
+        "code": err.code,
+        "error": err.message,
+    })
+}
+
 pub struct RpcServer {
     client: Arc<AtClient>,
     auth_key: String,
@@ -394,11 +408,7 @@ impl RpcServer {
                     // 与其它业务方法一致：IMEI 拒绝是业务失败，放在 result 里，
                     // 而不是 JSON-RPC error 信封（旧实现用 error 会让 ucode
                     // 丢掉 cause，前端只能显示笼统的“RPC 错误”）。
-                    Err(err) => serde_json::json!({
-                        "success": false,
-                        "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
-                        "error": err.message,
-                    }),
+                    Err(err) => imei_reject_result(&err),
                 };
                 serde_json::json!({ "id": id, "result": result })
             }
@@ -667,12 +677,7 @@ impl RpcServer {
                     }
                     let mut item = match self.handle_at_command(cmd).await {
                         Ok(result) => result,
-                        Err(err) => serde_json::json!({
-                            "success": false,
-                            "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
-                            "error": err.message,
-                            "code": err.code,
-                        }),
+                        Err(err) => imei_reject_result(&err),
                     };
                     item["cmd"] = serde_json::Value::String(cmd.to_string());
                     items.push(item);
@@ -1732,5 +1737,37 @@ mod usb_scan_tests {
         device(root, "1-1", "1d6b", "xHCI Host Controller", "5000", "3.00");
         let got = RpcServer::scan_usb_module_at(root);
         assert_eq!(got["success"], false);
+    }
+}
+
+#[cfg(test)]
+mod imei_reject_shape_tests {
+    use super::{imei_reject_result, RpcCallError};
+    use serde_json::json;
+
+    #[test]
+    fn 单条与批量共用同一套字段() {
+        let invalid = imei_reject_result(&RpcCallError {
+            code: -32002,
+            message: "IMEI 校验失败：长度不对".to_string(),
+        });
+        assert_eq!(invalid, json!({
+            "success": false,
+            "cause": "imei-invalid",
+            "code": -32002,
+            "error": "IMEI 校验失败：长度不对",
+        }));
+
+        let unchanged = imei_reject_result(&RpcCallError {
+            code: -32003,
+            message: "新 IMEI 与当前 IMEI 相同，无需修改".to_string(),
+        });
+        assert_eq!(unchanged["cause"], "imei-unchanged");
+        assert_eq!(unchanged["code"], -32003);
+        assert_eq!(unchanged["success"], false);
+        // 前端 rpc.js 读的是 cause / error / success，多出的 code 是被忽略的字段，
+        // 但两条路径必须同时具备它，避免回归成「一处有一处没有」。
+        assert_eq!(invalid.as_object().unwrap().keys().collect::<Vec<_>>(),
+                   unchanged.as_object().unwrap().keys().collect::<Vec<_>>());
     }
 }

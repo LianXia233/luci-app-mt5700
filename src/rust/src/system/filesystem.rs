@@ -64,6 +64,39 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// 原地写回已存在的文件（不 rename、不换 inode）。
+///
+/// UCI 提交必须与 libuci 的 flock 协议共用同一个 inode：若用「临时文件 +
+/// rename」，锁仍挂在旧 inode 上，后来者锁旧 inode、写新 inode，互斥就失效了。
+/// 这里先把新内容完整写入，再 `set_len` 截掉旧文件尾部；失败时尽力用
+/// `rollback` 恢复原内容，避免故障态留下半写配置。权限位天然保留。
+pub fn write_in_place(path: &Path, data: &[u8], rollback: Option<&[u8]>) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(data)?;
+        f.set_len(data.len() as u64)?;
+        let _ = f.sync_all();
+        Ok(())
+    })();
+    if result.is_err() {
+        if let Some(old) = rollback {
+            let _ = std::fs::write(path, old);
+        }
+    }
+    result
+}
+
+/// 把已存在的文件截断为 0（不删除、不换 inode），对齐 libuci 对增量文件
+/// `ftruncate(0)` 的清理语义；删除会让其它进程已打开的锁 fd 指向 unlinked inode。
+pub fn truncate_in_place(path: &Path) -> std::io::Result<()> {
+    let f = std::fs::OpenOptions::new().write(true).open(path)?;
+    f.set_len(0)?;
+    let _ = f.sync_all();
+    Ok(())
+}
+
 /// 配置文件的 advisory 排它锁（`flock(2)`）。
 ///
 /// unix 上打开文件并持 `LOCK_EX` 到 `Drop`；非 unix 平台是不持锁的占位实现

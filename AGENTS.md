@@ -268,6 +268,7 @@ cd src/rust && cargo test
 - **当前不依赖任何 C 库。** UCI 由 `src/rust/src/system/uci.rs` 用纯 Rust 实现（语法、导出、增量文件、匿名段命名均对齐 libuci 的 `file.c` / `delta.c` / `list.c`），不链接 `libuci`，也不需要 `libclang`、CMake 或 SDK staging。
 - 不要为了省事重新引入 `libuci-sys` 或手写 `extern "C"` 绑定：前者在 bindgen 阶段遇匿名 union 必然 panic，后者会让 Windows 与 CI 无法执行 uci 单测（背景见 `docs/rust-native-migration-audit.md` §13.5）。
 - 若将来确有必须使用的 C 系统库：只允许动态链接、禁止 vendor 后静态合并；必须先过许可证审计并确认 `LGPL-2.1-only` 之类的许可证与本项目 `GPL-3.0-only` 不冲突，且在 CI 上可构建、可测试。
+- **UCI 提交禁止 `rename` 替换配置文件。** `flock` 挂在 inode 上，与真实 `uci` / LuCI 并发时若换 inode，锁留在旧文件上、写入落到新文件，互斥失效并可能互相吞掉改动。`system::uci::commit` / `filter_delta` 一律用 `filesystem::write_in_place` / `truncate_in_place` 在锁保护的原 inode 上读写；增量文件截断到 0 而不是删除。改这块必须跑 `concurrent_commits_keep_both_changes` 与 `commit_preserves_file_mode` 两个单测。
 
 ### Node.js 测试依赖
 

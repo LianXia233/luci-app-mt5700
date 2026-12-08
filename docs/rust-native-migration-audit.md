@@ -673,3 +673,44 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 16. `tests/mock-modem/mock-uci` 删除已失效的 PATH 回退与时区分支（后端不再 fork `uci`）；`run-e2e.sh` 的夹具转换支持列表值（多值写成 `list` 行），避免静默截成标量。
 
 **本轮验证（2026-12-04）**：Linux `495 passed / 2 ignored`（`nobody` 下权限用例 1 passed）、Windows/Wine `449 passed / 2 ignored`、双端 clippy 零告警、`cargo deny` licenses/sources/bans ok、`static-check` 5 项、31 个 Node 测试、shellcheck error 级、mock e2e **41/41** 全部通过。OpenWrt 实机项仍归 Task 19。
+
+### 14.8 第二轮全量审查与修复（2026-12-08）
+
+对 `24ab171` 之后相对 `main` 的全部变更做了第二次逐模块审查，把上一轮留下的阻断项与观察项全部收敛。**本节修正了 §14.7 第 1、7 条的做法**（`atomic_write` 保留权限、删除增量文件），原因见下；历史记录保留不改，便于追溯。
+
+**P1：UCI 并发协议（阻断合入）**
+
+1. `commit` 原先用 `atomic_write`（临时文件 + `rename`）替换配置文件，而 `flock` 挂在旧 inode 上：等待锁的一方锁旧 inode、读写按路径落到新 inode，与真实 `uci` / LuCI 不再互斥，可能互相吞掉改动。改为 `filesystem::write_in_place` 在锁保护的原 inode 上写回，失败时用读到的原文回滚；权限位天然保留（`commit_preserves_file_mode` 仍通过）。增量文件改为 `truncate_in_place` 截断到 0（与 libuci `ftruncate` 一致），不再删除——删除会让其它进程已打开的锁 fd 指向 unlinked inode。`filter_delta` 同样改为锁内原地重写/截断。`AGENTS.md` 已固化该约束。
+2. 新增 `concurrent_commits_keep_both_changes`（双线程并发 set + commit，两个改动都必须保留）与 `commit_failure_rolls_back_original_text`（不允许出现半写文件）。单测里两处「增量文件应被删除」断言改为「应被截断为空」。
+
+**P1：ubus 通道缺少旧通道的保护**
+
+3. 旧 TCP 通道靠 ucode 的 `rpcGate` 提供 12s / 18s / 50s 硬超时、端口预检与 15s 熔断；直连 `mt5700d` 对象时这些全被绕过。`ubus_rpc::dispatch` 新增：在途上限 32（原子计数 + RAII 名额，满时立即回结构化错误而非排队堆积）、按方法对齐 ucode 的超时预算（普通 12s / `batch` 18s / `sms` 50s，超时只丢弃应答不重放非幂等 AT）、`MAX_BLOB_BYTES = 256 KiB` 参数上限（`recv_request` 复制前就拒绝，`blob_params` 二次校验）。长耗时扫频仍应走 `task_*` 异步接口。
+4. `main.rs` 关闭流程的 `join` 改到 `spawn_blocking`，不再在 Tokio 工作线程上同步阻塞最多数百毫秒。
+
+**P1：RPC 契约形状**
+
+5. IMEI 写入拒绝从 JSON-RPC `error` 信封改为业务 `result` 后，单条 `at` 与批量 `batch` 的字段不一致（单条缺 `code`）。抽出 `imei_reject_result`，两条路径统一给出 `success=false / cause / code / error`；前端 `rpc.js` 读 `cause`/`error`/`success`，多出的 `code` 被忽略，无回归。新增形状一致性单测。
+
+**P2 / P3：可观测性、夹具与工程一致性**
+
+6. `usage::uci_show` 不再把 `show_text` 的失败完全吞掉：纯 Rust 解析器遇到未覆盖的 `network`/`firewall` 语法会整包报错，静默降级会让流量统计凭空消失且零日志；改为只记一次节流 debug（常驻采样循环每秒调用）。
+7. ubus 连续重连失败日志降噪：首次 warn、后续 debug、恢复后复位；补 `FailureLog` 单测。
+8. `revert("pkg.@type[N].opt")` 在段不存在时改为明确报错，不再「撤销成功但增量还在」；补回归单测。删除 `run_cmd/redact_args` 时丢失的 AppSecret 脱敏约束，补到 `set_errors_never_leak_secret_value`。
+9. USB 扫描按设备名排序对齐 ucode `usbCall` 的 shell glob，抽出可跨平台单测的 `scan_usb_module_at`，补 2 个用例；多 USB 外设时两条通道不再随机返回不同产品名。
+10. `run-e2e.sh` 补 `$UCI_ROOT/system` 时区夹具（`CST-8`）：旧 `mock-uci` 的 `-q get system.@system[0].timezone` 分支在改为原生读盘后失效，e2e 一直回退到宿主 libc 时区而不自知。
+11. `ensure_savedir` 不再在每次 `append_delta` 时重复 `create_dir_all` + `chmod`；只在 `Uci::open/new` 初始化一次。生产默认 `/tmp/.uci` 是共享目录，初始化失败不阻断只读访问（写入会在锁文件上明确报错），覆盖目录（e2e/单测）仍严格返回错误。
+12. `check_blob_depth` 增加「步进为 0 直接拒绝」保护，避免上游 blob 布局变化导致死循环；`ubus` / `netlink-sys` 在 `Cargo.toml` 精确锁定到许可证审计过的 `0.99.0` / `0.9.0`，升级前必须重核深度扫描步进公式与 `BlobTag::size()` 语义。
+13. `build-openwrt.yml` 的 Rust 版本改为读取 `rust-toolchain.toml`（与 `checks.yml`、`scripts/sdk-build.sh` 单一来源一致）。
+
+**文档性结论（不改代码，避免误读）**
+
+- `config.rs::uci_values` 现在只取标量、跳过列表值：当前 `/etc/config/mt5700d` 全部为 `option`，无 `list`；这是**前提**，若将来引入列表配置项必须同步改读取逻辑。
+- 后端 `batch` 是「一次顺序执行 N 条 AT」，ucode `batch` 是「一次投递 N 条 `at` 请求」，超时/部分到达语义不同；Task 15 接线时必须以 ucode 现有返回形状为准。
+- `parse_config` 只覆盖 libuci `file.c` 语法的子集（`config`/`option`/`list`/`package` 头、单双引号、注释、`;` 多语句、CRLF）；遇到未覆盖语法会整包报错，已由第 6 条保证可观测，新增配置语法前必须补解析用例。
+- ACL 的 `read.ubus` 是**方法白名单**而非「只读权限」：既有 `mt5700` 对象同样把 `at`/`sms`/`usage_ctl` 列在 read 段。新增 `mt5700d` 对象不扩大会话攻击面，但目前绕过 ucode 熔断；第 3 条已补服务端限流/超时，Task 15 切换前仍建议显式配置 `websocket_auth_key`。**不要**为了「收紧」把写方法挪进 write 段，那会让 ubus 调用直接失败。
+- `system/route.rs` 与 `network.rs` 的高级 API 仍无业务调用点（Task 8/9/11 未接线），实机对照归 Task 19，不得描述为已验证。
+
+**仍未关闭（需决策，不是代码缺陷）**：是否让未接线的 `mt5700d` 对象随本分支进入 `main`、TCP 8765 通道的去留（spec 开放问题 5）、Task 15 ucode 切换与 Task 19 实机回归。本轮**不**擅自改 ucode 主通道：那会替换当前稳定链路且无实机验证，属于迁移任务而非缺陷修复。
+
+**验证**：`node tests/static-check.js` 5 项、31 个 Node 测试、`git diff --check` 在本地通过；Rust 单测 / clippy / cargo-deny / mock e2e 由 `checks` 工作流在该提交上验证（分支 push 不触发该工作流，需 `workflow_dispatch` 手动触发）。

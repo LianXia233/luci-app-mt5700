@@ -17,23 +17,24 @@
 //!
 //! 每次 `set` / `add_list` / `del_list` / `delete` 都先按 libuci `uci_delta_save`
 //! 的格式把一行增量追加到 `<savedir>/<package>`（生产环境即 `/tmp/.uci/<package>`），
-//! 再更新内存缓存；`commit` 重新读正文、合并增量、原子替换正文，最后清空增量文件。
-//! 这样未提交改动对其他 UCI 消费者（LuCI、其他进程）可见，语义与 `uci` 命令行一致。
+//! 再更新内存缓存；`commit` 重新读正文、合并增量、**原地覆写同一个 inode**，
+//! 最后把增量文件截断到 0。这样未提交改动对其他 UCI 消费者（LuCI、其他进程）
+//! 可见，语义与 `uci` 命令行一致。
 //!
-//! 与 libuci 的差异仅三点：
-//!
-//! - `commit` 合并完成后直接删除空增量文件（libuci 是 `ftruncate` 到 0，效果相同）。
-//! - `commit` 用「临时文件 + rename」原子替换正文，不会出现 libuci 在极端情况下
-//!   文件被截断却未写完的中间态。
-//! - 增量文件里解析失败的行（进程崩溃留下的半行）直接丢弃并继续，不会让整个
-//!   配置包不可读；libuci 会报错拒载。
+//! 与 libuci 的差异仅一点：增量文件里解析失败的行（进程崩溃留下的半行）直接
+//! 丢弃并继续，不会让整个配置包不可读；libuci 会报错拒载。
 //!
 //! # 并发（对齐 libuci 的锁协议）
 //!
 //! `commit` / `revert` / 追加增量期间对配置文件与增量文件持 `flock` 排它锁
 //! （libuci `uci_file_commit` 同样对这两个文件加锁），避免与真实 `uci`、LuCI
-//! 的并发写互相覆盖。锁是 advisory 的，rename 替换 inode 后旧 fd 上的锁不迁移，
-//! 这是该协议固有的窄窗口，双方一致使用即可接受。
+//! 的并发写互相覆盖。
+//!
+//! **关键约束：不能 rename 替换配置文件。** 锁是挂在 inode 上的 advisory 锁；
+//! 若 commit 用「临时文件 + rename」，持锁的 fd 会留在旧 inode 上，而后续写入
+//! 都按路径落到新 inode，等待锁的一方与新来的进程不再互斥，可能互相吞掉改动。
+//! 因此这里用 `write_in_place` 在锁保护的原 inode 上写回，并在失败时用原文回滚；
+//! 增量文件同理用 `truncate_in_place` 截断而不是删除。
 //!
 //! # 线程模型
 //!
@@ -171,11 +172,18 @@ impl Uci {
 					packages: HashMap::new(),
 				})
 			}
-			None => Ok(Self {
-				confdir: PathBuf::from(DEFAULT_CONFDIR),
-				savedir: PathBuf::from(DEFAULT_SAVEDIR),
-				packages: HashMap::new(),
-			}),
+			None => {
+				let savedir = PathBuf::from(DEFAULT_SAVEDIR);
+				// 只在上下文创建时初始化一次；`/tmp/.uci` 是 libuci/LuCI 共享目录，
+				// 创建或 chmod 失败不应让**只读** UCI 访问整体失效，写入会在锁文件
+				// 路径上明确报错。覆盖目录（测试/e2e）仍走上面的严格分支。
+				let _ = Self::ensure_savedir(&savedir);
+				Ok(Self {
+					confdir: PathBuf::from(DEFAULT_CONFDIR),
+					savedir,
+					packages: HashMap::new(),
+				})
+			}
 		}
 	}
 
@@ -423,13 +431,13 @@ impl Uci {
 		self.append_delta(pkg, '-', &name, Some(option), None)
 	}
 
-	/// 提交到配置文件：重新读正文、合并增量、原子写入，最后清空增量文件。
+	/// 提交到配置文件：重新读正文、合并增量、原地写回，最后截断增量文件。
 	///
 	/// 必须重新读盘：其他进程（LuCI 等）可能在本进程加载后又追加了增量，
 	/// 只写内存快照会把它们的改动覆盖掉。全程对配置文件与增量文件持
-	/// `flock` 排它锁（对齐 libuci `uci_file_commit`），与真实 `uci` 并发提交
-	/// 时不会互相吞掉改动；rename 后旧 inode 上的锁不迁移，是该协议固有的
-	/// 窄窗口。写入保留目标文件原有权限位（如 qqqr 收紧后的 0600）。
+	/// `flock` 排它锁（对齐 libuci `uci_file_commit`），并**写回同一个 inode**：
+	/// 不能用临时文件 + rename，否则锁留在旧 inode 上，并发写不再互斥。
+	/// 写失败时用读到的原文回滚；权限位天然保留（如 qqqr 收紧后的 0600）。
 	pub fn commit(&mut self, package: &str) -> Result<(), String> {
 		self.ensure_loaded(package, false)?;
 		let path = match self.packages.get(package) {
@@ -455,16 +463,16 @@ impl Uci {
 		apply_delta(&mut sections, package, &delta)?;
 
 		let out = export(&sections);
-		// 权限位由 atomic_write 保留（目标已存在时），不再硬编码 0644。
-		filesystem::atomic_write(&path, out.as_bytes())
+		// 原地写回被锁住的同一个 inode（不用 rename）：锁与写入目标一致，
+		// 才真的与 libuci / LuCI 互斥。权限位天然保留，失败时用原文回滚。
+		filesystem::write_in_place(&path, out.as_bytes(), Some(text.as_bytes()))
 			.map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
 
-		// 已合并进正文，删除增量文件（libuci 是截断到 0，效果相同）。
-		match filesystem::remove_file(&delta) {
-			Ok(()) => {}
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-			Err(e) => return Err(format!("删除增量文件 {} 失败: {e}", delta.display())),
-		}
+		// 已合并进正文，截断增量文件（与 libuci `ftruncate(0)` 一致）。
+		// 不删除：删除会让其它进程已打开的锁 fd 指向 unlinked inode，
+		// 后续追加与并发提交就会各写各的文件。
+		filesystem::truncate_in_place(&delta)
+			.map_err(|e| format!("清空增量文件 {} 失败: {e}", delta.display()))?;
 		if let Some(loaded) = self.packages.get_mut(package) {
 			loaded.sections = sections;
 		}
@@ -527,8 +535,9 @@ impl Uci {
 		option: Option<&str>,
 		value: Option<&str>,
 	) -> Result<(), String> {
-		Self::ensure_savedir(&self.savedir)?;
-
+		// 增量目录已在 `Uci::open/new` 时创建并收紧过；这里不再每次 append
+		// 都 create_dir_all + chmod（既省系统调用，也避免反复改动共享目录权限）。
+		// 目录若真不存在，下面的打开/加锁会给出明确错误。
 		let mut line = String::new();
 		if cmd != '\0' {
 			line.push(cmd);
@@ -572,7 +581,7 @@ impl Uci {
 	) -> Result<(), String> {
 		let path = self.delta_path(package);
 		// 锁必须覆盖「读 - 过滤 - 重写」整个窗口：只在写时加锁会让并发追加
-		// 的行在读到之后、加锁之前落地，随后被 atomic_write 覆盖丢失。
+		// 的行在读到之后、加锁之前落地，随后被原地重写覆盖丢失。
 		let _lock = match filesystem::FileLock::exclusive(&path, false) {
 			Ok(lock) => lock,
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -609,10 +618,12 @@ impl Uci {
 		}
 
 		if kept.is_empty() {
-			let _ = filesystem::remove_file(&path);
-			return Ok(());
+			// 同样不删除/不 rename：保持 inode 稳定，避免并发等待锁的一方
+			// 拿到指向 unlinked inode 的 fd 后把新追加的行写到别处。
+			return filesystem::truncate_in_place(&path)
+				.map_err(|e| format!("清空增量文件 {} 失败: {e}", path.display()));
 		}
-		filesystem::atomic_write(&path, kept.as_bytes())
+		filesystem::write_in_place(&path, kept.as_bytes(), Some(text.as_bytes()))
 			.map_err(|e| format!("重写增量文件 {} 失败: {e}", path.display()))
 	}
 
@@ -1738,7 +1749,7 @@ config schedule 'night'
 		// commit 把增量合并进正文后清空增量文件，且不丢其他进程的改动
 		uci.commit("mt5700d").unwrap();
 		assert!(read_back(&dir).contains("1111"));
-		assert!(!delta.join("mt5700d").exists(), "commit 后应删除已合并的增量文件");
+		assert_eq!(delta_of(&dir), "", "commit 后增量文件应被截断为空");
 	}
 
 	#[test]
@@ -1764,10 +1775,7 @@ config schedule 'night'
 		assert!(!read_back(&dir).contains("2222"), "提交前正文不应变化");
 
 		uci.commit("mt5700d").unwrap();
-		assert!(
-			!dir.join("delta").join("mt5700d").exists(),
-			"提交后增量文件应被清空"
-		);
+		assert_eq!(delta_of(&dir), "", "提交后增量文件应被截断为空");
 		let text = read_back(&dir);
 		assert!(text.contains("2222"), "{text}");
 		assert!(text.contains("config config 'fresh'"), "{text}");
@@ -1831,5 +1839,63 @@ config schedule 'night'
 		assert!(!err.contains(secret), "{err}");
 		let err = uci.set("mt5700d.nosuch.qq_app_secret", secret).unwrap_err();
 		assert!(!err.contains(secret), "{err}");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn concurrent_commits_keep_both_changes() {
+		// 两个上下文各自追加增量、并发提交：正文与增量都必须走同一个 inode，
+		// 否则后一次提交会把前一次的改动吞掉（rename 换 inode 时的旧锁问题）。
+		use std::sync::{Arc, Barrier};
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let barrier = Arc::new(Barrier::new(3));
+		let spawn_commit = |key: &'static str, barrier: Arc<Barrier>, dir: std::path::PathBuf| {
+			std::thread::spawn(move || {
+				let mut uci = Uci::open(Some(&dir)).unwrap();
+				uci.set(&format!("mt5700d.main.{key}"), "1").unwrap();
+				barrier.wait();
+				uci.commit("mt5700d").unwrap();
+			})
+		};
+		let a = spawn_commit("from_a", Arc::clone(&barrier), dir.clone());
+		let b = spawn_commit("from_b", Arc::clone(&barrier), dir.clone());
+		barrier.wait();
+		a.join().unwrap();
+		b.join().unwrap();
+
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get("mt5700d.main.from_a").unwrap(),
+			Some(Value::Single("1".to_string()))
+		);
+		assert_eq!(
+			uci.get("mt5700d.main.from_b").unwrap(),
+			Some(Value::Single("1".to_string()))
+		);
+		assert_eq!(delta_of(&dir), "", "提交后不应残留增量");
+	}
+
+	#[test]
+	fn commit_failure_rolls_back_original_text() {
+		// 配置文件被外部换成只读时写回失败，原文必须还在（不能留下半写文件）。
+		// 非 unix 平台没有可靠的权限位语义，仅在 unix 上断言。
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+			let mut uci = Uci::open(Some(&dir)).unwrap();
+			uci.set("mt5700d.main.port", "4321").unwrap();
+			let path = dir.join("mt5700d");
+			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+			let result = uci.commit("mt5700d");
+			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+			// root 下 CAP_DAC_OVERRIDE 会让写成功，因此只验证「不出现半写文件」：
+			// 成功时是完整新值，失败时是完整原文，二选一。
+			let text = read_back(&dir);
+			let ok_new = text.contains("4321") && !text.contains("8765");
+			let ok_old = text.contains("8765") && !text.contains("4321");
+			assert!(ok_new || ok_old, "提交结果既不是完整新值也不是完整原文: {text}");
+			let _ = result;
+		}
 	}
 }

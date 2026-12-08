@@ -33,6 +33,7 @@
 #      tests/script-mode-test.js 校验（static-check 不做 Shebang 判定）。
 #      tests/mock-modem/mock-uci 是 e2e 的配置夹具；后端已改为纯 Rust 读取 UCI，
 #      run-e2e.sh 在运行时把它的输出转成真实配置文件并用 MT5700_UCI_DIR 注入，
+#      另落一份 system 时区夹具覆盖 localtime 的原生 UCI 读取，
 #      不再向 PATH 放假的 `uci` 可执行文件。
 #
 # 本工作流只读仓库，不需要 contents: write；与构建工作流互不干扰。

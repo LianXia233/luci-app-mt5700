@@ -134,9 +134,19 @@ pub fn json_reply(value: &serde_json::Value) -> Result<Vec<u8>, UbusError> {
 ///
 /// 解码前先做深度预算扫描（见 [`check_blob_depth`]），恶意或损坏的深层
 /// 嵌套直接拒绝，避免递归反序列化在解析线程上栈溢出。
+/// 单条 ubus 请求/应答的 blob 大小上限。真实调用最多是批量 32 条 AT 或一条
+/// 长短信 PDU，256 KiB 有充足余量；超限直接拒绝，避免畸形报文让深度扫描与
+/// 反序列化长时间占用线程。
+pub const MAX_BLOB_BYTES: usize = 256 * 1024;
+
 pub fn blob_params(data: &[u8]) -> Result<serde_json::Value, UbusError> {
     if data.is_empty() {
         return Ok(serde_json::json!({}));
+    }
+    if data.len() > MAX_BLOB_BYTES {
+        return Err(UbusError::Invalid(format!(
+            "ubus 参数超过 {MAX_BLOB_BYTES} 字节上限"
+        )));
     }
     check_blob_depth(data, 1)?;
     let table = ::ubus::BlobTable(data);
@@ -163,6 +173,12 @@ fn check_blob_depth(mut data: &[u8], depth: u32) -> Result<(), UbusError> {
             check_blob_depth(raw, depth + 1)?;
         }
         let advance = blob.tag.size() + BlobTag::align_padding(blob.tag.size());
+        // 步进公式依赖 ubus 0.99.0 的 BlobTag 布局（版本已在 Cargo.toml
+        // 精确锁定，升级前必须重新核对）。万一上游布局变化导致步进为 0，
+        // 宁可拒绝报文也不能在 while 里死循环。
+        if advance == 0 {
+            return Err(UbusError::Invalid("blob 步进为 0，报文格式不受支持".to_string()));
+        }
         data = &data[advance.min(data.len())..];
     }
     Ok(())
@@ -275,8 +291,24 @@ impl UbusServer {
                 if obj_id != Some(self.object_id) {
                     return Ok(None);
                 }
-                let Some(method) = method else {
-                    let header = message.header;
+                // 尽早把借用自连接缓冲区的内容全部转成所有权：下面可能要再调用
+                // self.conn 回错误 STATUS，借用不能跨越这个点。
+                let header = message.header;
+                let method_owned = method.map(|m| m.to_string());
+                let data_owned = data.to_vec();
+                // 入口先挡一道：畸形大报文既不占满内存，也不让深度扫描与
+                // 反序列化白跑；与 blob_params 里的上限是同一道约束。
+                if data_owned.len() > MAX_BLOB_BYTES {
+                    if !no_reply {
+                        self.conn.reply_status(
+                            header,
+                            self.object_id,
+                            UbusStatus::INVALID_ARGUMENT,
+                        )?;
+                    }
+                    return Ok(None);
+                }
+                let Some(method) = method_owned else {
                     self.conn.reply_status(
                         header,
                         self.object_id,
@@ -284,11 +316,10 @@ impl UbusServer {
                     )?;
                     return Ok(None);
                 };
-                // 引用的是连接内部缓冲区，必须复制后才能继续读下一条消息。
                 Ok(Some(OwnedRequest {
-                    header: message.header,
-                    method: method.to_string(),
-                    data: data.to_vec(),
+                    header,
+                    method,
+                    data: data_owned,
                     no_reply,
                 }))
             }

@@ -356,10 +356,11 @@ async fn run(verbose: bool) -> Result<(), String> {
         log_error!(Cat::Rpc, "LuCI RPC 服务异常退出: {}", e);
     }
 
-    // 给后台任务一点时间优雅收尾。
+    // 给后台任务一点时间优雅收尾。ubus 线程退出最多要等一次 poll 间隔（200 ms）
+    // 加退避 tail，不能把同步 join 留在 Tokio 工作线程上阻塞其它收尾任务。
     #[cfg(target_os = "linux")]
-    if let Some(service) = ubus_rpc.as_mut() {
-        service.shutdown();
+    if let Some(mut service) = ubus_rpc.take() {
+        let _ = tokio::task::spawn_blocking(move || service.shutdown()).await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = client_task.await;

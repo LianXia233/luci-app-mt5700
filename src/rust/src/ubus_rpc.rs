@@ -36,6 +36,51 @@ use crate::{log_debug, log_info, log_warn};
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// 重连尝试之间的最长退避。
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
+/// 同时在途的 ubus 调用上限。旧 TCP 通道靠 ucode 的熔断与 `nc` 硬超时限流，
+/// ubus 通道必须自带上限：AT 事务卡住时不能无限堆积 Tokio 任务与无界应答。
+const MAX_INFLIGHT: usize = 32;
+/// 与 ucode `mt5700.uc` 的调用预算对齐：普通 12s / 批量 18s / 短信 50s。
+/// 长耗时操作（如扫频）应走 `task_*` 异步接口，不能让 ubus 调用无限挂起。
+const RPC_TIMEOUT: Duration = Duration::from_secs(12);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(18);
+const SMS_TIMEOUT: Duration = Duration::from_secs(50);
+
+fn call_timeout(method: &str) -> Duration {
+    match method {
+        "sms" => SMS_TIMEOUT,
+        "batch" => BATCH_TIMEOUT,
+        _ => RPC_TIMEOUT,
+    }
+}
+
+/// 在途计数（用原子量而非 Semaphore，便于在同步收包线程里直接「满了就拒绝」，
+/// 不把请求先排队成无限堆积的任务）。
+#[derive(Default)]
+struct Inflight(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Inflight {
+    /// 尝试占用一个名额；已满返回 `false`。
+    fn try_enter(&self) -> bool {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_INFLIGHT).then_some(n + 1)
+            })
+            .is_ok()
+    }
+
+    /// 返回一个 RAII 名额，任务结束/被取消时自动释放。
+    fn guard(&self) -> InflightGuard {
+        InflightGuard(Arc::clone(&self.0))
+    }
+}
+
+struct InflightGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// 已完成、等待 ubus 线程回包的应答。
 struct Reply {
@@ -91,6 +136,7 @@ impl UbusRpcService {
                 let mut backoff = Backoff::new(Duration::from_millis(200), RECONNECT_MAX_DELAY);
                 let mut generation = 0u64;
                 let mut failure_log = FailureLog::default();
+                let inflight = Inflight::default();
                 loop {
                     if *ctx.borrow_and_update() {
                         break;
@@ -114,6 +160,7 @@ impl UbusRpcService {
                                     stop: &thread_stop,
                                     reply_tx: reply_tx.clone(),
                                     reply_rx: &mut reply_rx,
+                                    inflight: &inflight,
                                 },
                             ) {
                                 Ok(()) => break,
@@ -172,6 +219,7 @@ struct ConnectionCtx<'a> {
     stop: &'a AtomicBool,
     reply_tx: mpsc::UnboundedSender<Reply>,
     reply_rx: &'a mut mpsc::UnboundedReceiver<Reply>,
+    inflight: &'a Inflight,
 }
 
 /// 在一条已注册连接上循环收包与回包。
@@ -200,33 +248,72 @@ fn serve_connection(
         let Some(req) = server.recv_request()? else {
             continue;
         };
-        if req.no_reply {
-            // NO_REPLY 调用不需要应答，但仍要执行。
-            dispatch(cx.rpc, cx.runtime, cx.generation, req, None);
-            continue;
-        }
-        dispatch(
+        let header = req.header;
+        let no_reply = req.no_reply;
+        let reply_tx = if no_reply {
+            None
+        } else {
+            Some(cx.reply_tx.clone())
+        };
+        let accepted = dispatch(
             cx.rpc,
             cx.runtime,
             cx.generation,
             req,
-            Some(cx.reply_tx.clone()),
+            reply_tx,
+            cx.inflight,
         );
+        if !accepted && !no_reply {
+            // 满负载时立即回结构化错误，而不是让调用方无限等待。
+            send_reply(
+                server,
+                Reply {
+                    generation: cx.generation,
+                    header,
+                    outcome: Err(crate::rpcserver::RpcCallError {
+                        code: -32000,
+                        message: "ubus 服务繁忙，请稍后重试".to_string(),
+                    }),
+                },
+            )?;
+        }
     }
 }
 
 /// 把一条请求交给 Tokio；任务结束后把结果送回 ubus 线程。
+///
+/// 返回 `false` 表示在途已满、请求被拒绝（调用方直接回结构化错误）。
+/// 业务侧有超时预算，超时只丢弃应答、不重试业务（AT 队列自身有超时，
+/// 重放一次非幂等的 AT 写入比超时更危险）。
 fn dispatch(
     rpc: &Arc<RpcServer>,
     runtime: &tokio::runtime::Handle,
     generation: u64,
     req: OwnedRequest,
     reply_tx: Option<mpsc::UnboundedSender<Reply>>,
-) {
+    inflight: &Inflight,
+) -> bool {
+    if !inflight.try_enter() {
+        return false;
+    }
+    let guard = inflight.guard();
     let rpc = Arc::clone(rpc);
+    let timeout = call_timeout(&req.method);
     runtime.spawn(async move {
+        let _guard = guard; // 名额随任务生命周期释放（含任务被取消）
+        let header = req.header;
+        let method = req.method.clone();
         let outcome = match blob_params(&req.data) {
-            Ok(params) => rpc.dispatch_call(&req.method, params).await,
+            Ok(params) => match tokio::time::timeout(timeout, rpc.dispatch_call(&method, params)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    log_debug!("ubus RPC 调用超时 (method={method}, budget={timeout:?})");
+                    Err(crate::rpcserver::RpcCallError {
+                        code: -32000,
+                        message: format!("RPC 调用超时（{method}）"),
+                    })
+                }
+            },
             Err(err) => Err(crate::rpcserver::RpcCallError {
                 code: -32700,
                 message: format!("解析 ubus 参数失败: {err}"),
@@ -235,11 +322,12 @@ fn dispatch(
         if let Some(tx) = reply_tx {
             let _ = tx.send(Reply {
                 generation,
-                header: req.header,
+                header,
                 outcome,
             });
         }
     });
+    true
 }
 
 /// 编码并发送一条应答。
@@ -325,5 +413,29 @@ mod tests {
         assert!(!log.failure());
         log.recovered();
         assert!(log.failure(), "恢复后再次失败应重新打 warn");
+    }
+
+    #[test]
+    fn timeout_budget_matches_ucode_channel() {
+        // 与 mt5700.uc 的 RPCCALL_TIMEOUT_SEC / BATCH_RPC_TIMEOUT_SEC /
+        // SMS_RPC_TIMEOUT_SEC 对齐，避免两条通道给出不同的超时体验。
+        assert_eq!(call_timeout("at"), Duration::from_secs(12));
+        assert_eq!(call_timeout("batch"), Duration::from_secs(18));
+        assert_eq!(call_timeout("sms"), Duration::from_secs(50));
+        assert_eq!(call_timeout("task_status"), Duration::from_secs(12));
+    }
+
+    #[test]
+    fn inflight_limit_rejects_and_releases() {
+        let inflight = Inflight::default();
+        let mut guards = Vec::new();
+        for _ in 0..MAX_INFLIGHT {
+            assert!(inflight.try_enter());
+            guards.push(inflight.guard());
+        }
+        assert!(!inflight.try_enter(), "达到上限后必须拒绝新请求");
+        drop(guards);
+        assert!(inflight.try_enter(), "名额释放后应重新接受请求");
+        drop(inflight.guard());
     }
 }
