@@ -493,7 +493,13 @@ impl Uci {
 			Some(spec) if parse_type_index(spec).is_some() => {
 				self.ensure_loaded(pkg, false)?;
 				let loaded = self.packages.get(pkg).expect("刚加载过");
-				section_index(&loaded.sections, spec)?.map(|si| loaded.sections[si].name.clone())
+				match section_index(&loaded.sections, spec)? {
+					Some(si) => Some(loaded.sections[si].name.clone()),
+					// 选择器指向不存在的段时不能跳过过滤：否则增量仍留在磁盘上，
+					// 重新加载后「撤销」看起来成功，实际改动还在，扫码绑定这类
+					// 半写回滚会被悄悄放过。
+					None => return Err(format!("{key} 的段选择器 {spec} 不存在")),
+				}
 			}
 			other => other.map(str::to_string),
 		};
@@ -1799,5 +1805,31 @@ config schedule 'night'
 		let mut uci = Uci::open(Some(&dir)).unwrap();
 		let pkg = uci.show("mt5700d").unwrap();
 		assert!(pkg.section("night").is_none());
+	}
+
+	#[test]
+	fn revert_rejects_unknown_type_index_selector() {
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		uci.set("mt5700d.main.port", "5555").unwrap();
+		let err = uci.revert("mt5700d.@schedule[7].x").unwrap_err();
+		assert!(err.contains("不存在"), "{err}");
+		// 未匹配的选择器不能误删其它段的增量
+		assert!(delta_of(&dir).contains("5555"), "revert 失败时增量应保留");
+	}
+
+	#[test]
+	fn set_errors_never_leak_secret_value() {
+		// qqqr 把明文 AppSecret 交给 Uci::set；旧 run_cmd/redact_args 删除后，
+		// 这条约束必须由新写入路径继续保证：错误串会回到 LuCI 页面与日志。
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		let secret = "abc123SECRET";
+		let err = uci
+			.set("mt5700d.main.qq_app_secret", &format!("a\n{secret}"))
+			.unwrap_err();
+		assert!(!err.contains(secret), "{err}");
+		let err = uci.set("mt5700d.nosuch.qq_app_secret", secret).unwrap_err();
+		assert!(!err.contains(secret), "{err}");
 	}
 }

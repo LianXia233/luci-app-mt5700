@@ -758,12 +758,23 @@ impl RpcServer {
 
     #[cfg(target_os = "linux")]
     fn scan_usb_module() -> serde_json::Value {
+        Self::scan_usb_module_at(std::path::Path::new("/sys/bus/usb/devices"))
+    }
+
+    /// 与 ucode `usbCall` 的 shell glob 同序：设备目录按名字排序后取第一个
+    /// 有 `product` 且非根集线器的设备。`read_dir` 不保证顺序，多 USB 外设时
+    /// 不排序会随机命中 U 盘/读卡器，与旧 ucode 通道返回不同的产品名。
+    ///
+    /// 抽成接受根目录的纯函数，便于跨平台单测（sysfs 只在 Linux 存在）。
+    #[cfg(any(target_os = "linux", test))]
+    fn scan_usb_module_at(root: &std::path::Path) -> serde_json::Value {
         use std::fs;
-        let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
+        let Ok(entries) = fs::read_dir(root) else {
             return serde_json::json!({ "success": false, "error": "无法读取 USB 信息" });
         };
-        for entry in entries.flatten() {
-            let dir = entry.path();
+        let mut dirs: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for dir in dirs {
             let Ok(product) = fs::read_to_string(dir.join("product")) else {
                 continue;
             };
@@ -1674,5 +1685,52 @@ mod at_failure_cause_tests {
         assert_eq!(r.cause.as_deref(), Some("timeout"));
         assert!(!r.success);
         assert_eq!(err_response("当前没有正在进行的扫频").cause, None);
+    }
+}
+
+#[cfg(test)]
+mod usb_scan_tests {
+    use super::RpcServer;
+    use crate::system::test_support::TempDir;
+
+    fn device(
+        root: &std::path::Path,
+        name: &str,
+        vendor: &str,
+        product: &str,
+        speed: &str,
+        version: &str,
+    ) {
+        let d = root.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("idVendor"), vendor).unwrap();
+        std::fs::write(d.join("product"), product).unwrap();
+        std::fs::write(d.join("speed"), speed).unwrap();
+        std::fs::write(d.join("version"), version).unwrap();
+    }
+
+    #[test]
+    fn 跳过根集线器并按设备名排序取第一个() {
+        let t = TempDir::new().unwrap();
+        let root = t.path();
+        // 故意逆序创建：实现若不排序，read_dir 常按创建顺序先命中 "2-2"
+        device(root, "2-2", "abcd", "Other USB Device", "480", "2.00");
+        device(root, "2-1", "2c7c", "MT5700M-CN", "5000", "3.00");
+        device(root, "1-1", "1d6b", "xHCI Host Controller", "5000", "3.00");
+
+        let got = RpcServer::scan_usb_module_at(root);
+        assert_eq!(got["success"], true);
+        assert_eq!(got["product"], "MT5700M-CN");
+        assert_eq!(got["speed_mbps"], 5000);
+        assert_eq!(got["version"], "3.00");
+    }
+
+    #[test]
+    fn 只有根集线器时明确报未检测到() {
+        let t = TempDir::new().unwrap();
+        let root = t.path();
+        device(root, "1-1", "1d6b", "xHCI Host Controller", "5000", "3.00");
+        let got = RpcServer::scan_usb_module_at(root);
+        assert_eq!(got["success"], false);
     }
 }

@@ -240,11 +240,31 @@ fn select_wan_netdev(
 }
 
 /// 读取整包并导出成 `uci show` 文本；读取失败按空串处理（对齐 `uci -q`）。
+///
+/// 失败只记一次 debug：纯 Rust 解析器遇到不认识的 network/firewall 语法会整包
+/// 报错，完全静默会让流量统计凭空消失且无从排查；但本函数在常驻采样循环里
+/// 每秒跑一次，日志必须节流，否则故障态下日志反而变成噪声。
 fn uci_show(pkg: &str) -> String {
-    let Ok(mut uci) = crate::system::uci::Uci::new() else {
-        return String::new();
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let note = |e: String| {
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log_debug!("读取 UCI 包 {pkg} 失败，按空配置处理: {e}");
+        }
     };
-    uci.show_text(pkg).unwrap_or_default()
+    let mut uci = match crate::system::uci::Uci::new() {
+        Ok(uci) => uci,
+        Err(e) => {
+            note(e);
+            return String::new();
+        }
+    };
+    match uci.show_text(pkg) {
+        Ok(text) => text,
+        Err(e) => {
+            note(e);
+            String::new()
+        }
+    }
 }
 
 /// 写一项 UCI 配置并提交；内存态的热更新由各调用方自己做。

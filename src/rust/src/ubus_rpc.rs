@@ -45,6 +45,31 @@ struct Reply {
     outcome: Result<serde_json::Value, crate::rpcserver::RpcCallError>,
 }
 
+/// 连续失败时的日志节流：非 OpenWrt 宿主（CI / e2e / 开发机）没有 ubusd，
+/// 注册会按 200 ms → 5 s 周期反复失败；每次都打 warn 会把日志刷成噪声，
+/// 还会污染 `logs` RPC 的返回内容。只有「恢复后再次失败」才重新打一条 warn。
+#[derive(Default)]
+struct FailureLog {
+    logged: bool,
+}
+
+impl FailureLog {
+    /// 记录一次失败，返回是否应打 warn；连续失败降为 debug。
+    fn failure(&mut self) -> bool {
+        if self.logged {
+            false
+        } else {
+            self.logged = true;
+            true
+        }
+    }
+
+    /// 成功注册/连接恢复后复位。
+    fn recovered(&mut self) {
+        self.logged = false;
+    }
+}
+
 /// ubus RPC 服务句柄；`Drop` 通知线程退出并 join。
 pub struct UbusRpcService {
     stop: Arc<AtomicBool>,
@@ -65,6 +90,7 @@ impl UbusRpcService {
                 let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<Reply>();
                 let mut backoff = Backoff::new(Duration::from_millis(200), RECONNECT_MAX_DELAY);
                 let mut generation = 0u64;
+                let mut failure_log = FailureLog::default();
                 loop {
                     if *ctx.borrow_and_update() {
                         break;
@@ -76,6 +102,7 @@ impl UbusRpcService {
                     match UbusServer::register(crate::system::ubus::socket_path(), &methods) {
                         Ok(mut server) => {
                             generation = generation.wrapping_add(1);
+                            failure_log.recovered();
                             log_info!("ubus RPC: 已注册对象 {}", crate::system::ubus::SERVICE_OBJECT);
                             match serve_connection(
                                 &mut server,
@@ -91,7 +118,11 @@ impl UbusRpcService {
                             ) {
                                 Ok(()) => break,
                                 Err(err) => {
-                                    log_warn!("ubus RPC 连接中断: {err}，将自动重连");
+                                    if failure_log.failure() {
+                                        log_warn!("ubus RPC 连接中断: {err}，将自动重连");
+                                    } else {
+                                        log_debug!("ubus RPC 连接仍不可用，继续重连: {err}");
+                                    }
                                 }
                             }
                             // 成功注册过说明 ubusd 可达，断线后的首次重连不必再等
@@ -99,7 +130,11 @@ impl UbusRpcService {
                             backoff.reset();
                         }
                         Err(err) => {
-                            log_warn!("ubus RPC 注册失败: {err}，稍后重试");
+                            if failure_log.failure() {
+                                log_warn!("ubus RPC 注册失败: {err}，稍后重试");
+                            } else {
+                                log_debug!("ubus RPC 注册仍失败，继续重试: {err}");
+                            }
                         }
                     }
                     wait_reconnect(&thread_stop, &mut ctx, &mut backoff);
@@ -280,5 +315,15 @@ mod tests {
         let bytes = json_reply(&payload).expect("encode");
         let back = blob_params(&bytes).expect("decode");
         assert_eq!(back, payload);
+    }
+
+    #[test]
+    fn failure_log_only_warns_once_until_recovered() {
+        let mut log = FailureLog::default();
+        assert!(log.failure(), "首次失败应打 warn");
+        assert!(!log.failure(), "连续失败应降为 debug");
+        assert!(!log.failure());
+        log.recovered();
+        assert!(log.failure(), "恢复后再次失败应重新打 warn");
     }
 }

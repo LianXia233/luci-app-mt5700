@@ -27,10 +27,13 @@ qrcodegen = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # ubus 原生访问：纯 Rust 实现（BSD-2-Clause），无 C 依赖，不链接 libubus。
 # 依赖 unix domain socket，仅 Linux 目标编译；Windows 本地测试不引入。
-ubus = "0.99"
+# 精确锁定：Cargo.lock、cargo-deny 与 THIRD-PARTY-NOTICES 的许可证审计都按
+# 0.99.0 / 0.9.0 做的，caret 范围会让未来的 0.99.x 未经审计进入依赖图
+#（blob 协议这类底层实现尤其不能静默升级）。
+ubus = "=0.99.0"
 # rtnetlink 只读查询/事件订阅：直接使用同步 socket + 报文类型，
 # 不引入另一套异步 executor；业务侧放入专用线程或 spawn_blocking。
-netlink-sys = "0.9.0"
+netlink-sys = "=0.9.0"
 
 [profile.release]
 opt-level = "s"
