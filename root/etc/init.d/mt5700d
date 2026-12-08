@@ -1554,7 +1554,47 @@ clear_default_dns() {
 # 做两件事：把模组接口 ifup 一次；按本次拨号结果下发/更新默认 DNS。
 # 让「拨号成功」与「网卡要地址」有明确先后关系，而不是靠 init.d 在后端拨号
 # 之前抢跑 + 猜时间。
+# 并发保护：USB hotplug（延后 10s）、iface hotplug 与后端的 on-uplink 钩子
+# 可能同时调 on_uplink；USB 反复重新枚举还会叠出多个延后子壳。on_uplink 会
+# 改 UCI / 防火墙 / ifup，并发执行会互相覆盖（「DNS 时有时无」的一类根因）。
+# busybox 不一定带 flock，这里用 mkdir 的原子性做锁，并给陈锁兜底。
+UPLINK_LOCK_DIR=/tmp/mt5700-uplink.lock
+UPLINK_LOCK_STALE=120
+
+acquire_uplink_lock() {
+	local now old
+	now=$(date +%s)
+	if mkdir "$UPLINK_LOCK_DIR" 2>/dev/null; then
+		printf '%s' "$now" > "$UPLINK_LOCK_DIR/ts" 2>/dev/null
+		return 0
+	fi
+	old=$(cat "$UPLINK_LOCK_DIR/ts" 2>/dev/null)
+	case "$old" in ''|*[!0-9]*) old=0 ;; esac
+	# 持锁进程被杀 / 掉电会留下锁目录，超过阈值视为陈旧并抢占
+	[ $((now - old)) -ge "$UPLINK_LOCK_STALE" ] || return 1
+	rm -rf "$UPLINK_LOCK_DIR" 2>/dev/null
+	mkdir "$UPLINK_LOCK_DIR" 2>/dev/null || return 1
+	printf '%s' "$now" > "$UPLINK_LOCK_DIR/ts" 2>/dev/null
+	return 0
+}
+
+release_uplink_lock() {
+	rm -rf "$UPLINK_LOCK_DIR" 2>/dev/null
+}
+
 on_uplink() {
+	local rc
+	if ! acquire_uplink_lock; then
+		logger -t mt5700d "on_uplink: 已有一次在执行，跳过本次并发调用"
+		return 0
+	fi
+	on_uplink_locked "$@"
+	rc=$?
+	release_uplink_lock
+	return $rc
+}
+
+on_uplink_locked() {
 	local i
 	if ! manage_interface_enabled; then
 		# 只拉起、不改配置：选定的接口不存在就什么都不做

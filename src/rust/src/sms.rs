@@ -334,9 +334,21 @@ impl SmsService {
     /// 归档失败**不影响**短信本身：落盘只是留档，失败时记一条日志就过，
     /// 绝不能让「写文件失败」把已经发成功的短信报成失败。
     pub fn archive_record(&self, rec: crate::sms_store::ArchiveRecord) {
-        let Some(a) = self.archive.get() else { return };
-        if let Err(e) = a.append(vec![rec]) {
-            log_warn!("写入短信本地归档失败（不影响本次收发）: {e}");
+        let Some(a) = self.archive.get().cloned() else { return };
+        // 归档是阻塞文件 IO（读 + 解密 + 写 + rename + 配额淘汰），不能压在 async
+        // 执行线程上：一次闪存慢写会卡住整个 runtime（AT 轮询 / WS 推送一起停）。
+        // 这里是一次性有界写入、无循环，故不需要取消句柄；进程退出时随 runtime 收尾。
+        // 无 runtime（单测直接调用）时退化为同步执行，行为不变。
+        let write = move || {
+            if let Err(e) = a.append(vec![rec]) {
+                log_warn!("写入短信本地归档失败（不影响本次收发）: {e}");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                h.spawn_blocking(write);
+            }
+            Err(_) => write(),
         }
     }
 
@@ -613,6 +625,10 @@ impl SmsService {
                     "短信提交：第 {} 片的一次性形态被模组本地拒绝，退回标准两段式重试一次",
                     part.part_number
                 );
+                // 原子区间：「头（AT+CMGS=<长度>）→ PDU 载荷」两步之间绝不能让出。
+                // 头收到 `>` 后模组已进入 PDU 输入态，此时插进来的任何命令都会被
+                // 当成 PDU 吞掉，连带把别人的读写一起拖死。
+                let _atomic = tx.atomic_section();
                 let head = format!("AT+CMGS={}", part.tpdu_length);
                 let head_budget = part_timeout
                     .saturating_sub(started.elapsed())
@@ -638,6 +654,14 @@ impl SmsService {
                             )
                             .await
                     }
+                    // 裸 OK 而没有 `>`：模组没有进入 PDU 输入态，载荷根本没写进去。
+                    // 不能原样透传给 classify —— 它对裸 OK 按 Accepted 处理（一次性
+                    // 路径的既定语义），在这里会把「没发出去」报成「已提交」。
+                    // 改判结果不明，让用户去发送列表核实，而不是盲目重发。
+                    Ok(resp) if resp.ok() && !resp.has_error() => Err(
+                        "两段式第一步只回了 OK、没有输入提示符，PDU 未写入（结果不明，请勿重复发送）"
+                            .into(),
+                    ),
                     other => other,
                 }
             } else {
@@ -675,6 +699,8 @@ impl SmsService {
                 // （`smssend` 里的 `at("\x1b", 3)`）：模组可能正卡在「等 PDU」的
                 // 半开输入态，这时候紧跟着的 `AT+CPMS?` 会被当成 PDU 吞掉，
                 // 于是一次发送失败连带把后面的读写一起拖死。清完再交还通道。
+                // ESC 之前同样不能让出：让出点插进来的命令正是会被吞掉的那条。
+                let _atomic = tx.atomic_section();
                 let _ = self
                     .client
                     .run_in_transaction(
@@ -848,6 +874,10 @@ impl SmsService {
                 errors.push(format!("{mem}: 存储区名不在手册 8.1.3 的可选值（SM/ME）内，已跳过"));
                 continue;
             }
+            // 原子区间：「切区 → 清空」是一个整体。两步之间若让出通道，
+            // +CMTI 触发的读侧切区（urc.rs，不还原）会把 mem1 改到别的区，
+            // 随后的 AT+CMGD=1,4 就清在**错误的存储区**上 —— 数据丢失。
+            let _atomic = tx.atomic_section();
             let set = format!(r#"AT+CPMS="{mem}","{mem}","{mem}""#);
             // 切换失败也要把模组的原始应答带出来（+CME ERROR: 4 之类），
             // 只留一句「切换存储区失败」等于把最能定位问题的那半句丢了。
@@ -869,6 +899,9 @@ impl SmsService {
             if !switched {
                 continue;
             }
+            // 同步共享缓存：URC 派发器（+CMTI 切区）靠它知道当前 mem1，
+            // 不同步的话清空期间的切区对它不可见，后续 CMGR 会读错区。
+            self.client.note_cpms_mem1(mem).await;
             // 与厂商 WebUI 同一步的等待：见 CPMS_SWITCH_GAP —— 别在介质还没换完时删上一个区。
             tokio::time::sleep(CPMS_SWITCH_GAP).await;
             match self.client
@@ -892,12 +925,20 @@ impl SmsService {
             let areas = [&s.mem1, &s.mem2, &s.mem3];
             if areas.iter().all(|m| is_safe_mem_name(m)) {
                 let restore = format!(r#"AT+CPMS="{}","{}","{}""#, s.mem1, s.mem2, s.mem3);
-                if let Err(e) = self
+                match self
                     .client
                     .run_in_transaction(&self.ctx, &tx, &restore, crate::atclient::COMMAND_TIMEOUT)
                     .await
                 {
-                    log_warn!("清空后恢复原存储区设置失败：{e}");
+                    Ok(resp) if resp.ok() && !resp.has_error() => {
+                        // 恢复成功才更新缓存：mem1 回到用户原先的区。
+                        self.client.note_cpms_mem1(&s.mem1).await;
+                    }
+                    Ok(resp) => log_warn!(
+                        "清空后恢复原存储区设置被模组拒绝：{}",
+                        compact_detail(&resp.text())
+                    ),
+                    Err(e) => log_warn!("清空后恢复原存储区设置失败：{e}"),
                 }
             }
         }
@@ -956,9 +997,18 @@ impl SmsService {
             .open_sms_transaction(&self.ctx, "sms.set_storage", SMS_QUEUE_WAIT)
             .await?;
         let set = format!(r#"AT+CPMS="{mem}","{mem}","{mem}""#);
-        self.client
+        let resp = self
+            .client
             .run_in_transaction(&self.ctx, &tx, &set, crate::atclient::COMMAND_TIMEOUT)
             .await?;
+        // 链路层成功不等于模组接受：ERROR / +CME ERROR 也是 Ok(resp)。
+        // 不查应答就写 UCI 的话，「开机默认存储区」会落成一个模组根本没认的值，
+        // 下次重启 apply_default_storage 又按它重设，用户看到设置反复丢。
+        if !resp.ok() || resp.has_error() {
+            return Err(format!("切换存储区失败：{}", compact_detail(&resp.text())));
+        }
+        // 同步共享缓存：+CMTI 派发器据此决定要不要切区（见 urc.rs handle_new_sms）。
+        self.client.note_cpms_mem1(mem).await;
         let info = self.read_storage_in_tx(&tx).await;
         drop(tx);
         // 写回 UCI：这个选择同时是「开机默认存储区」，不落盘的话模组复位 /
@@ -1695,15 +1745,16 @@ fn classify_cmgs_result(res: &Result<crate::atclient::AtResponse, String>) -> (S
 /// 一次性形态被拒时，是否值得退回标准两段式再试一次。
 ///
 /// 判据是「PDU 还没进网络侧」：`ERROR` 与 `+CME ERROR` 都发生在模组的命令解析层，
-/// 不存在已经投递成功的可能，所以换一种形态重发不构成重复投递。反过来两种情况
-/// 必须停手：`+CMS ERROR` 是短信层/网络侧的拒绝（换形态也是同样结果，白等一轮），
+/// 不存在已经投递成功的可能，所以换一种形态重发不构成重复投递。反过来三种情况
+/// 必须停手：`+CMS ERROR` 是短信层/网络侧的拒绝（换形态也是同样结果，白等一轮）；
 /// 超时与静默是**结果不明**（模组可能已经发出去了），重试就是用户最不想看到的
-/// 「同一条短信收到两遍」。
+/// 「同一条短信收到两遍」；应答里已有 `+CMGS:` 回执行说明模组**已经收下这次提交**，
+/// 哪怕同时夹着错误行（如串进来的上报），换形态重发同样构成重复投递。
 fn needs_two_step_fallback(res: &Result<AtResponse, String>) -> bool {
     match res {
         Ok(resp) => {
             let text = resp.text();
-            !text.contains("+CMS ERROR:") && resp.has_error()
+            !text.contains("+CMS ERROR:") && !has_cmgs_reference(&text) && resp.has_error()
         }
         Err(_) => false,
     }
@@ -2345,6 +2396,64 @@ mod tests {
         assert_eq!(submits.load(std::sync::atomic::Ordering::SeqCst), 2, "一次性一次 + 两段式一次");
         let stream = modem.stream();
         assert!(stream.contains(&0x1A), "两段式重试必须以 Ctrl-Z 结束 PDU 输入");
+    }
+
+    #[tokio::test]
+    async fn two_step_bare_ok_without_prompt_is_unknown() {
+        // 两段式第一步只回裸 OK、没有 `>`：模组没进 PDU 输入态，载荷没写进去。
+        // 绝不能沿用 classify 对裸 OK 的 Accepted 语义把「没发出去」报成「已提交」。
+        let submits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let submits2 = submits.clone();
+        let (svc, modem, _ctx) = harness(move |cmd: &str| {
+            if cmd.starts_with("AT+CMGS=") {
+                let n = submits2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return if n == 0 {
+                    Reply::Lines(vec!["ERROR".into()])
+                } else {
+                    Reply::ok(&[]) // 头没有换来提示符，只有一个 OK
+                };
+            }
+            if cmd.starts_with("AT+CPMS?") {
+                return Reply::ok(&["+CPMS: \"ME\",3,50,\"ME\",3,50,\"ME\",3,50"]);
+            }
+            Reply::ok(&["+CMGF: 0"])
+        })
+        .await;
+
+        let r = svc
+            .send(SendRequest { destination: "13800138000".into(), message: "x".into(), smsc: None, dedup_key: None })
+            .await
+            .unwrap();
+        assert_eq!(r.outcome, SendOutcome::Unknown, "没写 PDU 就不能算提交：{:?}", r.message);
+        assert!(!modem.stream().contains(&0x1A), "没有提示符时绝不能写 PDU 载荷");
+    }
+
+    #[test]
+    fn fallback_stops_when_receipt_already_present() {
+        // 应答里已有 +CMGS 回执 = 模组已收下提交，哪怕夹着错误行也不得换形态重发。
+        let with_receipt: Result<AtResponse, String> =
+            Ok(AtResponse { lines: vec!["+CMGS: 12".into(), "ERROR".into()] });
+        assert!(!needs_two_step_fallback(&with_receipt), "已有回执时重发就是重复投递");
+        // 纯本地错误仍然允许回退；短信层拒绝与超时不回退。
+        let local: Result<AtResponse, String> = Ok(AtResponse { lines: vec!["ERROR".into()] });
+        assert!(needs_two_step_fallback(&local));
+        let cms: Result<AtResponse, String> =
+            Ok(AtResponse { lines: vec!["+CMS ERROR: 500".into()] });
+        assert!(!needs_two_step_fallback(&cms));
+        assert!(!needs_two_step_fallback(&Err("超时".into())));
+    }
+
+    #[tokio::test]
+    async fn set_storage_rejected_is_reported_not_persisted() {
+        // 模组拒绝切区（+CME ERROR）时必须如实报错，不能拿着 OK 的链路层结果
+        // 去写 UCI「开机默认存储区」。
+        let (svc, _modem, _ctx) = harness(script(vec![
+            ("AT+CPMS=", Reply::Lines(vec!["+CME ERROR: 4".into()])),
+        ]))
+        .await;
+        let err = svc.set_storage("SM").await.expect_err("模组拒绝必须报错");
+        assert!(err.contains("切换存储区失败"), "{err}");
+        assert!(err.contains('4'), "要带上模组错误码：{err}");
     }
 
     #[tokio::test]

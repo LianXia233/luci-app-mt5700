@@ -46,6 +46,10 @@ return L.view.extend({
 		/* ---------- 状态 ---------- */
 		var agreed = false;
 		var upgrading = false;
+		/* 一次性动作（查状态/续传/取消）的在途标志：按钮在异步窗口内
+		 * 仍在 DOM 里，连点会发起两套并发 FOTA 会话（两个轮询定时器、
+		 * 重复的 ^FOTAOEMDL/^FWUP）。 */
+		var starting = false;
 		var progress = 0;          // 0~100，来自 ^FOTADLQ 的 dl_size / file_size
 		var dlBytes = null;        // 已下载字节数
 		var totalBytes = null;     // 文件总字节数
@@ -277,6 +281,7 @@ return L.view.extend({
 		}
 
 		function start() {
+			if (upgrading || starting) return;
 			if (!agreed) { showDisclaimer(); return; }
 			var formatted = Parse.normalizeFotaUrl(urlInput.value);
 			if (!formatted) {
@@ -293,7 +298,9 @@ return L.view.extend({
 			 * 会被模组拒绝或撞上「54 FOTA is in collision state」，所以先读状态。
 			 */
 			Mt5700.info('正在检查 FOTA 状态…');
+			starting = true;
 			queryState().then(function (state) {
+				starting = false;
 				if (state != null && state !== 10) {
 					if (state === 40) {
 						/* 上次会话已下载完成：直接进入确认升级（指南规范 ^FWUP 在 40 后下发） */
@@ -316,6 +323,7 @@ return L.view.extend({
 				}
 				beginUpgrade(formatted);
 			}).catch(function () {
+				starting = false;
 				Mt5700.error('无法读取 FOTA 状态，请稍后重试');
 			});
 		}
@@ -354,6 +362,8 @@ return L.view.extend({
 					return;
 				}
 				startAt = Date.now();
+				/* 先停旧定时器再建新的：直接赋值会泄漏上一个 interval */
+				stopTimer();
 				timer = setInterval(tick, 1000);
 				tick();
 			}).catch(function (e) {
@@ -466,8 +476,11 @@ return L.view.extend({
 				E('div', { 'class': 'mt5700-modal-title' }, '确认开始固件升级'),
 				E('div', { 'class': 'mt5700-hint' }, '模组将写入已下载的固件并自动重启，过程中请勿断电，也不要执行其他操作。FOTA 会被语音、数据与拨号业务阻塞，如有此类业务请先停止。')
 			]), function () {
+				if (upgrading || starting) return;
+				starting = true;
 				/* 指南【规范】：^FWUP 需在 40（下载完成）后发起，确认弹窗停留期间状态可能已迁移 */
 				queryState().then(function (state) {
+					starting = false;
 					if (state !== 40 && state !== 50) {
 						Mt5700.error('FOTA 状态已变化（' + Parse.fotaStateMeta(state).text + '），请重新发起');
 						return;
@@ -483,6 +496,7 @@ return L.view.extend({
 						finish('触发固件升级失败', 'error');
 					});
 				}).catch(function () {
+					starting = false;
 					Mt5700.error('无法读取 FOTA 状态，请稍后重试');
 				});
 			}, '开始升级');
@@ -503,8 +517,11 @@ return L.view.extend({
 
 		/* 手动续传（指南 §5：31 挂起建议 ^FOTADL=1 续传；同一下载流无版本错配问题） */
 		function resumeDownload() {
+			if (starting) return;
+			starting = true;
 			Mt5700.info('正在恢复断点续传…');
 			Mt5700d.client.sendCommand('AT^FOTADL=1').then(function (res) {
+				starting = false;
 				if (!res.success) {
 					Mt5700.error('续传指令被模组拒绝，可取消下载后重新发起');
 					return;
@@ -519,13 +536,18 @@ return L.view.extend({
 				renderUpgrade();
 				tick();
 			}).catch(function () {
+				starting = false;
 				Mt5700.error('续传失败，请检查模组连接');
 			});
 		}
 
 		/* 手册 15.3.3：^FOTADL=0 取消下载、删除已下载文件并回到 IDLE */
 		function cancelDownload() {
+			/* 下载进行中（upgrading=true）正是需要取消的时候，只拦在途重复点击 */
+			if (starting) return;
+			starting = true;
 			Mt5700d.client.sendCommand('AT^FOTADL=0').then(function (res) {
+				starting = false;
 				if (!res.success) {
 					Mt5700.error('取消下载失败');
 					return;
@@ -534,6 +556,7 @@ return L.view.extend({
 				finish(null);
 				queryState();
 			}).catch(function () {
+				starting = false;
 				Mt5700.error('取消下载失败');
 			});
 		}

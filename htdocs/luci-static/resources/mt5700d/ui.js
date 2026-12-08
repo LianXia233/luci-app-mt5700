@@ -133,7 +133,17 @@ var Ui = (function () {
 		box.appendChild(actions);
 		mask.appendChild(box);
 		mask.addEventListener('click', function (e) {
-			if (e.target === mask && mask.parentNode) mask.parentNode.removeChild(mask);
+			if (e.target !== mask) return;
+			/* AGENTS 硬约束：点遮罩不关闭输入弹窗（已填的 PIN/PDP 等不能因误触丢），
+			 * 只轻微抖动提示，参数与 config-drawer 的 nudge 一致。 */
+			if (typeof box.animate === 'function') {
+				box.animate([
+					{ transform: 'translateX(0)' },
+					{ transform: 'translateX(-4px)' },
+					{ transform: 'translateX(4px)' },
+					{ transform: 'translateX(0)' }
+				], { duration: 220, easing: 'ease-in-out' });
+			}
 		});
 		document.body.appendChild(mask);
 		return mask;

@@ -47,9 +47,6 @@ pub struct Dispatcher {
 
     memory_full_notified: bool,
 
-    /// 上一次为读短信设过的首选存储器（`AT+CPMS` 的 `<mem1>`）。
-    sms_mem: String,
-
     partials: HashMap<String, PartialSms>,
 
     /// 短信本地归档句柄（main 注入）。未注入时只走通知、不落盘。
@@ -76,7 +73,6 @@ impl Dispatcher {
             last_sys_mode: String::new(),
             last_signal_push: None,
             memory_full_notified: false,
-            sms_mem: String::new(),
             partials: HashMap::new(),
             archive: None,
         }
@@ -98,9 +94,20 @@ impl Dispatcher {
         time: Option<String>,
         index: Option<u32>,
     ) {
-        let Some(a) = self.archive.as_ref() else { return };
-        if let Err(e) = a.append(vec![crate::sms::received_record(sender, content, time, index)]) {
-            log_warn!(Cat::Sms, "写入短信本地归档失败（不影响收发）: {e}");
+        let Some(a) = self.archive.as_ref().cloned() else { return };
+        let rec = crate::sms::received_record(sender, content, time, index);
+        // 阻塞文件 IO 必须离开 async 执行线程（理由同 SmsService::archive_record）：
+        // URC 处理任务与 AT 轮询共用 runtime，闪存慢写会把整条上报链路卡住。
+        let write = move || {
+            if let Err(e) = a.append(vec![rec]) {
+                log_warn!(Cat::Sms, "写入短信本地归档失败（不影响收发）: {e}");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                h.spawn_blocking(write);
+            }
+            Err(_) => write(),
         }
     }
 
@@ -270,10 +277,12 @@ impl Dispatcher {
         // 不代表介质已经换完（同 sms::purge_all）。
         //
         // 切与读是两次独立的 Sms 优先级下发，中间理论上可能被别人的短信事务插进去。
-        // 认下这点：切区只在「上报区与上次切到的区不同」时发生（见 mem_to_switch 的
-        // 缓存），而清空短信那条路径现在也会把区还原回去，剩下的这一丝窗口不值得
-        // 为它把每次新短信都变成一次长时间独占通道的事务。
-        if let Some(mem) = mem_to_switch(&self.sms_mem, &storage) {
+        // 认下这点：切区只在「上报区与当前首选区不同」时发生，而首选区缓存
+        // （AtClient::cpms_mem1）由短信服务与本派发器共享：purge 切区/恢复、
+        // set_storage 都会同步它，不会因陈旧缓存跳过切区让 CMGR 读错区。
+        // 剩下的这一丝窗口不值得为它把每次新短信都变成一次长时间独占通道的事务。
+        let current = self.client.cpms_mem1().await;
+        if let Some(mem) = mem_to_switch(&current, &storage) {
             let cmd = format!("AT+CPMS=\"{mem}\",\"{mem}\",\"{mem}\"");
             match self
                 .client
@@ -281,7 +290,7 @@ impl Dispatcher {
                 .await
             {
                 Ok(resp) if resp.ok() && !resp.has_error() => {
-                    self.sms_mem = mem.clone();
+                    self.client.note_cpms_mem1(&mem).await;
                     tokio::time::sleep(crate::sms::CPMS_SWITCH_GAP).await;
                 }
                 other => log_warn!(Cat::Sms,

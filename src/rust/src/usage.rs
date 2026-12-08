@@ -608,17 +608,7 @@ impl UsageTracker {
         let now = nettime::now_ts();
         let (dev, rx, tx) = self.counters().await.unwrap_or((String::new(), 0, 0));
         let mut st = self.state.lock().await;
-        st.total_rx = 0;
-        st.total_tx = 0;
-        st.peak_rx = 0;
-        st.peak_tx = 0;
-        st.start_ts = now;
-        st.last_ts = now;
-        if !dev.is_empty() {
-            st.device = dev;
-            st.last_rx = rx;
-            st.last_tx = tx;
-        }
+        reset_state(&mut st, &dev, rx, tx, now);
         let snapshot = st.clone();
         drop(st);
         self.persist(&snapshot, true).await;
@@ -664,6 +654,29 @@ impl UsageTracker {
     }
 }
 
+/// 清零时的状态重置。
+///
+/// 读到计数器就立即重建基线；读不到（dev 为空）则**作废基线**（last_ts=0），
+/// 让下一次成功采样走「只建基线不累加」分支。否则旧基线保留、总量却已清零，
+/// 下次采样会把旧基线以来的全部流量当成增量加回，出现「清零后流量复活」。
+fn reset_state(st: &mut UsageState, dev: &str, rx: u64, tx: u64, now: i64) {
+    st.total_rx = 0;
+    st.total_tx = 0;
+    st.peak_rx = 0;
+    st.peak_tx = 0;
+    st.start_ts = now;
+    if dev.is_empty() {
+        st.last_rx = 0;
+        st.last_tx = 0;
+        st.last_ts = 0;
+    } else {
+        st.device = dev.to_string();
+        st.last_rx = rx;
+        st.last_tx = tx;
+        st.last_ts = now;
+    }
+}
+
 /// 一次累加：只认正向增量，负增量（计数器归零）只重置基线。
 fn accumulate(st: &mut UsageState, dev: &str, rx: u64, tx: u64, now: i64) {
     if st.device != dev {
@@ -679,11 +692,13 @@ fn accumulate(st: &mut UsageState, dev: &str, rx: u64, tx: u64, now: i64) {
         return;
     }
     if st.last_ts <= 0 {
-        // 首次采样：只建立基线，不累加
+        // 首次采样（或清零时计数器不可读而作废了基线）：只建立基线，不累加
         st.last_rx = rx;
         st.last_tx = tx;
         st.last_ts = now;
-        st.start_ts = now;
+        if st.start_ts <= 0 {
+            st.start_ts = now;
+        }
         return;
     }
 
@@ -963,6 +978,37 @@ mod tests {
         assert_eq!(st.total_tx, 0);
         assert_eq!(st.last_rx, 12345);
         assert_eq!(st.start_ts, 100);
+    }
+
+    #[test]
+    fn reset_with_unreadable_counters_invalidates_baseline() {
+        // 清零时读不到计数器：基线必须作废，下次采样只建基线，
+        // 不能把旧基线以来的流量加回已清零的总量。
+        let mut st = base();
+        reset_state(&mut st, "", 0, 0, 200);
+        assert_eq!(st.total_rx, 0);
+        assert_eq!(st.last_ts, 0, "基线应作废");
+        assert_eq!(st.start_ts, 200);
+        accumulate(&mut st, "eth2", 5000, 4000, 205);
+        assert_eq!(st.total_rx, 0, "首次成功采样只建基线");
+        assert_eq!(st.total_tx, 0);
+        assert_eq!(st.last_rx, 5000);
+        assert_eq!(st.start_ts, 200, "清零时刻不被采样时刻覆盖");
+        accumulate(&mut st, "eth2", 5100, 4050, 210);
+        assert_eq!(st.total_rx, 100);
+        assert_eq!(st.total_tx, 50);
+    }
+
+    #[test]
+    fn reset_with_counters_rebaselines_immediately() {
+        let mut st = base();
+        reset_state(&mut st, "eth2", 5000, 4000, 200);
+        assert_eq!(st.total_rx, 0);
+        assert_eq!(st.last_rx, 5000);
+        assert_eq!(st.last_ts, 200);
+        accumulate(&mut st, "eth2", 5100, 4050, 205);
+        assert_eq!(st.total_rx, 100);
+        assert_eq!(st.total_tx, 50);
     }
 
     #[test]

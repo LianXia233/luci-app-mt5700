@@ -112,8 +112,11 @@ impl EventBus {
     }
 
     fn push(&self, value: serde_json::Value) {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let mut q = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        // seq 分配与入队必须同一临界区（理由同 RingLog::push）：锁外分配
+        // 会让「后拿号的先入队」，since() 按 seq>since 过滤时客户端永久
+        // 漏掉晚入队的小 seq 事件。
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         q.push_back((seq, value));
         while q.len() > self.max {
             q.pop_front();
@@ -281,6 +284,14 @@ impl RpcServer {
     /// 绑定并服务 RPC，直到 ctx 结束。
     /// bind 默认 127.0.0.1；websocket_allow_wan=1 或 websocket_bind=0.0.0.0 时对外监听。
     pub async fn serve(&self, port: u16, bind: &str) -> Result<(), String> {
+        // fail-closed：对外（非回环）监听必须配置认证密钥。空密钥时 authorize
+        // 会放行一切请求，若再绑到 0.0.0.0/LAN IP，等于把 AT 透传与 IMEI 写入
+        // 通道无认证暴露给网络。宁可拒绝启动 RPC，也不开无认证对外端口。
+        if !bind_is_loopback(bind) && self.auth_key.is_empty() {
+            return Err(format!(
+                "RPC 对外监听 {bind} 必须配置 websocket_auth_key，拒绝以无认证方式暴露 AT/IMEI 写入通道"
+            ));
+        }
         let listener = tokio::net::TcpListener::bind((bind, port))
             .await
             .map_err(|e| format!("监听 RPC 端口 {bind}:{port} 失败: {e}"))?;
@@ -708,7 +719,7 @@ impl RpcServer {
         }
         // 新旧一致检查：写入前回读当前 IMEI，相同则拒发（写同值只会白耗一次
         // NVRAM 写入）。回读失败时不拦截，交由结构校验与模组自身兜底。
-        if let Some(new_imei) = cmd.strip_prefix("AT^PHYNUM=IMEI,").map(str::trim) {
+        if let Some(new_imei) = imei_write_target(cmd) {
             let cur = self.run_command("AT+CGSN").await;
             if cur.success {
                 if let Some(actual) = extract_imei15(cur.data.as_deref().unwrap_or("")) {
@@ -848,10 +859,15 @@ impl RpcServer {
         // 因此必须放在事务段之前，否则浏览归档会把模组通道堵住。
         match action {
             "store_stats" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
-                let st = a.stats();
+                // 归档统计要遍历目录并解密每个会话文件，是阻塞 IO：
+                // 必须离开 async 执行线程，否则浏览归档会卡住 AT 轮询与 WS 推送。
+                let st = match tokio::task::spawn_blocking(move || a.stats()).await {
+                    Ok(st) => st,
+                    Err(e) => return err(id, format!("归档统计任务失败: {e}")),
+                };
                 let conversations: Vec<serde_json::Value> = st
                     .conversations
                     .iter()
@@ -873,14 +889,23 @@ impl RpcServer {
                 }));
             }
             "store_read" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
-                let number = params.get("number").and_then(|v| v.as_str()).unwrap_or("");
+                let number = params
+                    .get("number")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if number.is_empty() {
                     return err(id, "缺少参数 number");
                 }
-                return match a.read(number) {
+                // 读 + 解密是阻塞 IO，同样交给 spawn_blocking（理由同 store_stats）
+                let read = match tokio::task::spawn_blocking(move || a.read(&number)).await {
+                    Ok(r) => r,
+                    Err(e) => return err(id, format!("归档读取任务失败: {e}")),
+                };
+                return match read {
                     Ok(recs) => {
                         let entries: Vec<serde_json::Value> = recs
                             .iter()
@@ -903,7 +928,7 @@ impl RpcServer {
                 };
             }
             "store_drop" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
                 let number = params
@@ -935,56 +960,59 @@ impl RpcServer {
                     }
                 }
 
-                if all {
-                    match a.purge() {
-                        Ok((n, freed)) => {
-                            return ok(id, serde_json::json!({
+                /*
+                 * 只给了号码、没给任何命中线索 → 整个会话的归档一起删。
+                 * 界面上「清空该会话」走这条路；按条删除则走下面的 remove_records。
+                 */
+                if !all && fingerprints.is_empty() && indices.is_empty() && number.is_empty() {
+                    return err(id, "缺少参数：需要 number，或 all=true");
+                }
+
+                // purge / 删除 / 淘汰全是阻塞文件 IO，整体放进一个 spawn_blocking：
+                // 既不让闪存慢写卡住 runtime，也保证「删 + 重算总量」在同一线程内连续完成。
+                let sel = crate::sms_store::RecordSelector { fingerprints, indices };
+                let outcome = tokio::task::spawn_blocking(move || {
+                    if all {
+                        match a.purge() {
+                            Ok((n, freed)) => Ok(serde_json::json!({
                                 "scope": "all",
                                 "dropped": n,
                                 "freedBytes": freed,
                                 "totalBytes": a.total_bytes(),
                                 "maxBytes": a.max_bytes(),
-                            }));
+                            })),
+                            Err(e) => Err(e),
                         }
-                        Err(e) => return err(id, e),
+                    } else if sel.fingerprints.is_empty() && sel.indices.is_empty() {
+                        match a.drop_conversation(&number) {
+                            Ok(freed) => Ok(serde_json::json!({
+                                "scope": "conversation",
+                                "dropped": 1,
+                                "freedBytes": freed,
+                                "totalBytes": a.total_bytes(),
+                                "maxBytes": a.max_bytes(),
+                            })),
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        match a.remove_records(&number, &sel) {
+                            Ok((removed, touched)) => Ok(serde_json::json!({
+                                "scope": "records",
+                                "dropped": removed,
+                                "touched": touched,
+                                "totalBytes": a.total_bytes(),
+                                "maxBytes": a.max_bytes(),
+                            })),
+                            Err(e) => Err(e),
+                        }
                     }
-                }
-
-                /*
-                 * 只给了号码、没给任何命中线索 → 整个会话的归档一起删。
-                 * 界面上「清空该会话」走这条路；按条删除则走下面的 remove_records。
-                 */
-                if fingerprints.is_empty() && indices.is_empty() {
-                    if number.is_empty() {
-                        return err(id, "缺少参数：需要 number，或 all=true");
-                    }
-                    return match a.drop_conversation(&number) {
-                        Ok(freed) => ok(id, serde_json::json!({
-                            "scope": "conversation",
-                            "dropped": 1,
-                            "freedBytes": freed,
-                            "totalBytes": a.total_bytes(),
-                            "maxBytes": a.max_bytes(),
-                        })),
-                        Err(e) => err(id, e),
-                    };
-                }
-
-                match a.remove_records(
-                    &number,
-                    &crate::sms_store::RecordSelector { fingerprints, indices },
-                ) {
-                    Ok((removed, touched)) => {
-                        return ok(id, serde_json::json!({
-                            "scope": "records",
-                            "dropped": removed,
-                            "touched": touched,
-                            "totalBytes": a.total_bytes(),
-                            "maxBytes": a.max_bytes(),
-                        }));
-                    }
-                    Err(e) => return err(id, e),
-                }
+                })
+                .await;
+                return match outcome {
+                    Ok(Ok(v)) => ok(id, v),
+                    Ok(Err(e)) => err(id, e),
+                    Err(e) => err(id, format!("归档删除任务失败: {e}")),
+                };
             }
             _ => {}
         }
@@ -1544,11 +1572,14 @@ where
     }
     let mut overlong = false;
     if raw.last() != Some(&b'\n') {
-        // take 用尽仍未见换行：本行超长，排空剩余
+        // take 用尽仍未见换行：本行超长，排空剩余。
+        // 排空也必须有上限：调用方拿到 overlong 后会直接断连，但恶意对端
+        // 仍可在 RPC_READ_TIMEOUT 窗口内灌入数百 MB 无换行数据，无界 read_until
+        // 会把 drain Vec 撑爆内存。这里只丢弃有限字节（调用方随即关闭连接）。
         if raw.len() >= max {
             overlong = true;
             let mut drain = Vec::new();
-            let _ = (*reader).read_until(b'\n', &mut drain).await;
+            let _ = (&mut *reader).take(max as u64).read_until(b'\n', &mut drain).await;
         }
     } else {
         raw.pop();
@@ -1559,32 +1590,62 @@ where
     Ok(Some((String::from_utf8_lossy(&raw).into_owned(), overlong)))
 }
 
+/// 判断 RPC 绑定地址是否为回环（仅本机可达）。
+/// `0.0.0.0`/`::`/具体 LAN IP/无法解析的主机名一律视为非回环（fail-closed）。
+fn bind_is_loopback(bind: &str) -> bool {
+    if bind.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    bind.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// 从（可能含前导杂散字符或多段 CR/LF 的）命令里取出 IMEI 写入目标。
+///
+/// 模组按 CR/LF 切分 AT 命令行、且容忍行首空白/杂散字符，因此必须逐段
+/// trim 后匹配写入前缀——旧实现直接 `cmd.strip_prefix` 会被 `"\rAT^PHYNUM=IMEI,…"`
+/// 或前导空格绕过（strip_prefix 失配即放行）。非写入命令返回 None。
+fn imei_write_target(cmd: &str) -> Option<&str> {
+    for segment in cmd.split(['\r', '\n']) {
+        if let Some(rest) = segment.trim().strip_prefix("AT^PHYNUM=IMEI,") {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
 /// IMEI 写入指令（`AT^PHYNUM=IMEI,<imei>`）的结构校验：
 /// `<imei>` 必须是 15 位纯数字，且末位校验位通过 Luhn 算法
 /// （左起第 2、4…14 位翻倍、超 9 减 9，全部求和被 10 整除）。
 /// 非 IMEI 写入指令一律放行；返回 Err(原因) 时 RPC 层拒绝下发模组。
+///
+/// 逐段校验：命令里任何一段是非法 IMEI 写入都拒绝，防止前导字符或
+/// `AT+CSQ\rAT^PHYNUM=IMEI,…` 这类多段拼接绕过单段 strip_prefix。
 fn validate_imei_write(cmd: &str) -> Result<(), String> {
-    let imei = match cmd.strip_prefix("AT^PHYNUM=IMEI,") {
-        Some(rest) => rest.trim(),
-        None => return Ok(()),
-    };
-    if imei.len() != 15 || !imei.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("须为 15 位数字".into());
-    }
-    // 全为数字已确认，`b - b'0'` 不会下溢
-    let mut sum: u32 = 0;
-    for (i, b) in imei.bytes().enumerate() {
-        let mut d = (b - b'0') as u32;
-        if i % 2 == 1 {
-            d *= 2;
-            if d > 9 {
-                d -= 9;
-            }
+    for segment in cmd.split(['\r', '\n']) {
+        let Some(rest) = segment.trim().strip_prefix("AT^PHYNUM=IMEI,") else {
+            continue;
+        };
+        let imei = rest.trim();
+        if imei.len() != 15 || !imei.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("须为 15 位数字".into());
         }
-        sum += d;
-    }
-    if !sum.is_multiple_of(10) {
-        return Err("末位校验位未通过 Luhn 校验".into());
+        // 全为数字已确认，`b - b'0'` 不会下溢
+        let mut sum: u32 = 0;
+        for (i, b) in imei.bytes().enumerate() {
+            let mut d = (b - b'0') as u32;
+            if i % 2 == 1 {
+                d *= 2;
+                if d > 9 {
+                    d -= 9;
+                }
+            }
+            sum += d;
+        }
+        if !sum.is_multiple_of(10) {
+            return Err("末位校验位未通过 Luhn 校验".into());
+        }
     }
     Ok(())
 }
@@ -1612,7 +1673,7 @@ fn extract_imei15(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod imei_write_guard_tests {
-    use super::{extract_imei15, validate_imei_write};
+    use super::{extract_imei15, imei_write_target, validate_imei_write};
 
     #[test]
     fn 非写入指令不受影响() {
@@ -1658,6 +1719,30 @@ mod imei_write_guard_tests {
         assert_eq!(extract_imei15(""), None);
         assert_eq!(extract_imei15("12345678901234"), None); // 14 位
         assert_eq!(extract_imei15("8622340512345678"), None); // 16 位 IMEISV，无恰好 15 位段
+    }
+
+    #[test]
+    fn 前导杂散字符不得绕过校验() {
+        // 模组容忍行首 CR/空白，旧 strip_prefix 失配即放行 → 非法 IMEI 被写入。
+        assert!(validate_imei_write("\rAT^PHYNUM=IMEI,123456789012345").is_err());
+        assert!(validate_imei_write(" AT^PHYNUM=IMEI,12345").is_err());
+        assert!(validate_imei_write("\r\nAT^PHYNUM=IMEI,490154203237519").is_err());
+        // 合法值即便带前导字符也应放行
+        assert!(validate_imei_write("\rAT^PHYNUM=IMEI,490154203237518").is_ok());
+    }
+
+    #[test]
+    fn 多段拼接中的非法写入也被拒() {
+        assert!(validate_imei_write("AT+CSQ\rAT^PHYNUM=IMEI,123456789012345").is_err());
+        assert!(validate_imei_write("AT+CSQ\nAT^PHYNUM=IMEI,490154203237518").is_ok());
+    }
+
+    #[test]
+    fn 写入目标提取容忍前导与多段() {
+        assert_eq!(imei_write_target("\rAT^PHYNUM=IMEI, 490154203237518 "), Some("490154203237518"));
+        assert_eq!(imei_write_target("AT+CSQ\rAT^PHYNUM=IMEI,862234051234567"), Some("862234051234567"));
+        assert_eq!(imei_write_target("AT+CSQ"), None);
+        assert_eq!(imei_write_target("AT^PHYNUM=IMEI"), None);
     }
 }
 
@@ -1769,5 +1854,89 @@ mod imei_reject_shape_tests {
         // 但两条路径必须同时具备它，避免回归成「一处有一处没有」。
         assert_eq!(invalid.as_object().unwrap().keys().collect::<Vec<_>>(),
                    unchanged.as_object().unwrap().keys().collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod rpc_line_guard_tests {
+    use super::{bind_is_loopback, read_line_limited};
+    use tokio::io::BufReader;
+
+    #[test]
+    fn 回环判定_fail_closed() {
+        assert!(bind_is_loopback("127.0.0.1"));
+        assert!(bind_is_loopback("::1"));
+        assert!(bind_is_loopback("localhost"));
+        assert!(!bind_is_loopback("0.0.0.0"));
+        assert!(!bind_is_loopback("::"));
+        assert!(!bind_is_loopback("192.168.1.1"));
+        assert!(!bind_is_loopback("not-an-ip"));
+    }
+
+    #[tokio::test]
+    async fn 超长行排空有上限不会吞掉全部输入() {
+        let max = 16usize;
+        let total = 100_000u64;
+        let data = vec![b'x'; total as usize]; // 全程无换行
+        let mut reader = BufReader::new(std::io::Cursor::new(data));
+        let (line, overlong) = read_line_limited(&mut reader, max).await.unwrap().unwrap();
+        assert!(overlong);
+        assert_eq!(line.len(), max);
+        // 旧实现无界 read_until 会把 10 万字节全部吞进 drain；修复后初次
+        // take(max) + 排空 take(max) 至多触发一次缓冲填充，游标远小于 total。
+        assert!(reader.get_ref().position() < total);
+    }
+
+    #[tokio::test]
+    async fn 正常行读取并去掉_crlf() {
+        let mut reader = BufReader::new(std::io::Cursor::new(b"AT+CSQ\r\n".to_vec()));
+        let (line, overlong) = read_line_limited(&mut reader, 8192).await.unwrap().unwrap();
+        assert_eq!(line, "AT+CSQ");
+        assert!(!overlong);
+    }
+
+    #[tokio::test]
+    async fn eof_返回_none() {
+        let mut reader = BufReader::new(std::io::Cursor::new(Vec::new()));
+        assert!(read_line_limited(&mut reader, 8192).await.unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod event_bus_seq_tests {
+    use super::EventBus;
+    use std::sync::Arc;
+
+    #[test]
+    fn concurrent_push_keeps_seq_order_and_loses_nothing() {
+        // 回归：seq 曾在锁外分配，并发入队顺序与 seq 错位后，
+        // 前端 events(since) 按 seq>since 过滤会永久漏掉晚入队的小 seq 事件。
+        let bus = Arc::new(EventBus::new(10_000));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let bus = Arc::clone(&bus);
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        bus.push(serde_json::json!({ "t": t, "i": i }));
+                    }
+                })
+            })
+            .collect();
+        for h in threads {
+            h.join().unwrap();
+        }
+        let (seq, all) = bus.since(0);
+        assert_eq!(seq, 1600);
+        assert_eq!(all.len(), 1600, "并发 push 不得丢事件");
+        {
+            // 作用域限定：std Mutex 不可重入，持锁期间再调 since() 会自死锁
+            let q = bus.events.lock().unwrap_or_else(|e| e.into_inner());
+            let items: Vec<&(u64, serde_json::Value)> = q.iter().collect();
+            for w in items.windows(2) {
+                assert!(w[1].0 > w[0].0, "入队顺序必须与 seq 一致: {} -> {}", w[0].0, w[1].0);
+            }
+        }
+        let (_, tail) = bus.since(800);
+        assert_eq!(tail.len(), 800, "增量拉取不重不漏");
     }
 }

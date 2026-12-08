@@ -416,8 +416,14 @@ return L.view.extend({
 
 		infCard._body.appendChild(Mt5700.panelActions(
 			Mt5700.primaryButton('设置 DMZ', function () {
-				if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(dmzInput.value.trim())) { Mt5700.error('请输入有效的 IPv4 地址'); return; }
-				handleDMZ('enable', dmzInput.value.trim());
+				// DMZ 仅支持 IPv4（手册 16.23.3）：四段且每段 0~255。
+				// 旧正则只查位数，999.999.999.999 也能通过，会把非法地址下发给模组。
+				var dmzIp = dmzInput.value.trim();
+				var m4 = dmzIp.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+				if (!m4 || Number(m4[1]) > 255 || Number(m4[2]) > 255 || Number(m4[3]) > 255 || Number(m4[4]) > 255) {
+					Mt5700.error('请输入有效的 IPv4 地址（四段，每段 0~255）'); return;
+				}
+				handleDMZ('enable', dmzIp);
 			}),
 			Mt5700.dangerButton('关闭 DMZ', function () {
 				handleDMZ('disable');
@@ -716,6 +722,10 @@ return L.view.extend({
 					settings.dialMode = mode; settings.enable = 1;
 				});
 			});
+			/* 手册 16.18：拨号方式与自动拨号开关在同一条 ^SETAUTODIAL 里，
+			 * 修改方式随命令带 enable=1。用户刚关掉自动拨号，必须明说
+			 * 「应用会重新开启自动拨号」，不能静默替用户做这个决定。 */
+			Mt5700.warning('已暂存拨号方式修改：应用时将随该命令重新开启自动拨号');
 			stageHint();
 		}
 
@@ -847,6 +857,33 @@ return L.view.extend({
 			}).catch(function () { Mt5700.error('获取PDP上下文失败'); });
 		}
 
+		/* PDP 地址校验：IPv4 四段 0~255；IPv6 允许一次 :: 压缩。
+		 * 不认嵌入式 IPv4（::ffff:1.2.3.4）——模组 PDP 地址实际只回纯 IPv6。 */
+		function isPdpAddr(s) {
+			var m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+			if (m) {
+				for (var i = 1; i <= 4; i++) { if (Number(m[i]) > 255) return false; }
+				return true;
+			}
+			if (!/^[0-9A-Fa-f:]+$/.test(s) || s.indexOf(':') < 0) return false;
+			if (s.indexOf('::') !== s.lastIndexOf('::')) return false;
+			var groups;
+			if (s.indexOf('::') >= 0) {
+				var halves = s.split('::');
+				var left = halves[0] ? halves[0].split(':') : [];
+				var right = halves[1] ? halves[1].split(':') : [];
+				if (left.length + right.length > 7) return false;
+				groups = left.concat(right);
+			} else {
+				groups = s.split(':');
+				if (groups.length !== 8) return false;
+			}
+			for (var j = 0; j < groups.length; j++) {
+				if (!/^[0-9A-Fa-f]{1,4}$/.test(groups[j])) return false;
+			}
+			return true;
+		}
+
 		function openEdit(data) {
 			var isNew = !data;
 			var edit = data
@@ -859,13 +896,35 @@ return L.view.extend({
 				{ key: 'pdp_addr', label: 'PDP 地址 (可选)', value: edit.pdp_addr, placeholder: '通常留空由基站动态分配' }
 			], function (values) {
 				var cid = Number(values.cid);
-				if (!cid || !values.type) { Mt5700.error('请填写 CID 和协议类型'); return; }
+				/* CID 必须是 1~20 的整数：小数/负数/超范围要么被模组拒绝，
+				 * 要么写进错误上下文（旧写法 !cid 拦不住 1.5 与 -1）。 */
+				if (!Number.isInteger(cid) || cid < 1 || cid > 20 || !values.type) {
+					Mt5700.error('CID 须为 1~20 的整数，且必须选择协议类型');
+					return;
+				}
 				if (isNew && pdpList.some(function (ctx) { return ctx.cid === cid; })) {
 					Mt5700.error('CID 已存在，请选择其他 CID');
 					return;
 				}
-				var cmd = 'AT+CGDCONT=' + cid + ',"' + values.type + '","' + (values.apn || '') + '",' +
-					(values.pdp_addr || '') + ',0,0';
+				var apn = String(values.apn || '').trim();
+				var addr = String(values.pdp_addr || '').trim();
+				/* 引号/反斜杠/换行会破坏 AT 命令定界 —— 换行等价于注入一条
+				 * 新命令，绝不能原样拼进 AT+CGDCONT。 */
+				if (/["\\\r\n]/.test(apn)) {
+					Mt5700.error('APN 不能包含引号、反斜杠或换行符');
+					return;
+				}
+				if (apn.length > 100) {
+					Mt5700.error('APN 长度不能超过 100 个字符');
+					return;
+				}
+				if (addr && !isPdpAddr(addr)) {
+					Mt5700.error('PDP 地址须为合法的 IPv4/IPv6 地址，或留空由基站动态分配');
+					return;
+				}
+				/* PDP_addr 按 3GPP TS 27.007 是带引号的字符串参数；留空时保持省略 */
+				var cmd = 'AT+CGDCONT=' + cid + ',"' + values.type + '","' + apn + '",' +
+					(addr ? '"' + addr + '"' : '') + ',0,0';
 				staged.set('pdp-' + cid, 'PDP 上下文 CID ' + cid, function () {
 					return Ui.sendCmd(cmd).then(function (res) {
 						if (!res.success) throw new Error('PDP 上下文保存失败');

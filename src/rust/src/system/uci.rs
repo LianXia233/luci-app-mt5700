@@ -131,6 +131,18 @@ pub fn validate_text(value: &str) -> bool {
 	!value.contains(['\0', '\n', '\r'])
 }
 
+/// 包名白名单：仅字母/数字/下划线/连字符，与 libuci 的包文件名一致。
+///
+/// 包名会直接拼进 `/etc/config/<name>` 与 `/tmp/.uci/<name>` 路径，
+/// 不校验则 `../../etc/passwd`、绝对路径、含 `.`/`/` 的名字可造成路径穿越。
+fn valid_package_name(name: &str) -> bool {
+	!name.is_empty()
+		&& name.len() <= 64
+		&& name
+			.bytes()
+			.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// 生产环境的配置根（`MT5700_UCI_DIR` 可覆盖，见 [`Uci::new`]）。
 pub const DEFAULT_CONFDIR: &str = "/etc/config";
 const DEFAULT_SAVEDIR: &str = "/tmp/.uci";
@@ -629,6 +641,9 @@ impl Uci {
 
 	/// 确保包已载入缓存。`create` 为真时允许文件不存在（新建空包）。
 	fn ensure_loaded(&mut self, name: &str, create: bool) -> Result<(), String> {
+		if !valid_package_name(name) {
+			return Err(format!("非法的 UCI 包名 {name:?}（仅允许字母、数字、_ 与 -）"));
+		}
 		if self.packages.contains_key(name) {
 			return Ok(());
 		}
@@ -675,6 +690,9 @@ fn split_key(key: &str) -> Result<(&str, &str, Option<&str>), String> {
 	if section.is_empty() || option.is_some_and(str::is_empty) {
 		return Err(format!("{key} 不是合法的 UCI 键"));
 	}
+	if !valid_package_name(pkg) {
+		return Err(format!("非法的 UCI 包名 {pkg:?}（仅允许字母、数字、_ 与 -）"));
+	}
 	Ok((pkg, section, option))
 }
 
@@ -689,6 +707,9 @@ fn split_section(key: &str) -> Result<(&str, &str), String> {
 	let section = section.expect("已判空");
 	if section.is_empty() {
 		return Err(format!("{key} 不是合法的 UCI 键"));
+	}
+	if !valid_package_name(pkg) {
+		return Err(format!("非法的 UCI 包名 {pkg:?}（仅允许字母、数字、_ 与 -）"));
 	}
 	Ok((pkg, section))
 }
@@ -832,14 +853,17 @@ fn parse_config(package: &str, text: &str) -> Result<Vec<Section>, String> {
 		}
 	}
 
-	// 匿名段名在解析全部完成后统一生成（命名依赖该段的选项内容）。
+	// 与 libuci file.c 一致：同名同类型的具名段合并为一个，类型不同报错。
+	// 必须先合并再命名：libuci 的 n_section 只对「真正新增的段」递增，
+	// 被合并掉的重复段不占计数。
+	merge_duplicate_sections(&mut sections, package)?;
+	// 匿名段名按合并后的位置生成（1-based，含具名段），与 libuci
+	// `uci_fixup_section` 的 `++package->n_section` 一致。
 	for (i, sec) in sections.iter_mut().enumerate() {
 		if sec.anonymous {
-			sec.name = anonymous_name(i + 1, sec);
+			sec.name = anonymous_name(i + 1, &sec.type_);
 		}
 	}
-	// 与 libuci file.c 一致：同名同类型的具名段合并为一个，类型不同报错。
-	merge_duplicate_sections(&mut sections, package)?;
 	Ok(sections)
 }
 
@@ -850,7 +874,8 @@ fn merge_duplicate_sections(sections: &mut Vec<Section>, package: &str) -> Resul
 	while i < sections.len() {
 		let mut j = i + 1;
 		while j < sections.len() {
-			if sections[j].name != sections[i].name {
+			// 匿名段此时名字还是空串，不能拿空名互相匹配（否则所有匿名段会被并成一个）
+			if sections[i].name.is_empty() || sections[j].name != sections[i].name {
 				j += 1;
 				continue;
 			}
@@ -1278,14 +1303,14 @@ fn unquote(raw: &str) -> String {
 // 匿名段命名（与 libuci `uci_fixup_section` 同算法）
 // ---------------------------------------------------------------------------
 
-fn anonymous_name(counter: usize, sec: &Section) -> String {
-	let mut hash = djbhash(u32::MAX, &sec.type_);
-	for (key, value) in &sec.options {
-		hash = djbhash(hash, key);
-		if let Value::Single(v) = value {
-			hash = djbhash(hash, v);
-		}
-	}
+/// 匿名段名，与 libuci `uci_fixup_section` 同算法：
+/// `cfg` + 两位十六进制段序号 + 四位十六进制哈希。
+///
+/// 哈希**只取段类型**：libuci 在段刚创建、选项还没解析时就 fixup 名字，
+/// 那时 options 为空。把选项键值也哈希进去会生成与真实 uci 不同的名字，
+/// 导致 `uci get pkg.cfgXXXX` 这类引用对不上、增量 ADD 被静默跳过。
+fn anonymous_name(counter: usize, type_: &str) -> String {
+	let hash = djbhash(u32::MAX, type_);
 	format!("cfg{counter:02x}{:04x}", hash % (1 << 16))
 }
 
@@ -1711,6 +1736,53 @@ config schedule 'night'
 		let exported = export(&pkg);
 		assert!(exported.contains("config interface\n"), "{exported}");
 		assert!(!exported.contains("'cfg"), "{exported}");
+	}
+
+	#[test]
+	fn anonymous_name_hashes_type_only_and_counts_all_sections() {
+		// 同类型、不同选项的两个匿名段：哈希部分必须相同（libuci 只哈希类型），
+		// 序号部分按「含具名段」的 1-based 位置递增。
+		let text = "config interface 'wan'\n\toption proto 'dhcp'\n\
+			config interface\n\toption proto 'static'\n\
+			config interface\n\toption proto 'pppoe'\n";
+		let pkg = parse_config("t", text).unwrap();
+		assert_eq!(pkg.len(), 3);
+		assert_eq!(pkg[0].name, "wan");
+		let suffix = &pkg[1].name[5..];
+		assert_eq!(&pkg[2].name[5..], suffix, "选项内容不得影响哈希");
+		assert_eq!(&pkg[1].name[..5], "cfg02", "具名段也占序号");
+		assert_eq!(&pkg[2].name[..5], "cfg03");
+		assert_eq!(
+			pkg[1].name,
+			format!("cfg02{:04x}", djbhash(u32::MAX, "interface") % (1 << 16))
+		);
+	}
+
+	#[test]
+	fn duplicate_named_sections_merge_before_naming() {
+		// 重复具名段被合并不占序号：后面的匿名段应是 cfg02 而不是 cfg03。
+		let text = "config interface 'wan'\n\toption proto 'dhcp'\n\
+			config interface 'wan'\n\toption mtu '1500'\n\
+			config interface\n\toption proto 'static'\n";
+		let pkg = parse_config("t", text).unwrap();
+		assert_eq!(pkg.len(), 2);
+		assert_eq!(pkg[0].get_str("mtu"), Some("1500"));
+		assert!(pkg[1].name.starts_with("cfg02"), "{}", pkg[1].name);
+	}
+
+	#[test]
+	fn package_name_rejects_path_traversal() {
+		assert!(valid_package_name("mt5700d"));
+		assert!(valid_package_name("wireless"));
+		assert!(valid_package_name("my-pkg_2"));
+		for bad in ["", "../etc/passwd", "..\\..\\x", "/etc/passwd", "a.b", "a/b", "a\\b", "a\0b"] {
+			assert!(!valid_package_name(bad), "{bad:?} 应被拒绝");
+		}
+		let (_t, dir) = confdir(&[("mt5700d", SAMPLE)]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert!(uci.show("../mt5700d").is_err());
+		assert!(uci.get("../mt5700d.main.port").is_err());
+		assert!(uci.set("../mt5700d.main.port", "1").is_err());
 	}
 
 	#[test]

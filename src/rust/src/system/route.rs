@@ -450,10 +450,11 @@ fn dump_once(message_type: u16, family: u8) -> Result<Vec<Vec<u8>>, RouteError> 
             match kind {
                 NLMSG_DONE => return Ok(out),
                 NLMSG_ERROR => {
-                    let code = payload.first().map(|_| native_i32(payload, 0)).unwrap_or(0);
+                    let code = nlmsg_error_code(payload)?;
                     if code != 0 {
+                        // unsigned_abs 而非 abs：errno 取反时 i32::MIN 会让 abs 溢出 panic。
                         return Err(RouteError::Io(std::io::Error::from_raw_os_error(
-                            code.abs(),
+                            code.unsigned_abs() as i32,
                         )));
                     }
                     return Ok(out);
@@ -476,6 +477,21 @@ fn native_i32(bytes: &[u8], offset: usize) -> i32 {
         bytes[offset + 2],
         bytes[offset + 3],
     ])
+}
+
+/// 读取 NLMSG_ERROR payload 首部的错误码（负 errno，0 表示 ACK）。
+///
+/// payload 不足 4 字节时无法读出完整 i32，直接判协议错误——旧实现用
+/// `payload.first()` 只保证非空就调 `native_i32` 读 4 字节，1~3 字节的
+/// 畸形报文会越界 panic（release 下 panic=abort 直接崩掉常驻进程）。
+fn nlmsg_error_code(payload: &[u8]) -> Result<i32, RouteError> {
+    if payload.len() < 4 {
+        return Err(RouteError::Protocol(format!(
+            "NLMSG_ERROR payload 仅 {} 字节，不足 4 字节错误码",
+            payload.len()
+        )));
+    }
+    Ok(native_i32(payload, 0))
 }
 
 fn align4(len: usize) -> usize {
@@ -1298,5 +1314,28 @@ mod tests {
         let (events, resync) = parse_event_datagram(&data, data.len());
         assert!(events.is_empty());
         assert!(resync.is_some());
+    }
+
+    #[test]
+    fn nlmsg_error_short_payload_is_protocol_error_not_panic() {
+        // 1~3 字节不足以读出 i32 错误码：必须判协议错误，绝不越界 panic。
+        for n in 0..4usize {
+            let payload = vec![0u8; n];
+            assert!(
+                matches!(nlmsg_error_code(&payload), Err(RouteError::Protocol(_))),
+                "len={n} 应判协议错误"
+            );
+        }
+    }
+
+    #[test]
+    fn nlmsg_error_code_reads_ack_and_errno() {
+        assert_eq!(nlmsg_error_code(&0i32.to_ne_bytes()).unwrap(), 0);
+        assert_eq!(nlmsg_error_code(&(-2i32).to_ne_bytes()).unwrap(), -2);
+        // errno 取绝对值用 unsigned_abs：i32::MIN 也不会溢出 panic。
+        let min = nlmsg_error_code(&i32::MIN.to_ne_bytes()).unwrap();
+        assert_eq!(min, i32::MIN);
+        assert_eq!(min.unsigned_abs(), 2147483648u32);
+        assert_eq!((-2i32).unsigned_abs() as i32, 2);
     }
 }

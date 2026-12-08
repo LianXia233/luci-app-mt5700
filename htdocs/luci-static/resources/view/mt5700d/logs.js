@@ -432,6 +432,7 @@ return L.view.extend({
 			catByKey: {},        /* key -> 类别定义 */
 			catByCode: {},       /* 大写 code -> key：解析插件日志文件用 */
 			catSig: '',          /* catList 的签名，变了才重建类别条 DOM */
+			expandedKeys: {},    /* 用户展开过的长消息（dedupKey -> true），重建 DOM 后保持展开 */
 			pluginFile: null     /* logs RPC 下发的 {enabled, path, max_bytes} */
 		};
 
@@ -806,6 +807,12 @@ return L.view.extend({
 
 		/* ---------------- 渲染 ---------------- */
 		function renderList() {
+			/* 重建前记下滚动位置：每 5s 一次的全量 innerHTML 重建会把视图
+			 * 拽回顶部，用户翻历史根本读不完。原本贴底则继续跟随最新，
+			 * 否则恢复原位（条目只往后追加，上方行内容不变）。 */
+			var prevScroll = listEl.scrollTop;
+			var atBottom = (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight) < 24;
+			var hadContent = listEl.childNodes.length > 0;
 			listEl.innerHTML = '';
 			footer.innerHTML = '';
 
@@ -870,6 +877,11 @@ return L.view.extend({
 
 			/* footer 统计 */
 			renderFooter(all, list);
+
+			/* 恢复滚动（见函数开头注释）；首次渲染无旧位置可恢复 */
+			if (hadContent) {
+				listEl.scrollTop = atBottom ? listEl.scrollHeight : prevScroll;
+			}
 		}
 
 		/* 更新类别条按钮的计数与激活状态。
@@ -954,14 +966,20 @@ return L.view.extend({
 				msg.appendChild(highlight(textToRender));
 			}
 
-			/* 超长消息折叠：正文超过约 160 字符时默认折叠 */
+			/* 超长消息折叠：正文超过约 160 字符时默认折叠。
+			 * 展开状态按内容键记在 state.expandedKeys：定时全量重建 DOM
+			 * 不能把用户刚展开的行又折回去。 */
 			var rawLen = (dir ? dir.rest : e.msg).length;
 			if (rawLen > 160) {
-				msg.classList.add('mt5700-logmsg-clamped');
-				var expandBtn = E('span', { 'class': 'mt5700-logexpand', role: 'button', tabindex: '0' }, '展开');
+				var ekey = dedupKey(e);
+				var wasExpanded = !!state.expandedKeys[ekey];
+				if (!wasExpanded) msg.classList.add('mt5700-logmsg-clamped');
+				var expandBtn = E('span', { 'class': 'mt5700-logexpand', role: 'button', tabindex: '0' }, wasExpanded ? '收起' : '展开');
 				expandBtn.addEventListener('click', function () {
 					var clamped = msg.classList.toggle('mt5700-logmsg-clamped');
 					expandBtn.textContent = clamped ? '展开' : '收起';
+					if (clamped) delete state.expandedKeys[ekey];
+					else state.expandedKeys[ekey] = true;
 				});
 				expandBtn.addEventListener('keydown', function (ev) {
 					if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); expandBtn.click(); }

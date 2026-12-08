@@ -274,6 +274,9 @@ function loadView(Parse, ls, opts) {
 			root.className = 'mt5700-page';
 			root._body = new Node('div');
 			root._hero = new Node('div');
+			/* 真实 Mt5700.page() 会挂 _heroArgs（见 mt5700.js），视图据此压 compact hero。
+			 * 桩缺它会让 sms_center.js 第一行 `page._heroArgs.extraClass=…` 抛 TypeError。 */
+			root._heroArgs = { title: '', subtitle: '', badge: '' };
 			return root;
 		},
 		/*

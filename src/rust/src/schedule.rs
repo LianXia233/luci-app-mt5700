@@ -17,6 +17,10 @@ use tokio::sync::RwLock;
 /// 扫频结束后留给模组重新驻留的时间，这段时间内不做无服务判定。
 const SCAN_RECOVERY_GRACE: Duration = Duration::from_secs(60);
 
+/// 连续失败退避上限：坏配置（如 type=3 但 bands 为空）不能每个检测周期
+/// 都复位一次射频/推一条通知，重试间隔指数拉长到封顶。
+const FAIL_BACKOFF_MAX: Duration = Duration::from_secs(1800);
+
 /// 重连后补下发锁频的静默期。
 ///
 /// USB 重新枚举 / 模组自重启会把锁频清掉，此时必须重新下发一次，否则「夜里锁了
@@ -56,6 +60,10 @@ pub struct SchedState {
     pub applied_at: Instant,
     /// 已处理过的 AT 连接代次：模组重连后锁频会失效，靠它识别「需要补下发」。
     pub connect_epoch: u64,
+    /// 连续下发失败次数（退避用）：成功或配置热替换时清零。
+    pub fail_count: u32,
+    /// 退避窗口：此刻之前不再重试下发（时段切换不受限）。
+    pub retry_not_before: Option<Instant>,
 }
 
 impl Scheduler {
@@ -79,6 +87,8 @@ impl Scheduler {
                 announced: false,
                 applied_at: Instant::now(),
                 connect_epoch: 0,
+                fail_count: 0,
+                retry_not_before: None,
             })),
         })
     }
@@ -92,6 +102,9 @@ impl Scheduler {
         let mut s = self.state.write().await;
         s.cfg = cfg;
         s.announced = false;
+        // 新配置（可能已修好频段）值得立即重试，不继承旧配置的退避窗口。
+        s.fail_count = 0;
+        s.retry_not_before = None;
     }
 
     pub async fn status(&self) -> SchedStatusDto {
@@ -165,14 +178,21 @@ impl Scheduler {
     }
 
     /// 记录 AT 连接代次；代次变化说明模组重连过，模组侧的锁频已被清空。
+    ///
+    /// 静默期内**不消费**这次代次变化：若先更新 connect_epoch 再因静默期跳过，
+    /// 下一轮 tick 会认为「没有新重连」而永久漏掉这次锁频重下发。
     async fn note_reconnect(&self) {
         let epoch = self.client.connect_epoch();
         let mut s = self.state.write().await;
         if epoch == s.connect_epoch {
             return;
         }
+        if s.applied && s.applied_at.elapsed() < REAPPLY_AFTER_RECONNECT_QUIET {
+            // 仍在静默期：保留旧代次，下一轮再判，事件不丢
+            return;
+        }
         s.connect_epoch = epoch;
-        if s.applied && s.applied_at.elapsed() >= REAPPLY_AFTER_RECONNECT_QUIET {
+        if s.applied {
             log_info!("模组重连，按当前时段重新下发锁频");
             s.applied = false;
         }
@@ -213,24 +233,43 @@ impl Scheduler {
         };
 
         if target != mode || !applied || want != last {
-            let ok = if !target.is_empty() {
-                log_info!("时段切换: {} -> {}", or_none(&mode), target);
-                self.apply_lock(&want, &target).await
-            } else if applied {
-                log_info!("当前时段无需锁频，解锁所有频段");
-                self.apply_lock(&unlock_config(), "解锁").await
-            } else {
-                true
+            // 退避窗口：连续失败后不再每个周期都重试（坏配置否则会周期性
+            // 复位射频并刷推送）。时段切换（target != mode）是新意图，不受退避限制。
+            let in_backoff = {
+                let s = self.state.read().await;
+                target == mode
+                    && s.retry_not_before.is_some_and(|t| Instant::now() < t)
             };
-            // 仅在下发成功时标记 applied，失败留给下一周期重试
-            if ok {
-                let mut s = self.state.write().await;
-                s.current_mode = target.clone();
-                s.last_applied = want.clone();
-                s.applied = true;
-                s.applied_at = Instant::now();
+            if in_backoff {
+                // 静默跳过：失败时已记过 warn，这里再记就是每周期一条噪声。
             } else {
-                log_warn!("锁频下发失败，保持 applied=false 以便下周期重试");
+                let ok = if !target.is_empty() {
+                    log_info!("时段切换: {} -> {}", or_none(&mode), target);
+                    self.apply_lock(&want, &target).await
+                } else if applied {
+                    log_info!("当前时段无需锁频，解锁所有频段");
+                    self.apply_lock(&unlock_config(), "解锁").await
+                } else {
+                    true
+                };
+                let mut s = self.state.write().await;
+                if ok {
+                    s.current_mode = target.clone();
+                    s.last_applied = want.clone();
+                    s.applied = true;
+                    s.applied_at = Instant::now();
+                    s.fail_count = 0;
+                    s.retry_not_before = None;
+                } else {
+                    s.fail_count = s.fail_count.saturating_add(1);
+                    let delay = fail_backoff(s.cfg.check_interval, s.fail_count);
+                    s.retry_not_before = Some(Instant::now() + delay);
+                    log_warn!(
+                        "锁频下发失败（连续第 {} 次），{}s 后重试",
+                        s.fail_count,
+                        delay.as_secs()
+                    );
+                }
             }
         }
 
@@ -308,6 +347,17 @@ impl Scheduler {
     /// 下发一次完整的锁频切换。
     /// 返回是否成功：至少下发一条锁频命令且均 OK；一条锁频命令都未下发时视为失败。
     async fn apply_lock(&self, cfg: &LockPair, mode: &str) -> bool {
+        // 先生成命令再决定动不动射频：LTE/NR 都生成不出命令（如出厂配置
+        // type=3 但 bands 为空、解锁开关全关）时，CFUN=0/1 白打一轮会把 WAN
+        // 断一次，叠加失败重试就成了周期性复位循环。此时直接跳过，不碰射频、
+        // 不推通知，由 tick 的退避窗口拉长重试间隔。
+        let lte = self.lte_command(&cfg.lte).await;
+        let nr = self.nr_command(&cfg.nr).await;
+        if lte.is_none() && nr.is_none() {
+            log_warn!("{mode}：生成不出任何锁频/解锁命令（频段为空或解锁开关关闭），跳过本轮，不切换飞行模式");
+            return false;
+        }
+
         let switch_count = {
             let mut s = self.state.write().await;
             s.switch_count += 1;
@@ -332,7 +382,7 @@ impl Scheduler {
             }
         }
 
-        if let Some((cmd, action)) = self.lte_command(&cfg.lte).await {
+        if let Some((cmd, action)) = lte {
             lock_attempts += 1;
             if self.run_lock_command(&cmd, &action).await {
                 done.push(action);
@@ -344,7 +394,7 @@ impl Scheduler {
             }
         }
 
-        if let Some((cmd, action)) = self.nr_command(&cfg.nr).await {
+        if let Some((cmd, action)) = nr {
             lock_attempts += 1;
             if self.run_lock_command(&cmd, &action).await {
                 done.push(action);
@@ -556,6 +606,15 @@ fn unlock_config() -> LockPair {
     LockPair { lte: BandLock { type_: 0, ..Default::default() }, nr: BandLock { type_: 0, ..Default::default() } }
 }
 
+/// 失败退避时长：检测间隔 × 2^(连续失败次数-1)，封顶 FAIL_BACKOFF_MAX。
+/// 第一次失败仍按原检测间隔重试（偶发失败不该被惩罚），之后指数拉长。
+fn fail_backoff(check_interval: Duration, fail_count: u32) -> Duration {
+    let base = check_interval.as_secs().max(1);
+    let shift = fail_count.saturating_sub(1).min(16);
+    let secs = base.saturating_mul(1u64 << shift).min(FAIL_BACKOFF_MAX.as_secs());
+    Duration::from_secs(secs)
+}
+
 /*
  * 夜间时段判定。区间是**半开** `[start, end)`：`end` 那一分钟已算日间。
  * 别和 `config::in_poll_window` 互相照抄 —— 那边是闭区间且「起止相等」按全天处理，
@@ -660,5 +719,91 @@ pub(crate) async fn sleep_ctx(ctx: &tokio::sync::watch::Receiver<bool>, d: Durat
     tokio::select! {
         _ = tokio::time::sleep(d) => true,
         _ = ctx_c.changed() => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+    #[test]
+    fn fail_backoff_grows_exponentially_and_caps() {
+        let i = Duration::from_secs(60);
+        assert_eq!(fail_backoff(i, 1), Duration::from_secs(60), "第一次失败仍按原间隔");
+        assert_eq!(fail_backoff(i, 2), Duration::from_secs(120));
+        assert_eq!(fail_backoff(i, 3), Duration::from_secs(240));
+        assert_eq!(fail_backoff(i, 20), FAIL_BACKOFF_MAX, "指数增长必须封顶");
+        assert_eq!(fail_backoff(Duration::ZERO, 1), Duration::from_secs(1), "间隔为 0 时兜底 1s");
+    }
+
+    /// 出厂式坏配置：type=3 但 bands 为空 —— 一条锁频命令都生成不出来。
+    /// 绝不能下发 CFUN=0/1（白断一次 WAN），也不推通知；失败交给退避窗口。
+    #[tokio::test]
+    async fn empty_lock_config_never_toggles_airplane_mode() {
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let modem = attach_mock_modem(client.clone(), ctx_rx.clone(), |_| Reply::ok(&[])).await;
+        let (notifier, mut nrx) = Notifier::new(crate::config::default_config().notification);
+        let mut cfg = crate::config::default_config().schedule;
+        cfg.enabled = true;
+        cfg.toggle_airplane = true;
+        cfg.unlock_lte = false;
+        cfg.unlock_nr = false;
+        let empty = BandLock { type_: 3, bands: String::new(), ..Default::default() };
+        cfg.night_lte = empty.clone();
+        cfg.night_nr = empty.clone();
+        cfg.day_lte = empty.clone();
+        cfg.day_nr = empty;
+        let sched = Scheduler::new(cfg, client, Arc::new(notifier), ctx_rx);
+
+        let ok = sched.apply_lock(&sched.lock_for("日间").await, "日间").await;
+        assert!(!ok, "空配置应判失败");
+        assert!(modem.cmds().is_empty(), "不能下发任何命令（尤其 CFUN）：{:?}", modem.cmds());
+        assert!(nrx.try_recv().is_err(), "空转失败不该推通知");
+    }
+
+    /// 有效配置照常下发锁频命令（回归：先算命令再动射频的重排不改变正常路径）。
+    #[tokio::test]
+    async fn valid_lock_still_sends_lock_commands() {
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let modem = attach_mock_modem(client.clone(), ctx_rx.clone(), |_| Reply::ok(&[])).await;
+        let (notifier, _nrx) = Notifier::new(crate::config::default_config().notification);
+        let mut cfg = crate::config::default_config().schedule;
+        cfg.toggle_airplane = false; // 测试不真的等飞行模式睡眠
+        cfg.day_lte = BandLock { type_: 3, bands: "8".into(), ..Default::default() };
+        cfg.day_nr = BandLock { type_: 0, ..Default::default() };
+        let sched = Scheduler::new(cfg, client, Arc::new(notifier), ctx_rx);
+
+        let ok = sched.apply_lock(&sched.lock_for("日间").await, "日间").await;
+        assert!(ok, "有效配置应成功");
+        let cmds = modem.cmds();
+        assert!(cmds.iter().any(|c| c.starts_with("AT^LTEFREQLOCK=3")), "应下发 LTE 锁频：{cmds:?}");
+    }
+
+    #[tokio::test]
+    async fn set_config_clears_backoff() {
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let (notifier, _nrx) = Notifier::new(crate::config::default_config().notification);
+        let sched = Scheduler::new(
+            crate::config::default_config().schedule,
+            client,
+            Arc::new(notifier),
+            ctx_rx,
+        );
+        {
+            let mut s = sched.state.write().await;
+            s.fail_count = 5;
+            s.retry_not_before = Some(Instant::now() + Duration::from_secs(600));
+        }
+        sched.set_config(crate::config::default_config().schedule).await;
+        let s = sched.state.read().await;
+        assert_eq!(s.fail_count, 0, "新配置不继承旧退避");
+        assert!(s.retry_not_before.is_none());
     }
 }

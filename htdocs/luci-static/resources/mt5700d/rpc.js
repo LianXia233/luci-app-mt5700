@@ -128,19 +128,26 @@ var rpcUsb = L.rpc.declare({
 });
 
 function withTimeout(p, ms, msg) {
-	return Promise.race([
-		p,
-		new Promise(function (resolve, reject) {
-			setTimeout(function () { reject(new Error(msg || '请求超时')); }, ms);
-		})
-	]);
+	var timer = null;
+	var t = new Promise(function (resolve, reject) {
+		timer = setTimeout(function () { reject(new Error(msg || '请求超时')); }, ms);
+	});
+	/* 无论哪边先赢都清掉定时器：不清的话每个请求都留一个最长 16s 的
+	 * 活定时器，高频轮询下白白堆积，页面卸载后还在跑。 */
+	return Promise.race([p, t]).then(function (v) {
+		clearTimeout(timer);
+		return v;
+	}, function (e) {
+		clearTimeout(timer);
+		throw e;
+	});
 }
 
 function ATClient() {
 	this.connected = false;
-	this.commandTimeout = 14000;
-	/* 探活超时：略大于 ucode 的 12s 硬超时，避免提前掐断后端结论 */
-	this.healthTimeout = 13000;
+	this.commandTimeout = 16000;
+	/* 探活超时：略大于 ucode 的 15s 硬超时，避免提前掐断后端结论 */
+	this.healthTimeout = 16000;
 	this.subscribers = [];            // 推送订阅者
 	this.stateCallbacks = [];
 	this.state = 'idle';
@@ -150,12 +157,17 @@ function ATClient() {
 	this.pollInterval = 1500;         // 事件轮询间隔（毫秒）
 	this.eventSeq = 0;
 	this.firstPoll = true;
+	/* 事件轮询在途守卫：上一轮还没回来时跳过本轮，避免响应乱序
+	 * 到达把 eventSeq 拉回旧值（重放已处理过的事件）。 */
+	this.pollInFlight = false;
+	/* 连续轮询超时计数：偶发超时等下一轮，连续 3 次才降级重连。 */
+	this.pollTimeouts = 0;
 	/* 降级自动重连定时器与尝试次数（由 scheduleReconnect 维护，必须初始化，
 	 * 否则 clearTimeout(undefined) 虽然无害，但 reconnectAttempts 累加会 NaN） */
 	this.reconnectTimer = null;
 	this.reconnectAttempts = 0;
 	/* 命令熔断器：连续失败 failThreshold 次后开闸 circuitCooldownMs，
-	 * 期间 sendCommand 立即返回，不再消耗 14s 超时预算 */
+	 * 期间 sendCommand 立即返回，不再消耗 16s 超时预算 */
 	this.failStreak = 0;
 	this.failThreshold = 3;
 	this.circuitOpenUntil = 0;
@@ -206,7 +218,7 @@ ATClient.prototype.loadConfig = function () {
  *     正常返回 —— 拿它探活等于没探。
  *   - events 一定会走「ucode → nc → Rust 后端」全链路，且语义最轻：
  *     只查事件环形缓冲的增量，不下发 AT、不占用 AT 通道、不干扰模组；
- *     后端不可用时 ucode 的 12s 硬超时会兜底返回。
+ *     后端不可用时 ucode 的 15s 硬超时会兜底返回。
  *
  * 三级结果，供调用方区分处理：
  *   'ok'       后端在跑且能应答
@@ -219,12 +231,14 @@ ATClient.prototype.loadConfig = function () {
 ATClient.prototype.healthCheck = function () {
 	var self = this;
 	/*
-	 * 探活预算取 healthTimeout（13s），略大于 ucode 的 12s 硬超时，
+	 * 探活预算取 healthTimeout（16s），略大于 ucode 的 15s 硬超时，
 	 * 让 ucode 的明确结论先到达，而不是被前端提前掐断。
 	 * 之前用过 3s，会把「刚启动、正在做首次串口探测」的正常后端
 	 * 误判成未就绪，导致页面无谓降级。
 	 */
-	return withTimeout(rpcEvents(0), self.healthTimeout, 'HEALTH_TIMEOUT').then(function (resp) {
+	/* 探活只关心「后端是否应答」，不需要事件载荷。传已消费游标 eventSeq 只取增量，
+	 * 避免每次探活都把 ringlog 全量事件拉回来（healthCheck 不推进游标，与 pollEvents 并发安全）。 */
+	return withTimeout(rpcEvents(this.eventSeq), self.healthTimeout, 'HEALTH_TIMEOUT').then(function (resp) {
 		resp = resp || {};
 		/* ucode 在端口未监听 / 缺 nc / 超时 时都会带 cause 字段并置 success=false */
 		if (resp.success === false) {
@@ -267,9 +281,9 @@ ATClient.prototype.markBackendUp = function () {
  * 设计要点：**乐观放行 + 后台探活**，而不是「先探活再决定」。
  *
  * 为什么不能先探活再放行：
- *   后端半死（进程在但卡住）时探活要等满 ucode 的 12s 硬超时，
+ *   后端半死（进程在但卡住）时探活要等满 ucode 的 15s 硬超时，
  *   而所有 10 个页面都在 page() 里 await connect()，
- *   等于每个页面首屏都白白多等 12s —— 这恰恰违背了本次优化目标。
+ *   等于每个页面首屏都白白多等 15s —— 这恰恰违背了本次优化目标。
  *
  * 现在的语义：
  *   1. 配置就绪即乐观置 connected='true 并立即 resolve，
@@ -305,6 +319,7 @@ ATClient.prototype.connect = function () {
 		if (!wasDegraded) {
 			self.connected = true;
 			self.firstPoll = true;
+			self.pollTimeouts = 0;
 			self.reconnectAttempts = 0;
 			if (self.reconnectTimer) {
 				clearTimeout(self.reconnectTimer);
@@ -327,6 +342,7 @@ ATClient.prototype.connect = function () {
 				/* 重连成功：清熔断、恢复状态 */
 				self.connected = true;
 				self.firstPoll = true;
+				self.pollTimeouts = 0;
 				self.reconnectAttempts = 0;
 				self.failStreak = 0;
 				self.circuitOpenUntil = 0;
@@ -362,7 +378,7 @@ ATClient.prototype.connect = function () {
  * 定时器互相叠加（旧的 bug：pollEvents 里 setTimeout(reconnect, 3000)
  * 与页面自身轮询同时跑，重连风暴）。
  *
- * 退避起点取 5s：ucode 侧的熔断窗口是 15s，探活最坏 12s，
+ * 退避起点取 5s：ucode 侧的熔断窗口是 15s，探活最坏 15s，
  * 若重连间隔比这个还短，会出现「上一轮探活还没结束、下一轮已经开始」
  * 的叠加，实测表现为状态每 3s 抖动一次、页面提示条闪烁。
  * 5s 起步 + 每轮 +5s 能保证上一轮结论先落地。
@@ -394,12 +410,17 @@ ATClient.prototype.stopPolling = function () {
 
 ATClient.prototype.pollEvents = function () {
 	var self = this;
-	if (!this.connected) return;
+	if (!this.connected || this.pollInFlight) return;
+	this.pollInFlight = true;
 	withTimeout(rpcEvents(this.eventSeq), 6000, '事件轮询超时').then(function (resp) {
+		self.pollInFlight = false;
+		self.pollTimeouts = 0;
 		if (!self.connected) return;
 		resp = resp || {};
 		var seq = typeof resp.seq === 'number' ? resp.seq : self.eventSeq;
 		var events = Array.isArray(resp.events) ? resp.events : [];
+		/* 在途守卫保证响应按序到达，seq 回退只可能来自后端重启
+		 * （环形缓冲已空），接受回退才能重新对齐新进程的事件流。 */
 		self.eventSeq = seq;
 		if (self.firstPoll) {
 			// 首次连接只对齐序号，不重放服务启动前的事件（与事件流语义一致）
@@ -410,15 +431,22 @@ ATClient.prototype.pollEvents = function () {
 			self.handlePush(events[i]);
 		}
 	}).catch(function (err) {
-		if (self.connected && (err && err.message !== '事件轮询超时')) {
-			self.setConnectionState('error', 'RPC 调用失败: ' + (err.message || err));
-			self.connected = false;
-			self.stopPolling();
-			/* 统一经由 scheduleReconnect 走指数退避重连，不再自带一个
-			 * 固定 3s 的独立定时器（与原 connect 里的重连定时器叠加时
-			 * 会造成重连风暴）。 */
-			self.scheduleReconnect();
+		self.pollInFlight = false;
+		if (!self.connected) return;
+		if (err && err.message === '事件轮询超时') {
+			/* 偶发超时等下一轮；连续 3 次（约 4.5s+）说明后端真的
+			 * 冻住了，不能永远不降级——命令熔断器只管 sendCommand，
+			 * 轮询自己也要有出口。 */
+			self.pollTimeouts += 1;
+			if (self.pollTimeouts < 3) return;
 		}
+		self.setConnectionState('error', 'RPC 调用失败: ' + (err.message || err));
+		self.connected = false;
+		self.stopPolling();
+		/* 统一经由 scheduleReconnect 走指数退避重连，不再自带一个
+		 * 固定 3s 的独立定时器（与原 connect 里的重连定时器叠加时
+		 * 会造成重连风暴）。 */
+		self.scheduleReconnect();
 	});
 };
 
@@ -438,21 +466,27 @@ ATClient.prototype.handlePush = function (ev) {
 /*
  * 超时预算说明（对应「AT 终端只有 ATI 有回复」的修复）：
  * 后端把「排队等空闲通道」与「等模组应答」拆成了两段独立预算
- * （QUEUE_WAIT_TIMEOUT 8s + COMMAND_TIMEOUT 2s），最坏耗时约 10s。
+ * （QUEUE_WAIT_TIMEOUT 8s + COMMAND_TIMEOUT 2s + 余量 3s），最坏耗时约 13s。
  * 前端若仍用 8s，会在后端真正返回结果之前先报「命令执行超时」，
- * 把「模组无响应」和「后端还在排队」混为一谈。故前端放宽到 14s，
- * 留出网络与 rpcd 代理余量，让用户看到后端给出的准确原因。
+ * 把「模组无响应」和「后端还在排队」混为一谈。故前端放宽到 16s，
+ * 留出网络与 rpcd 代理余量（ucode 通道 15s），让用户看到后端给出的准确原因。
  */
 /*
  * 发一条 AT 命令。
  *
- * timeoutMs 可选：仅少数命令需要比默认 14s 更长的预算（目前只有短信提交）。
- * 默认值与 ucode 的 nc 硬超时（12s）配套，不能全局调大 —— 那样后端真挂掉时
+ * timeoutMs 可选：仅少数命令需要比默认 16s 更长的预算（目前只有短信提交）。
+ * 默认值与 ucode 的 nc 硬超时（15s）配套，不能全局调大 —— 那样后端真挂掉时
  * 每条命令都要白等更久，整页的失败反馈会变得很迟钝。
  */
 ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 	var self = this;
-	this.commandQueue = this.commandQueue.then(function () {
+	/*
+	 * 真正的执行体：**不重入命令队列**。
+	 * sms_busy 的退避重试必须直接调它 —— 若再走一遍 sendCommand，重试会被
+	 * 排到当前尚未完结的队列环节后面：当前环节等重试的结果，重试等当前
+	 * 环节让出队列，互相等待，整条命令队列永久死锁（后续所有命令无响应）。
+	 */
+	var exec = function (wasRetried) {
 		/*
 		 * 不可用判据用 state 而不是 connected：
 		 * connect() 已改为「乐观放行」，connected 初始就是 true，
@@ -461,18 +495,18 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 		 * 这正是实测中「后端冻结时浏览器报 XHR 超时」的直接原因。
 		 */
 		if (self.state === 'degraded' || self.state === 'error' || self.state === 'disconnected') {
-			return {
+			return Promise.resolve({
 				success: false,
 				error: self.error || '未连接到调制解调器',
 				cause: 'not-connected'
-			};
+			});
 		}
 		/* 熔断：连续失败到阈值后，短期内直接快速失败，
-		 * 不再逐条把 14s 超时预算耗完。
+		 * 不再逐条把 16s 超时预算耗完。
 		 *
 		 * 动机（原实现的稳定性缺陷）：原先每条命令都独立超时、彼此
 		 * 不共享失败记忆。模组掉线时，页面里 20 条串行 AT 会一条一条
-		 * 各等 14s，用户要等 4 分钟以上才看到全部失败——
+		 * 各等 16s，用户要等 4 分钟以上才看到全部失败——
 		 * 而实际上第 3 条失败时就已经能断定「通道不可用了」。
 		 *
 		 * 注意：熔断只针对**连续失败**，任何一次成功都会清零计数，
@@ -480,20 +514,20 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 		 */
 		if (self.circuitOpenUntil > Date.now()) {
 			var wait = Math.ceil((self.circuitOpenUntil - Date.now()) / 1000);
-			return {
+			return Promise.resolve({
 				success: false,
 				error: 'AT 通道连续失败，已暂停请求（约 ' + wait + 's 后自动恢复）',
 				cause: 'circuit-open'
-			};
+			});
 		}
 		/* ucode 侧的共享熔断：后端在其它请求里已确认无应答时，
-		 * 这里也直接跳过，避免重复触发 12s 硬超时 */
+		 * 这里也直接跳过，避免重复触发 15s 硬超时 */
 		if (self.backendKnownDown) {
-			return {
+			return Promise.resolve({
 				success: false,
 				error: self.backendDownError || 'Rust 后端无应答，请稍后重试',
 				cause: 'circuit-open'
-			};
+			});
 		}
 		var budget = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : self.commandTimeout;
 		return withTimeout(rpcAt(command), budget,
@@ -508,12 +542,13 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 				 * 短信优先模式占用（后端 sms_busy: 前缀，issue #23）：
 				 * 2s 退避后自动重试一次，不把「请稍后重试」抛给用户，
 				 * 也不计入熔断 —— 这不是通道故障，是短信中心正在活动。
-				 * 重试排在同一条命令队列里，顺序不乱。
+				 * 重试直接调 exec（不重入队列），仍在当前队列环节内完成，
+				 * 顺序不乱，也不会与自己互相等待。
 				 */
-				if (!retried && typeof resp.error === 'string' && resp.error.indexOf('sms_busy:') === 0) {
+				if (!wasRetried && typeof resp.error === 'string' && resp.error.indexOf('sms_busy:') === 0) {
 					return new Promise(function (resolve) {
 						setTimeout(function () {
-							resolve(self.sendCommand(command, timeoutMs, true));
+							resolve(exec(true));
 						}, 2000);
 					});
 				}
@@ -537,6 +572,9 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 			self.noteCommandFailure('timeout');
 			return { success: false, error: (err && err.message) || '命令执行失败', cause: 'timeout' };
 		});
+	};
+	this.commandQueue = this.commandQueue.then(function () {
+		return exec(retried);
 	});
 	return this.commandQueue;
 };
@@ -606,7 +644,8 @@ ATClient.prototype.sendBatch = function (commands, timeoutMs) {
  * 短信动作的默认预算（毫秒）。
  *
  * 必须与后端的预算同量级且略大（让后端先出结论）：
- *   send / purge  —— 后端排队(10s) + 总预算(60s)，给 72s
+ *   send / purge / power —— 后端排队(10s) + 总预算(60s) = 70s，ucode 通道 72s，
+ *                     前端给 75s（旧值 72s 与通道相等，会在同一瞬间掐断）
  *   delete        —— 后端排队(10s) + 每槽位一句 AT+CMGD(2s) + 回读(2s)。
  *                     槽位数由前端按 8 个一批限住（见 sms_center.js 的
  *                     SMS_DELETE_CHUNK），否则一次勾满几十条必然超预算。
@@ -614,15 +653,15 @@ ATClient.prototype.sendBatch = function (commands, timeoutMs) {
  *   其余          —— 走普通命令预算
  */
 var SMS_ACTION_TIMEOUT_MS = {
-	send: 72000,
-	purge: 72000,
+	send: 75000,
+	purge: 75000,
 	delete: 42000,
 	list: 42000,
 	capacity: 42000,
 	set_storage: 42000,
 	get_smsc: 42000,
 	set_smsc: 42000,
-	power: 72000,
+	power: 75000,
 	set_ims: 42000,
 	get_ims: 42000,
 	/* 归档动作只读写本地文件，超时预算可以短一些 */
@@ -1466,13 +1505,26 @@ function parseHFREQINFO(data) {
 var SSB_INVALID_ID = 0xFF;      /* 手册：SSB ID 无效值 0xFF */
 var SSB_INVALID_RSRP = 0x7FFF;  /* 手册：RSRP/SINR 无效值 0x7FFF */
 
-/* 单个数值：越界/无效/非数字一律返回 null */
+/* 单个数值：越界/无效/非数字一律返回 null。
+ * 注意：0xFF 只是 **SSB ID**（8 位、0~7）的无效值；0x7FFF 只是
+ * RSRP/SINR（有符号 16 位）的无效值。PCI/ARFCN 等无符号字段不得
+ * 套用这两个哨兵（PCI=255 合法，ARFCN=32767 也合法），用 ssbUnsigned。 */
 function ssbNum(raw, isUnsigned) {
 	if (raw === undefined || raw === null || raw === '') return null;
 	var v = parseInt(raw, 10);
 	if (isNaN(v)) return null;
 	if (isUnsigned) return v === SSB_INVALID_ID ? null : v;
 	return v === SSB_INVALID_RSRP ? null : v;
+}
+
+/* 无符号普通字段（PCI / ARFCN / 邻区数）：手册未定义 0xFF 无效值，
+ * 3GPP PCI 范围 0~1007、NR ARFCN 0~3279165，255 与 32767 都是真值，
+ * 旧写法套 ssbNum(...,true) 会把它们误杀成 null（界面显示「—」）。 */
+function ssbUnsigned(raw) {
+	if (raw === undefined || raw === null || raw === '') return null;
+	var v = parseInt(raw, 10);
+	if (isNaN(v) || v < 0) return null;
+	return v;
 }
 
 /*
@@ -1503,13 +1555,13 @@ function parseNRSSBID(data) {
 	if (parts.length < 23) return null;
 
 	var scell = ssbPairs(8, 6, parts);
-	var nbCount = ssbNum(parts[22], true) || 0;
+	var nbCount = ssbUnsigned(parts[22]) || 0;
 	var neighbors = [];
 	var base = 23;
 	for (var n = 0; n < nbCount && base + 11 < parts.length + 1; n++) {
 		var nb = {
-			pci: ssbNum(parts[base], true),
-			arfcn: ssbNum(parts[base + 1], true),
+			pci: ssbUnsigned(parts[base]),
+			arfcn: ssbUnsigned(parts[base + 1]),
 			rsrp: ssbNum(parts[base + 2], false),
 			sinr: ssbNum(parts[base + 3], false),
 			beams: ssbPairs(4, base + 4, parts)
@@ -1519,9 +1571,9 @@ function parseNRSSBID(data) {
 	}
 
 	return {
-		arfcn: ssbNum(parts[0], true),
+		arfcn: ssbUnsigned(parts[0]),
 		cid: parts[1] || '',
-		pci: ssbNum(parts[2], true),
+		pci: ssbUnsigned(parts[2]),
 		rsrp: ssbNum(parts[3], false),
 		sinr: ssbNum(parts[4], false),
 		ta: parts[5] !== undefined ? parseInt(parts[5], 10) : null,

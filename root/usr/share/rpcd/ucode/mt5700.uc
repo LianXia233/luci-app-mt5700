@@ -175,7 +175,15 @@ function jsonParse(s) {
 				break;
 			}
 		}
-		return int(substr(s, start, i - start));
+		let raw = substr(s, start, i - start);
+		/* 后端会给出浮点（RSRP/SINR/温度等，见 urc.rs 的 parse_db）。
+		 * int() 会把 12.3 截成 12，页面看到的信号值与后端不一致。
+		 * 含小数点/指数的走算术转换（ucode 的 * 会 ucv_to_number，保留 double）；
+		 * 纯整数仍走 int()，避免 double 在 >2^53 的字节计数器上丢精度。 */
+		if (match(raw, /[.eE]/)) {
+			return raw * 1;
+		}
+		return int(raw);
 	}
 
 	function parseArr() {
@@ -249,25 +257,30 @@ function jsonParse(s) {
  * 不引入任何新外部依赖：timeout 与 nc 一样来自 busybox（本机实测
  * /usr/bin/timeout 与 /usr/bin/nc 都是指向 /bin/busybox 的符号链接）。
  */
-const RPCCALL_TIMEOUT_SEC = 12;
+const RPCCALL_TIMEOUT_SEC = 15;
 
 /*
  * 短信提交（`AT+CMGS=<长度>` + 字面 `\r` + `<PDU>`，见 atclient::is_single_shot_cmgs）
  * 的 nc 硬超时。
  *
  * 后端为这条命令单独放宽到 40s（atclient::SMS_SUBMIT_TIMEOUT）：模组要把 TPDU
- * 交给网络侧，`+CMGS` 回执取决于信号与基站排队。若这里仍按 12s 掐断，用户看到
- * 的是「RPC 应答超时」而不是模组的真实结果 —— 一条本来成功的短信被报成失败，
- * 重新发送又会重复计费，比慢一点更糟。取 50s：比后端预算大 10s，保证先拿到
- * 后端给的明确结论（成功/模组拒绝/模组无响应）。
+ * 交给网络侧，`+CMGS` 回执取决于信号与基站排队。若这里仍按普通命令的 15s 掐断，
+ * 用户看到的是「RPC 应答超时」而不是模组的真实结果 —— 一条本来成功的短信被报成失败，
+ * 重新发送又会重复计费，比慢一点更糟。
+ * 后端这条的外层预算 = 排队(8s) + 提交(40s) + 余量(3s) = 51s，
+ * 取 52s：比后端预算大，保证先拿到后端给的明确结论（成功/模组拒绝/模组无响应）。
+ * 旧值 50s 比后端 51s 还小，会在后端出结论前 1s 掐断。
  */
-const SMS_RPC_TIMEOUT_SEC = 50;
+const SMS_RPC_TIMEOUT_SEC = 52;
 
 /*
  * 语义化短信接口（method=sms）的 nc 硬超时，按动作分档。
  *
  * 与后端预算的对应关系（后端 = 排队 + 执行 + 余量，这里必须比后端大）：
- *   send / purge  70s —— 后端 SMS_QUEUE_WAIT(10) + SMS_SEND_TOTAL_BUDGET(60) + 余量。
+ *   send / purge / power
+ *                  72s —— 后端 SMS_QUEUE_WAIT(10) + SMS_SEND_TOTAL_BUDGET(60) = 70s，
+ *                        这里给 72s 留 2s 余量（旧值 70s 与后端相等，会在同一瞬间
+ *                        掐断，后端的权威结论可能来不及送达）。
  *                        长短信要连续提交多片，总预算是**整个事务**的而不是每片的，
  *                        所以这里给的是总预算的量级；短信提交慢一点没关系，
  *                        被掐断才会出现「其实发出去了却报失败」。
@@ -281,18 +294,18 @@ const SMS_RPC_TIMEOUT_SEC = 50;
  *                        这条以前没上榜，走默认 12s —— 删两条分段短信就会撞断
  *                        `nc`，而断掉的那次还会打开「后端不可用」的共享熔断，
  *                        连别的页面一起 15s 内全部快速失败。
- *   session_*      12s —— 纯内存操作，走默认预算。
+ *   session_*      15s —— 纯内存操作，走默认预算。
  */
 const SMS_ACTION_TIMEOUT = {
-	'send': 70,
-	'purge': 70,
+	'send': 72,
+	'purge': 72,
 	'delete': 40,
 	'list': 40,
 	'capacity': 40,
 	'set_storage': 40,
 	'get_smsc': 40,
 	'set_smsc': 40,
-	'power': 70,
+	'power': 72,
 	'set_ims': 40,
 	'get_ims': 40,
 	/* 归档三个动作只做本地文件读写，不下发任何 AT，预算给短一点 */
@@ -305,15 +318,15 @@ const SMS_ACTION_TIMEOUT = {
  * 「后端不可用」共享熔断标记。
  *
  * 为什么必须做（实测暴露的严重问题）：
- *   单个请求有 12s 硬超时只能保护「一个请求不永久挂死」，
+ *   单个请求有 15s 硬超时只能保护「一个请求不永久挂死」，
  *   但保护不了**并发风暴**。实测把后端 SIGSTOP 冻结后打开 LuCI 5G 页面：
  *   10 个页面 × 每页十几个 RPC（loadAll / refreshAll 各自成批），
- *   每个请求都各等满 12s，rpcd 的 ucode worker 被迅速占满，
+ *   每个请求都各等满 15s，rpcd 的 ucode worker 被迅速占满，
  *   最终 uhttpd（-t 60）先超时，浏览器报 "XHR request timed out"、
  *   后续页面直接 ERR_CONNECTION_RESET —— 依然表现为「整个 LuCI 不可用」。
  *
  *   因此需要跨请求共享的熔断状态：一旦某次请求确认「后端无应答」，
- *   后续请求在 15s 内直接快速失败返回，不再各自消耗 12s，
+ *   后续请求在 15s 内直接快速失败返回，不再各自消耗 15s，
  *   把 worker 从占用中释放出来，页面才能正常渲染降级提示。
  *
  * 实现：写一个带时间戳的小文件。ucode 的 fs 没有共享内存，
@@ -904,7 +917,7 @@ function rpcGate(params) {
 	const timeoutBin = findTimeoutBin();
 
 	/*
-	 * 熔断窗口内直接快速失败，不再消耗 12s。
+	 * 熔断窗口内直接快速失败，不再消耗 15s。
 	 *
 	 * 这是「单个请求超时」之外的第二道保护，用于对抗并发风暴：
 	 * 第一个请求确认后端无应答后会写下标记，之后 15s 内的所有请求
@@ -923,7 +936,7 @@ function rpcGate(params) {
 	/*
 	 * 快速失败：先查回环 RPC 端口是否在监听。
 	 *
-	 * 动机：后端未运行时，原先要写临时文件、起 nc 子进程、走完整个 12s
+	 * 动机：后端未运行时，原先要写临时文件、起 nc 子进程、走完整个 15s
 	 * 超时预算才失败；前端对每个区块都单独跑一次且串行叠加，累积起来
 	 * 就是「页面转圈很久」。预检能把这个场景压到毫秒级返回，
 	 * 且**不生成临时文件、不起子进程、不占用后端 AT 通道**。
@@ -1028,18 +1041,51 @@ function timeoutReply(hasTimeoutBin, budgetSec, port) {
  */
 function rpcSendLines(payloads, budgetSec, gate) {
 	const tmp = '/tmp/mt5700-rpc-' + gate.rid + '.json';
+	/* 这个文件里带 authKey 与短信内容，必须：
+	 * 1) 0600 —— 默认的 0666&~umask 会让本机其他用户读到凭据；
+	 * 2) O_EXCL（模式串里的 'x'）—— 独占创建，不跟随符号链接。
+	 *    否则预先在 /tmp 放一个同名符号链接指向 /etc/config/xxx，
+	 *    'w' 的 O_TRUNC 会把目标文件截断。
+	 * 旧版 ucode 若不认 'x'/第三参，会静默忽略（不会抛错），行为退回改动前。 */
 	let f;
 	try {
-		f = fs.open(tmp, 'w');
+		f = fs.open(tmp, 'wx', 0600);
 	} catch (e) {
-		return { lines: [], complete: false, err: { success: false, error: '无法写临时文件' } };
+		f = null;
+	}
+	if (!f) {
+		/* 独占创建失败最常见的原因是上次异常退出留下的同名文件：
+		 * 清掉再独占创建一次，仍不退化成会跟随符号链接的 'w'。 */
+		try { fs.unlink(tmp); } catch (e2) { /* 不存在则忽略 */ }
+		try {
+			f = fs.open(tmp, 'wx', 0600);
+		} catch (e3) {
+			f = null;
+		}
 	}
 	if (!f) {
 		return { lines: [], complete: false, err: { success: false, error: '无法写临时文件' } };
 	}
+	/* 后端单行上限 MAX_RPC_LINE = 8192 字节（rpcserver.rs），超限会**直接断连**，
+	 * 在批量调用里表现为整批「超时/无应答」这种极难排查的故障。这里按序列化后的
+	 * 实际长度预检，给出明确错误。中文经 %J 转成 \uXXXX 会膨胀 6 倍，所以必须
+	 * 按序列化后的长度算，不能按原文长度算。
+	 * 注：length() 数的是字符；\uXXXX 转义后是纯 ASCII，字符数即字节数。
+	 * 若固件的 %J 直接输出 UTF-8，这里会低估字节数，但后端自身的上限仍兜底。 */
+	let body = '';
 	for (let i = 0; i < length(payloads); i++) {
-		f.write(sprintf('%J', payloads[i]) + '\n');
+		let line = sprintf('%J', payloads[i]);
+		if (length(line) >= 8192) {
+			try { fs.unlink(tmp); } catch (e) { /* 清不掉不影响主流程 */ }
+			return { lines: [], complete: false, err: {
+				success: false,
+				error: '请求内容过长（单条 RPC 超过 8KB 上限），请缩短后重试',
+				cause: 'request-too-long'
+			} };
+		}
+		body += line + '\n';
 	}
+	f.write(body);
 	f.close();
 
 	/* 重定向目标加单引号包裹（纵深防御：rid 已过白名单，这里再挡一层
@@ -1126,9 +1172,9 @@ function rpcCall(method, params, timeoutSec) {
 	}
 
 	/* 预算说明：后端 AT 命令最长 8s 排队 + 2s 执行，RPC 服务端自身
-	 * 还留了 3s 余量（见 rpcserver.rs），故这里取 12s —— 比后端预算
+	 * 还留了 3s 余量（见 rpcserver.rs），故这里取 15s —— 比后端预算
 	 * 略大，保证「后端确实在干活」的请求不会被误杀，同时把最坏耗时
-	 * 从「不可控」压缩到 12s。 */
+	 * 从「不可控」压缩到 15s。 */
 	const budgetSec = (timeoutSec != null && timeoutSec > 0) ? timeoutSec : RPCCALL_TIMEOUT_SEC;
 	const sent = rpcSendLines([payload], budgetSec, gate);
 	if (sent.err != null) {
@@ -1415,14 +1461,14 @@ return {
 				if (!ok) {
 					source = 'mt5700d';
 				}
-				/* 15s：后端单次 HTTP 预算 10s + TLS 握手，比默认 12s 留一点余量 */
+				/* 15s：后端单次 HTTP 预算 10s + TLS 握手，与默认 15s 通道预算一致 */
 				return rpcCall('qq_qr_start', { source: source, _rid: getStr(req.args, '_rid') }, 15);
 			}
 		},
 		qq_qr_poll: {
 			args: { _rid: '' },
 			call: function (req) {
-				/* 与 qq_qr_start 同预算：单次轮询也是一发 HTTPS，用默认 12s 会让
+				/* 与 qq_qr_start 同预算：单次轮询也是一发 HTTPS，用默认 15s 会让
 				 * 「后端 10s 超时 + 握手」贴边，弱网下被 nc 提前掐断，前端表现为
 				 * 一次随机的「网络中断」，白白触发退避。 */
 				return rpcCall('qq_qr_poll', { _rid: getStr(req.args, '_rid') }, 15);

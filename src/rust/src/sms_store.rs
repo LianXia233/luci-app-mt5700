@@ -520,43 +520,102 @@ struct ArchiveFile {
 	records: Vec<ArchiveRecord>,
 }
 
-/// 读入一个会话文件的记录；文件不存在或损坏时返回空列表。
-fn load_records(path: &Path) -> Vec<ArchiveRecord> {
+/// 归档读取结果三态。
+///
+/// 必须区分「文件不存在/为空」与「文件存在但读不出」：后者若按空列表处理，
+/// append / remove_records 会用只含新记录的数组覆盖整个文件，把读不出的历史
+/// 永久抹掉（密钥轮换、瞬时 IO 错误、版本升级都会触发）。
+enum ArchiveLoad {
+	/// 文件不存在或为空：可以安全地当作「没有历史」写入。
+	Missing,
+	Records(Vec<ArchiveRecord>),
+	/// 文件存在但读/解密/解析失败：**禁止覆盖**，只能跳过并告警。
+	Unreadable(String),
+}
+
+fn load_archive(path: &Path) -> ArchiveLoad {
 	let raw = match fs::read(path) {
 		Ok(b) => b,
-		Err(_) => return Vec::new(),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ArchiveLoad::Missing,
+		Err(e) => return ArchiveLoad::Unreadable(format!("读取失败: {e}")),
 	};
 	if raw.is_empty() {
-		return Vec::new();
+		return ArchiveLoad::Missing;
 	}
 	let (plain, _) = match decode_container(&raw) {
 		Ok(v) => v,
-		Err(e) => {
-			log_warn!("归档 {} 无法解密，按空处理: {e}", path.display());
-			return Vec::new();
-		}
+		Err(e) => return ArchiveLoad::Unreadable(format!("无法解密: {e}")),
 	};
 	match serde_json::from_slice::<ArchiveFile>(&plain) {
-		Ok(f) => f.records,
-		Err(e) => {
-			log_warn!("归档 {} 内容无法解析，按空处理: {e}", path.display());
+		Ok(f) => ArchiveLoad::Records(f.records),
+		Err(e) => ArchiveLoad::Unreadable(format!("内容无法解析: {e}")),
+	}
+}
+
+/// 只读展示用的薄封装：读不出时按空处理并告警。
+///
+/// 只读路径不会因此覆盖文件；**写入路径必须用 [`load_archive`] 区分三态**。
+fn load_records(path: &Path) -> Vec<ArchiveRecord> {
+	match load_archive(path) {
+		ArchiveLoad::Records(r) => r,
+		ArchiveLoad::Missing => Vec::new(),
+		ArchiveLoad::Unreadable(e) => {
+			log_warn!("归档 {} {e}，按空展示", path.display());
 			Vec::new()
 		}
 	}
 }
 
-/// 原子落盘：先写临时文件再 rename，避免写一半断电留下半个文件。
+/// 原子落盘：先写唯一临时文件再 rename，避免写一半断电留下半个文件。
+///
+/// 临时名必须唯一：固定的 `.sms.tmp` 会被并发写入者互相覆盖（URC 收信与
+/// 发送成功归档可能同时落同一会话），也可能被上次崩溃残留的同名文件干扰。
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-	let tmp = path.with_extension("sms.tmp");
-	{
-		let mut f = fs::File::create(&tmp).map_err(|e| format!("写归档临时文件失败: {e}"))?;
-		f.write_all(data).map_err(|e| format!("写归档临时文件失败: {e}"))?;
-		f.sync_all().ok();
+	use std::sync::atomic::{AtomicU64, Ordering};
+	static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+	let stem = path
+		.file_name()
+		.and_then(|s| s.to_str())
+		.unwrap_or("archive")
+		.to_string();
+
+	let mut last_err = String::from("写归档临时文件失败");
+	for _ in 0..4 {
+		let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+		// 唯一性靠「进程 pid + 进程内单调 seq + create_new 独占」保证，不取墙上时钟
+		// （AGENTS.md：墙上时间唯一入口 nettime）。撞名就换下一个 seq 重试。
+		let tmp = path.with_file_name(format!(
+			"{stem}.{}.{seq}.tmp",
+			std::process::id()
+		));
+		// create_new 独占创建：撞上残留文件就换一个名字重试，绝不截断已有文件
+		let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+			Ok(f) => f,
+			Err(e) => {
+				last_err = format!("写归档临时文件失败: {e}");
+				continue;
+			}
+		};
+		let wrote = f.write_all(data);
+		// sync 失败不致命（数据已进页缓存），与原实现一致只告警
+		if let Err(e) = f.sync_all() {
+			log_warn!("归档临时文件 sync 失败: {e}");
+		}
+		drop(f);
+		if let Err(e) = wrote {
+			let _ = fs::remove_file(&tmp);
+			return Err(format!("写归档临时文件失败: {e}"));
+		}
+		match fs::rename(&tmp, path) {
+			Ok(()) => return Ok(()),
+			Err(e) => {
+				let _ = fs::remove_file(&tmp);
+				return Err(format!("归档文件落盘失败: {e}"));
+			}
+		}
 	}
-	fs::rename(&tmp, path).map_err(|e| {
-		let _ = fs::remove_file(&tmp);
-		format!("归档文件落盘失败: {e}")
-	})
+	Err(last_err)
 }
 
 /// 只读文件头，取出写入时刻（淘汰排序用，避免为了排序解密全部文件）。
@@ -590,6 +649,11 @@ pub struct SmsArchive {
 	dir: PathBuf,
 	max_bytes: u64,
 	max_records: usize,
+	/// 写入串行锁：URC 收信、发送成功归档、store_* 删除/淘汰会并发进来，
+	/// 「读-改-写」不是原子的，不加锁会互相覆盖丢记录。
+	/// 这些方法都在 spawn_blocking 里执行（阻塞 IO），故用 std Mutex；
+	/// 临界区内没有 await，不会跨 await 持锁。
+	write_lock: std::sync::Mutex<()>,
 }
 
 impl SmsArchive {
@@ -599,6 +663,7 @@ impl SmsArchive {
 			/* 下限 64 KiB：防止用户填个极小值把归档功能整个废掉 */
 			max_bytes: max_bytes.max(64 * 1024),
 			max_records: max_records.max(1),
+			write_lock: std::sync::Mutex::new(()),
 		}
 	}
 
@@ -651,6 +716,11 @@ impl SmsArchive {
 	///
 	/// 返回写入的**会话数**。按内容指纹去重，超出 `max_records` 时滚动丢弃最旧的。
 	pub fn append(&self, records: Vec<ArchiveRecord>) -> Result<usize, String> {
+		let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+		self.append_locked(records)
+	}
+
+	fn append_locked(&self, records: Vec<ArchiveRecord>) -> Result<usize, String> {
 		if records.is_empty() {
 			return Ok(0);
 		}
@@ -669,7 +739,18 @@ impl SmsArchive {
 		let mut touched = 0usize;
 		for (number, incoming) in by_number {
 			let path = self.path_for(&number);
-			let mut existing = load_records(&path);
+			let mut existing = match load_archive(&path) {
+				ArchiveLoad::Records(r) => r,
+				ArchiveLoad::Missing => Vec::new(),
+				ArchiveLoad::Unreadable(e) => {
+					// 读不出的历史绝不能覆盖：跳过本会话，保留原文件等人介入
+					log_warn!(
+						"归档 {} {e}，为避免抹掉历史已跳过本次写入",
+						path.display()
+					);
+					continue;
+				}
+			};
 
 			for rec in incoming {
 				match existing.iter().position(|r| r.fingerprint == rec.fingerprint) {
@@ -711,7 +792,7 @@ impl SmsArchive {
 			touched += 1;
 		}
 
-		self.prune()?;
+		self.prune_locked()?;
 		Ok(touched)
 	}
 
@@ -728,6 +809,7 @@ impl SmsArchive {
 		if number.is_empty() {
 			return Ok(0);
 		}
+		let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
 		let path = self.path_for(number);
 		match fs::metadata(&path) {
 			Ok(m) => fs::remove_file(&path)
@@ -739,6 +821,11 @@ impl SmsArchive {
 
 	/// 清空全部归档，返回 `(删除的会话数, 释放字节数)`。
 	pub fn purge(&self) -> Result<(usize, u64), String> {
+		let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+		self.purge_locked()
+	}
+
+	fn purge_locked(&self) -> Result<(usize, u64), String> {
 		let files = self.list_files();
 		let mut n = 0usize;
 		let mut freed = 0u64;
@@ -765,7 +852,15 @@ impl SmsArchive {
 		if selector.is_empty() {
 			return Ok((0, 0));
 		}
+		let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+		self.remove_records_locked(number, selector)
+	}
 
+	fn remove_records_locked(
+		&self,
+		number: &str,
+		selector: &RecordSelector,
+	) -> Result<(usize, usize), String> {
 		let targets: Vec<PathBuf> = if number.is_empty() {
 			self.list_files().into_iter().map(|(p, _, _)| p).collect()
 		} else {
@@ -781,7 +876,14 @@ impl SmsArchive {
 		let mut touched = 0usize;
 
 		for path in targets {
-			let records = load_records(&path);
+			let records = match load_archive(&path) {
+				ArchiveLoad::Records(r) => r,
+				ArchiveLoad::Missing => continue,
+				ArchiveLoad::Unreadable(e) => {
+					log_warn!("归档 {} {e}，跳过删除以免抹掉历史", path.display());
+					continue;
+				}
+			};
 			if records.is_empty() {
 				continue;
 			}
@@ -824,10 +926,10 @@ impl SmsArchive {
 	}
 
 	/// 淘汰：目录总字节超过配额时，从**最久没更新**的会话开始删，
-	/// 直到回落到水位（配额的 4/5）以下。
+	/// 直到回落到水位（配额的 4/5）以下。返回 `(删除的会话数, 释放字节数)`。
 	///
-	/// 返回 `(删除的会话数, 释放字节数)`。
-	pub fn prune(&self) -> Result<(usize, u64), String> {
+	/// 调用方（append）已持有 write_lock，故这里不再加锁，避免 std Mutex 重入死锁。
+	fn prune_locked(&self) -> Result<(usize, u64), String> {
 		let target = self
 			.max_bytes
 			.saturating_mul(PRUNE_TARGET_NUM)
@@ -1090,6 +1192,57 @@ mod tests {
 		assert_eq!(removed2, 1);
 		assert!(a.read("10000").unwrap().is_empty());
 
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn unreadable_archive_is_not_overwritten() {
+		/* 回归：load_records 曾把「读/解密/解析失败」一律当空列表，
+		 * append/remove 于是用只含新记录的数组覆盖整个文件，历史永久丢失。 */
+		let dir = tmp_dir("corrupt");
+		let a = SmsArchive::new(&dir, 1024 * 1024, 100);
+		a.append(vec![rec("sent", "10000", None, "历史")]).unwrap();
+		let path = a.path_for("10000");
+		// 模拟密钥轮换 / 瞬时损坏：文件存在但解不开
+		fs::write(&path, b"not a valid container").unwrap();
+		let before = fs::read(&path).unwrap();
+
+		let touched = a.append(vec![rec("sent", "10000", None, "新短信")]).unwrap();
+		assert_eq!(touched, 0, "读不出的会话必须跳过，不能覆盖");
+		assert_eq!(fs::read(&path).unwrap(), before, "原文件必须原样保留");
+
+		let sel = RecordSelector {
+			fingerprints: vec![fingerprint("sent", "10000", None, "新短信")],
+			indices: vec![],
+		};
+		let (removed, _) = a.remove_records("10000", &sel).unwrap();
+		assert_eq!(removed, 0);
+		assert_eq!(fs::read(&path).unwrap(), before, "删除路径同样不得覆盖");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn concurrent_append_keeps_all_records() {
+		/* 回归：「读-改-写」无并发保护时，URC 收信与发送归档会互相覆盖。 */
+		let dir = tmp_dir("concurrent");
+		let a = std::sync::Arc::new(SmsArchive::new(&dir, 8 * 1024 * 1024, 1000));
+		let threads: Vec<_> = (0..8)
+			.map(|t| {
+				let a = std::sync::Arc::clone(&a);
+				std::thread::spawn(move || {
+					for i in 0..25 {
+						a.append(vec![rec("received", "10000", None, &format!("t{t}-m{i}"))])
+							.unwrap();
+					}
+				})
+			})
+			.collect();
+		for h in threads {
+			h.join().unwrap();
+		}
+		let got = a.read("10000").unwrap();
+		assert_eq!(got.len(), 200, "并发归档不得互相覆盖丢记录");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

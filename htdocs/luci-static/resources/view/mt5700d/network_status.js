@@ -43,6 +43,19 @@
 		error: 'var(--mt5700-danger)'
 	};
 
+	/* HTML 转义：凡是要拼进 innerHTML 的动态文本（模组 AT 上报、运营商名、
+	 * APN、网卡名等）必须先过这里。模组/基站侧或用户配置的字符串可能含
+	 * `<` `>` `"`，直接拼接会被注入脚本（XSS）。E()/api.table 走文本节点
+	 * 天然安全，只有手写 innerHTML 的这几处需要显式转义。 */
+	function esc(v) {
+		return String(v == null ? '' : v)
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;')
+			.replace(/'/g, '&#39;');
+	}
+
 return L.view.extend({
 	render: function () {
 		var page = Mt5700.page('MT5700 设备状态', '5G 蜂窝网络 · 射频链路与硬件遥测', 'network_status', '在线');
@@ -1761,14 +1774,14 @@ return L.view.extend({
 
 			tabPanes['tab-net'].innerHTML =
 				'<table class="mt-info-table">' +
-				'  <tr><td>网络制式</td><td>' + (c.sysMode ? primRat : '—') + '</td></tr>' +
-				'  <tr><td>频段组合</td><td>' + bandCombo + '</td></tr>' +
-				'  <tr><td>运营商</td><td>' + (state.operator || '—') + '</td></tr>' +
-				'  <tr><td>连接时长</td><td>' + duration + '</td></tr>' +
-				'  <tr><td>调制方式</td><td><span class="mt-pill-tag mt-pill-cyan">QAM</span> ' + (state.mcs.dlMod ? (dlModText + ' / ' + ulModText) : '— (模组未上报)') + '</td></tr>' +
-				'  <tr><td>空间流 / 传输模式</td><td><span class="mt-pill-tag mt-pill-purple">MIMO</span> ' + (mimoText || '— (模组未上报)') + '</td></tr>' +
-				'  <tr><td>物理小区 (PCI)</td><td>' + (c.pci != null && c.pci !== '' ? c.pci : '—') + '</td></tr>' +
-				'  <tr><td>基站标识 (eNB/gNB)</td><td>' + (c.cid || '—') + (c.lac ? ' (TAC ' + c.lac + ')' : '') + '</td></tr>' +
+				'  <tr><td>网络制式</td><td>' + esc(c.sysMode ? primRat : '—') + '</td></tr>' +
+				'  <tr><td>频段组合</td><td>' + esc(bandCombo) + '</td></tr>' +
+				'  <tr><td>运营商</td><td>' + esc(state.operator || '—') + '</td></tr>' +
+				'  <tr><td>连接时长</td><td>' + esc(duration) + '</td></tr>' +
+				'  <tr><td>调制方式</td><td><span class="mt-pill-tag mt-pill-cyan">QAM</span> ' + esc(state.mcs.dlMod ? (dlModText + ' / ' + ulModText) : '— (模组未上报)') + '</td></tr>' +
+				'  <tr><td>空间流 / 传输模式</td><td><span class="mt-pill-tag mt-pill-purple">MIMO</span> ' + esc(mimoText || '— (模组未上报)') + '</td></tr>' +
+				'  <tr><td>物理小区 (PCI)</td><td>' + esc(c.pci != null && c.pci !== '' ? c.pci : '—') + '</td></tr>' +
+				'  <tr><td>基站标识 (eNB/gNB)</td><td>' + esc(c.cid || '—') + (c.lac ? ' (TAC ' + esc(c.lac) + ')' : '') + '</td></tr>' +
 				'</table>';
 
 			// Tab 2: 设备信息（根据 ATI 真实模组上报，绝不写死 RM551E-GL）
@@ -1790,12 +1803,12 @@ return L.view.extend({
 					? '实时速率采样到的 WAN 网卡' : '暂未识别到 WAN 区域物理网卡');
 			tabPanes['tab-dev'].innerHTML =
 				'<table class="mt-info-table">' +
-				'  <tr><td>模组型号</td><td>' + (state.modemInfo.model || '读取中...') + '</td></tr>' +
-				'  <tr><td>制造厂商</td><td>' + (state.modemInfo.manufacturer || 'TD Tech Ltd.') + '</td></tr>' +
-				'  <tr><td>固件版本</td><td>' + (state.modemInfo.fw || '—') + '</td></tr>' +
-				'  <tr><td>模组 IMEI</td><td>' + (state.modemInfo.imei || '—') + '</td></tr>' +
-				'  <tr><td>芯片温度概览</td><td>' + avgT + '</td></tr>' +
-				'  <tr><td>数据通信接口</td><td title="' + devIfaceTitle + '">' + devIface + '</td></tr>' +
+				'  <tr><td>模组型号</td><td>' + esc(state.modemInfo.model || '读取中...') + '</td></tr>' +
+				'  <tr><td>制造厂商</td><td>' + esc(state.modemInfo.manufacturer || 'TD Tech Ltd.') + '</td></tr>' +
+				'  <tr><td>固件版本</td><td>' + esc(state.modemInfo.fw || '—') + '</td></tr>' +
+				'  <tr><td>模组 IMEI</td><td>' + esc(state.modemInfo.imei || '—') + '</td></tr>' +
+				'  <tr><td>芯片温度概览</td><td>' + esc(avgT) + '</td></tr>' +
+				'  <tr><td>数据通信接口</td><td title="' + esc(devIfaceTitle) + '">' + esc(devIface) + '</td></tr>' +
 				'</table>';
 
 			// Tab 3: SIM 卡信息 (完整真实显示 IMSI 与 ICCID，真实读取 AT+CPIN?)
@@ -1809,13 +1822,13 @@ return L.view.extend({
 			}
 			tabPanes['tab-sim'].innerHTML =
 				'<table class="mt-info-table">' +
-				'  <tr><td>SIM 卡状态</td><td>' + simStat + '</td></tr>' +
-				'  <tr><td>运营商代码 (PLMN)</td><td>' + plmnStr + '</td></tr>' +
-				'  <tr><td>网络注册与漫游</td><td>' + roamStr + '</td></tr>' +
-				'  <tr><td>签约速率</td><td>' + subRateText() + '</td></tr>' +
-				'  <tr><td title="来自 AT+C5GQOSRDP 数据承载的 5QI/QCI 字段，取不到时显示未上报">QoS 等级 (5QI / QCI)</td><td>' + qosText() + '</td></tr>' +
-				'  <tr><td>IMSI</td><td>' + (state.modemInfo.imsi || '读取中...') + '</td></tr>' +
-				'  <tr><td>ICCID</td><td>' + (state.modemInfo.iccid || '读取中...') + '</td></tr>' +
+				'  <tr><td>SIM 卡状态</td><td>' + esc(simStat) + '</td></tr>' +
+				'  <tr><td>运营商代码 (PLMN)</td><td>' + esc(plmnStr) + '</td></tr>' +
+				'  <tr><td>网络注册与漫游</td><td>' + esc(roamStr) + '</td></tr>' +
+				'  <tr><td>签约速率</td><td>' + esc(subRateText()) + '</td></tr>' +
+				'  <tr><td title="来自 AT+C5GQOSRDP 数据承载的 5QI/QCI 字段，取不到时显示未上报">QoS 等级 (5QI / QCI)</td><td>' + esc(qosText()) + '</td></tr>' +
+				'  <tr><td>IMSI</td><td>' + esc(state.modemInfo.imsi || '读取中...') + '</td></tr>' +
+				'  <tr><td>ICCID</td><td>' + esc(state.modemInfo.iccid || '读取中...') + '</td></tr>' +
 				'</table>';
 
 			// Tab 4: APN 信息（读取 AT+CGDCONT 真实配置，绝不假写 cmiot5g）
@@ -1830,13 +1843,13 @@ return L.view.extend({
 			var protoType = state.pdpType ? (state.pdpType === 'IPV4V6' ? 'IPv4 / IPv6 双栈' : (state.pdpType === 'IP' ? '仅 IPv4' : state.pdpType)) : 'IPv4 / IPv6 双栈';
 			tabPanes['tab-apn'].innerHTML =
 				'<table class="mt-info-table">' +
-				'  <tr><td>APN 接入点</td><td>' + apnName + '</td></tr>' +
-				'  <tr><td>数据通道 (CID)</td><td>' + (state.apnCid ? ('CID ' + state.apnCid + '（数据承载）') : '—') + '</td></tr>' +
-				'  <tr><td>协议类型</td><td>' + protoType + '</td></tr>' +
-				'  <tr><td>本机 IPv4</td><td>' + ipv4 + '</td></tr>' +
-				'  <tr><td>本机 IPv6</td><td>' + ipv6 + '</td></tr>' +
-				'  <tr><td>网关地址</td><td>' + gw + '</td></tr>' +
-				'  <tr><td>DNS 服务器</td><td>' + dns + '</td></tr>' +
+				'  <tr><td>APN 接入点</td><td>' + esc(apnName) + '</td></tr>' +
+				'  <tr><td>数据通道 (CID)</td><td>' + (state.apnCid ? ('CID ' + esc(state.apnCid) + '（数据承载）') : '—') + '</td></tr>' +
+				'  <tr><td>协议类型</td><td>' + esc(protoType) + '</td></tr>' +
+				'  <tr><td>本机 IPv4</td><td>' + esc(ipv4) + '</td></tr>' +
+				'  <tr><td>本机 IPv6</td><td>' + esc(ipv6) + '</td></tr>' +
+				'  <tr><td>网关地址</td><td>' + esc(gw) + '</td></tr>' +
+				'  <tr><td>DNS 服务器</td><td>' + esc(dns) + '</td></tr>' +
 				'</table>';
 		}
 
@@ -1936,27 +1949,27 @@ return L.view.extend({
 					'    <div>' +
 					'      <div style="display:flex; align-items:center; gap:6px;">' +
 					'        <strong style="color:var(--mt5700-text); font-size:13px;">' + roleTitle + '</strong>' +
-					'        <span class="mt-pill-tag ' + (isPcc ? 'mt-pill-cyan' : 'mt-pill-purple') + '">' + tag + '</span>' +
+					'        <span class="mt-pill-tag ' + (isPcc ? 'mt-pill-cyan' : 'mt-pill-purple') + '">' + esc(tag) + '</span>' +
 					'      </div>' +
 					'      <div style="font-size:12px; color:var(--mt5700-text-secondary); margin-top:3px;">' +
-					'        ' + (freqStr ? ('中心频率: <span style="color:var(--mt5700-text); font-weight:600;">' + freqStr + '</span> · ') : '') +
-					'        ' + (bwStr ? ('带宽: ' + bwStr + ' · ') : '') +
-					'        频点: ' + fcn + ' · PCI: ' + pciStr + measExtra +
+					'        ' + (freqStr ? ('中心频率: <span style="color:var(--mt5700-text); font-weight:600;">' + esc(freqStr) + '</span> · ') : '') +
+					'        ' + (bwStr ? ('带宽: ' + esc(bwStr) + ' · ') : '') +
+					'        频点: ' + esc(fcn) + ' · PCI: ' + esc(pciStr) + esc(measExtra) +
 					'      </div>' +
 					'    </div>' +
 					'  </div>' +
 					'  <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">' +
 					'    <div style="text-align:right; min-width:68px;">' +
 					'      <div style="font-size:11px; color:var(--mt5700-text-muted);">RSRP</div>' +
-					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.rsrp != null ? 'var(--mt5700-cyan)' : 'var(--mt5700-text-muted)') + ';">' + rsrpStr + '</div>' +
+					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.rsrp != null ? 'var(--mt5700-cyan)' : 'var(--mt5700-text-muted)') + ';">' + esc(rsrpStr) + '</div>' +
 					'    </div>' +
 					'    <div style="text-align:right; min-width:58px;">' +
 					'      <div style="font-size:11px; color:var(--mt5700-text-muted);">RSRQ</div>' +
-					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.rsrq != null ? 'var(--mt5700-purple)' : 'var(--mt5700-text-muted)') + ';">' + rsrqStr + '</div>' +
+					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.rsrq != null ? 'var(--mt5700-purple)' : 'var(--mt5700-text-muted)') + ';">' + esc(rsrqStr) + '</div>' +
 					'    </div>' +
 					'    <div style="text-align:right; min-width:58px;">' +
 					'      <div style="font-size:11px; color:var(--mt5700-text-muted);">SINR</div>' +
-					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.sinr != null ? 'var(--mt5700-green)' : 'var(--mt5700-text-muted)') + ';">' + sinrStr + '</div>' +
+					'      <div style="font-family:monospace; font-size:13px; font-weight:700; color:' + (c.sinr != null ? 'var(--mt5700-green)' : 'var(--mt5700-text-muted)') + ';">' + esc(sinrStr) + '</div>' +
 					'    </div>' +
 					(sigReasonText ? ('    <div style="font-size:10.5px; color:var(--mt5700-text-muted); text-align:right; min-width:180px; padding-top:3px; margin-top:2px; border-top:1px dashed rgba(128,128,128,0.15);">' + sigReasonText + '</div>') : '') +
 					'  </div>' +

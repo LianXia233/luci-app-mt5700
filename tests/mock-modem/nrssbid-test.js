@@ -96,6 +96,21 @@ try {
 		a ? a.beams.join(',') : 'null');
 	check('N_NB_CELL=0 时邻区为空数组', a && a.neighbors.length === 0, a ? 'count=' + a.neighbors.length : 'null');
 
+	/* ---- PCI/ARFCN 不得套用 SSB ID 的 0xFF 哨兵（255 是合法 PCI/ARFCN） ---- */
+	const pci255 = '^NRSSBID: 255,0000000c2840c002,255,-64,24,-1,' +
+		'1,-62,0,-63,2,-80,3,-81,4,-79,5,-78,6,-81,255,32767,' +
+		'1,255,32767,-66,24,7,-62,6,-75,5,-77,4,-78';
+	const p255 = Mt5700d.parseNRSSBID(pci255);
+	check('PCI=255 是合法值，不得被 0xFF 哨兵误杀', p255 && p255.pci === 255,
+		p255 ? 'pci=' + p255.pci : 'null');
+	check('ARFCN=255 是合法值', p255 && p255.arfcn === 255,
+		p255 ? 'arfcn=' + p255.arfcn : 'null');
+	check('邻区 PCI=255 / ARFCN=32767 均合法', p255 && p255.neighbors.length === 1 &&
+		p255.neighbors[0].pci === 255 && p255.neighbors[0].arfcn === 32767,
+		p255 && p255.neighbors[0] ? 'pci=' + p255.neighbors[0].pci + ' arfcn=' + p255.neighbors[0].arfcn : 'null');
+	check('SSB ID=255 仍判无效（哨兵只属于 SSB ID）', p255 && p255.beams[7] === null,
+		p255 ? 'beams[7]=' + p255.beams[7] : 'null');
+
 	/* ---- 异常输入不得抛错 ---- */
 	check('空数据返回 null', Mt5700d.parseNRSSBID('') === null);
 	check('ERROR 回包返回 null', Mt5700d.parseNRSSBID('\r\nERROR\r\n') === null);

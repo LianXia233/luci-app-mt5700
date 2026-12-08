@@ -396,7 +396,7 @@ async fn run_qq_bind(
     log_info!(Cat::Notify, "QQ 绑定模式启动（QQ 号标签: {}），等待用户给机器人发消息…", q.bind_qq);
     match qqbind::run_bind_tracked(status, &q.app_id, &q.app_secret, ctx).await {
         Ok(target) => {
-            log_info!(Cat::Notify, "QQ 绑定成功: type={} id={}", target.target_type, target.target_id);
+            log_info!(Cat::Notify, "QQ 绑定成功: type={} id={}", target.target_type, crate::notify::mask_id(&target.target_id));
             if let Err(e) = qqbind::persist_uci(&target).await {
                 // 写不进 UCI 也要热替换，保证本次运行内可用
                 log_error!(Cat::Notify, "QQ 绑定结果写回 UCI 失败（本次运行内仍热生效）: {}", e);

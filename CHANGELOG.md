@@ -54,6 +54,7 @@
 | 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
 | :--- | :---: | :--- | :--- |
 | 未发布 | 2026-11-27 | `🎨 界面` `♻️ 重构` | **重构 GitHub Pages 文档站（`docs/`）**：剥离 `cdn.tailwindcss.com` 运行时编译依赖，拆分为独立 `docs/index.html` + `docs/assets/style.css` + `docs/assets/app.js`；补齐站内日间/夜间模式一键切换、外观透光度调节与纯享壁纸模式；交互控制台更新为真实 MT5700M 9 条高频只读 AT 指令、HiDPI 速率波形、7 通道点击高亮、扫频/短信页内弹窗（替代 `alert`/`prompt`）；实机图赏支持分类筛选与键盘 Lightbox 浏览；下载矩阵补齐 `aarch64_generic` 并修正 Debian 链接指向 `debian-v1.32.13` |
+| 未发布 | 2026-12-08 | `🐛 修复` `♻️ 重构` `🛡️ 安全` `⚡ 性能` `🔧 工程` | **全量代码审查修复（feat/rust-native-migration）**：① AT 通道——命令队列重试不再重入致死锁、事件轮询在途守卫防 seq 回退重放、探活连续 3 次超时才降级、超时预算三层对齐（前端>通道>后端）；② 短信——PDU 的 DCS 字符集前端逐组对齐后端、udLen 与正文同口径、SCTS 时区字节不再丢弃、归档三态保护（损坏不覆盖）+写锁+唯一临时名独占创建、归档读写移入 `spawn_blocking`；③ 配置/调度——UCI 匿名段命名对齐 libuci（先合并再按位置编号、仅哈希类型）、包名路径穿越拦截、流量清零作废基线防复活、重连静默期不消费代次变化、SINR=0 不再误判无读数；④ 运行时——ringlog/EventBus 序号入队锁内自增防漏行、`on_uplink` mkdir 原子锁+陈锁抢占、iface hotplug 修正 ACTION 为 `ifup/ifupdate` 并加 15s 限频防自激；⑤ 安全——通知/QQ 推送 URL 凭据与 openid 日志脱敏、DMZ 主机 IPv4 四段 0~255 范围校验、USSD GSM7 走字母表+0x1B 扩展表；⑥ ucode/构建——`parseNum` 保留浮点、RPC 临时文件 `wx`+0600 独占创建、8KB 行长预检、CI shebang 门禁覆盖 `#!/bin/sh /etc/rc.common`；⑦ 前端——网络状态手写表格 XSS 转义、短信中心删除后刷新、PIN/SIM 切换回滚、日志滚动/展开保持、FOTA 防重复+定时器收尾、探活只取增量事件。新增 `rpc-queue`/`parse-dcs`/`parse-ussd` 回归测试，补全 `sms-center-render` 桩；`cargo test` 482 通过、`clippy -D warnings` 零告警、node 42 文件全绿 |
 
 ---
 

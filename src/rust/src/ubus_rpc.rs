@@ -39,11 +39,13 @@ const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 /// 同时在途的 ubus 调用上限。旧 TCP 通道靠 ucode 的熔断与 `nc` 硬超时限流，
 /// ubus 通道必须自带上限：AT 事务卡住时不能无限堆积 Tokio 任务与无界应答。
 const MAX_INFLIGHT: usize = 32;
-/// 与 ucode `mt5700.uc` 的调用预算对齐：普通 12s / 批量 18s / 短信 50s。
+/// 与 ucode `mt5700.uc` 的调用预算对齐：普通 15s / 批量 18s / 短信 72s。
+/// 后端单条普通 AT 外层预算 13s、语义短信 send/purge/power 外层 70s，
+/// 通道必须比后端大，让后端先出权威结论（旧值 12s/50s 会提前掐断）。
 /// 长耗时操作（如扫频）应走 `task_*` 异步接口，不能让 ubus 调用无限挂起。
-const RPC_TIMEOUT: Duration = Duration::from_secs(12);
+const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const BATCH_TIMEOUT: Duration = Duration::from_secs(18);
-const SMS_TIMEOUT: Duration = Duration::from_secs(50);
+const SMS_TIMEOUT: Duration = Duration::from_secs(72);
 
 fn call_timeout(method: &str) -> Duration {
     match method {
@@ -418,11 +420,11 @@ mod tests {
     #[test]
     fn timeout_budget_matches_ucode_channel() {
         // 与 mt5700.uc 的 RPCCALL_TIMEOUT_SEC / BATCH_RPC_TIMEOUT_SEC /
-        // SMS_RPC_TIMEOUT_SEC 对齐，避免两条通道给出不同的超时体验。
-        assert_eq!(call_timeout("at"), Duration::from_secs(12));
+        // SMS_ACTION_TIMEOUT 最坏档对齐，避免两条通道给出不同的超时体验。
+        assert_eq!(call_timeout("at"), Duration::from_secs(15));
         assert_eq!(call_timeout("batch"), Duration::from_secs(18));
-        assert_eq!(call_timeout("sms"), Duration::from_secs(50));
-        assert_eq!(call_timeout("task_status"), Duration::from_secs(12));
+        assert_eq!(call_timeout("sms"), Duration::from_secs(72));
+        assert_eq!(call_timeout("task_status"), Duration::from_secs(15));
     }
 
     #[test]

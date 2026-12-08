@@ -204,7 +204,7 @@ pub async fn run_bind(
                     "GROUP_AT_MESSAGE_CREATE" => {
                         if group_target.is_none() {
                             if let Some(id) = d.get("group_openid").and_then(|v| v.as_str()) {
-                                log_info!("QQ 绑定: 捕获群事件 group_openid={id}（单聊优先，继续等待…）");
+                                log_info!("QQ 绑定: 捕获群事件 group_openid={}（单聊优先，继续等待…）", crate::notify::mask_id(id));
                                 group_target = Some(BindTarget { target_type: "group".into(), target_id: id.to_string() });
                             }
                         }

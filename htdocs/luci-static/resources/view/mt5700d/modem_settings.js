@@ -332,12 +332,18 @@ return L.view.extend({
 		simStatusRow.appendChild(pinStatusBadge);
 		simCard._body.appendChild(simStatusRow);
 
+		/* 当前权威槽位：只由后端回读（fetchSimConfig）与切换成功更新。
+		 * 下拉框在用户拨动后先回滚到这里，切换真正成功才改 ——
+		 * 取消/失败时界面自然停在原槽位，不会指着一个没切成功的槽。 */
+		var simSlotCurrent = '0';
 		var simSlotSel = Mt5700.select([
 			{ label: '外置 SIM 卡槽 (Slot 0)', value: '0' },
 			{ label: '内置 SIM 卡槽 (Slot 1)', value: '1' }
 		], '0');
 		simSlotSel.addEventListener('change', function () {
-			handleSimSwitch(parseInt(simSlotSel.value, 10));
+			var target = parseInt(simSlotSel.value, 10);
+			simSlotSel.value = simSlotCurrent;
+			handleSimSwitch(target);
 		});
 		simCard._body.appendChild(Mt5700.formGroup('SIM 槽位切换', simSlotSel, '切换卡槽将自动重置模组射频'));
 
@@ -387,15 +393,34 @@ return L.view.extend({
 
 		function handleSimSwitch(target) {
 			Mt5700.confirm('切换 SIM 卡需要重启射频与模组，确定切换到' + (target === 0 ? '外置' : '内置') + ' SIM 卡？', function () {
+				/* 每一步都必须查 res.success：send() 在 AT ERROR 时是 resolve
+				 * 而不是 reject，旧写法不看结果一路往下跑 —— SCICHG 失败了
+				 * 照样重启射频，还报「正在切换」，用户被假成功误导。 */
+				var cmds = [
+					'AT^HVSST=1,0',
+					'AT^SCICHG=' + target + ',' + (1 - target),
+					'AT^HVSST=1,1',
+					'AT+CFUN=0',
+					'AT+CFUN=1'
+				];
 				var chain = Promise.resolve();
-				chain = chain.then(function () { return send('AT^HVSST=1,0'); });
-				chain = chain.then(function () { return send('AT^SCICHG=' + target + ',' + (1 - target)); });
-				chain = chain.then(function () { return send('AT^HVSST=1,1'); });
-				chain = chain.then(function () { return send('AT+CFUN=0'); });
-				chain = chain.then(function () { return send('AT+CFUN=1'); });
+				cmds.forEach(function (cmd) {
+					chain = chain.then(function () {
+						return send(cmd).then(function (res) {
+							if (!res.success) {
+								throw new Error(Ui.atErrorText(res, cmd + ' 执行失败'));
+							}
+						});
+					});
+				});
 				chain.then(function () {
+					simSlotCurrent = String(target);
+					simSlotSel.value = simSlotCurrent;
 					Mt5700.success('正在切换到' + (target === 0 ? '外置' : '内置') + ' SIM 卡，请等待设备重启…');
-				}).catch(function () { Mt5700.error('切换 SIM 卡失败'); });
+				}).catch(function (e) {
+					simSlotSel.value = simSlotCurrent;
+					Mt5700.error('切换 SIM 卡失败：' + String((e && e.message) || '未知错误'));
+				});
 			});
 		}
 
@@ -414,19 +439,25 @@ return L.view.extend({
 		}
 
 		function fetchPinStatus() {
+			/* CPIN 的真实状态必须保留：SIM PIN / SIM PUK / 查询失败时
+			 * 绝不能谎报 READY（旧写法 !ready 一律写「PIN: READY」绿徽章，
+			 * 用户拿着假状态去排障）。 */
+			var pinText = null;
+			var pinReady = false;
 			return send('AT+CPIN?').then(function (res) {
-				var ready = false;
 				if (res.success && res.data) {
 					var m = atText(res).match(/\+CPIN:\s*(\w+)/);
 					if (m) {
-						ready = m[1] === 'READY';
-						pinStatusBadge.textContent = 'PIN: ' + m[1];
-						pinStatusBadge.className = 'mt5700-badge ' + (ready ? 'mt5700-badge-success' : 'mt5700-badge-warning');
+						pinText = m[1];
+						pinReady = m[1] === 'READY';
 					}
 				}
-				if (!ready) {
-					pinStatusBadge.textContent = 'PIN: READY';
-					pinStatusBadge.className = 'mt5700-badge mt5700-badge-success';
+				if (pinText) {
+					pinStatusBadge.textContent = 'PIN: ' + pinText;
+					pinStatusBadge.className = 'mt5700-badge ' + (pinReady ? 'mt5700-badge-success' : 'mt5700-badge-warning');
+				} else {
+					pinStatusBadge.textContent = 'PIN: 未知';
+					pinStatusBadge.className = 'mt5700-badge mt5700-badge-warning';
 				}
 				return send('AT+CLCK="SC",2');
 			}).then(function (res) {
@@ -434,7 +465,12 @@ return L.view.extend({
 					var m = atText(res).match(/,(\d+)/);
 					if (m) {
 						var enabled = m[1] === '1';
-						pinStatusBadge.textContent = 'PIN: ' + (enabled ? '已开启锁保护' : '未上锁 (READY)');
+						if (pinReady) {
+							pinStatusBadge.textContent = 'PIN: ' + (enabled ? '已开启锁保护' : '未上锁 (READY)');
+						} else {
+							/* 非 READY 时保留真实 CPIN 状态，只追加锁信息 */
+							pinStatusBadge.textContent = 'PIN: ' + (pinText || '未知') + (enabled ? '（锁保护已开启）' : '（锁保护未开启）');
+						}
 					}
 				}
 			}).catch(function () {});
@@ -1132,7 +1168,10 @@ return L.view.extend({
 			return send('AT^SCICHG?').then(function (res) {
 				if (res.success && res.data) {
 					var m = atText(res).match(/\^SCICHG:\s*(\d+),\s*(\d+)/);
-					if (m) simSlotSel.value = String(m[1]);
+					if (m) {
+						simSlotCurrent = String(m[1]);
+						simSlotSel.value = simSlotCurrent;
+					}
 				}
 				return send('AT^TDSIMHP?');
 			}).then(function (res) {

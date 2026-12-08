@@ -357,7 +357,7 @@ impl QrBind {
                                 .await
                                 .unwrap_or(false)
                             {
-                                log_info!("QQ 扫码绑定：通道已热替换（openid {}）", if openid.is_empty() { "-" } else { openid.as_str() });
+                                log_info!("QQ 扫码绑定：通道已热替换（openid {}）", crate::notify::mask_id(&openid));
                             }
                         }
                         Err(e) => {

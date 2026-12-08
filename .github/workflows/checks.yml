@@ -149,8 +149,10 @@ jobs:
               *.sh) files+=("$f"); continue ;;
             esac
             first=$(head -n 1 "$f" 2>/dev/null || true)
+            # init.d 的 shebang 是 `#!/bin/sh /etc/rc.common`（带参数），
+            # 旧模式 '#!'*'/sh' 要求整行以 /sh 结尾，会把它漏掉。
             case "$first" in
-              '#!'*'/sh'|'#!'*'/ash') files+=("$f") ;;
+              '#!'*'/sh'|'#!'*'/sh '*|'#!'*'/ash'|'#!'*'/ash '*) files+=("$f") ;;
             esac
           done < <(git ls-files)
           echo "共 ${#files[@]} 个 Shell 脚本"

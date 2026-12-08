@@ -6,8 +6,9 @@
 //! - 只有一个任务读取通道，命令应答与主动上报在同一处解复用；
 //! - 命令串行执行（100ms 最小间隔），2 秒超时，最多保留 2048 行；
 //! - 空闲期收到的数据视为主动上报（raw_data 推给前端）；
-//! - 有命令等待时，只截取绝不可能出现在查询应答里的上报（来电 RING/+CLIP、
-//!   短信 +CMTI、通话 ^CEND 等）；^REJINFO/+CUSD/+CDSI 经 passthrough 一并纳入；
+//! - 有命令等待时，只把「绝不可能是查询结果」的行交给处理器（来电 RING/+CLIP、
+//!   短信 +CMTI、通话 ^CEND 等），且这些独占上报**不入应答队列**（上下文例外
+//!   见 handle_line）；^REJINFO/+CUSD/+CDSI 经 passthrough 一并纳入；
 //! - `abcd` 打断绕过命令锁直接写入（供扫频使用）。
 
 use crate::{log_debug, log_info, log_warn};
@@ -60,6 +61,16 @@ const MAX_RESIDUAL_BYTES: usize = 64 * 1024;
 const ZERO_READ_BACKOFF: Duration = Duration::from_millis(50);
 /// 连续 0 字节读达到该次数才判定链路断开（50ms × 20 ≈ 1s）。
 const ZERO_READ_RETRY_LIMIT: u32 = 20;
+
+/// 写侧超时：命令超时的 select! 发生在 write_all **之后**，管不到写本身。
+/// TCP 对端停滞（发送缓冲满）时 write_all 会永远挂起，必须有独立预算；
+/// 串口写几乎不阻塞，同一预算兜住驱动异常。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 重同步静默窗：上一条命令异常结束后，等接收侧安静这么久再下发下一条，
+/// 让迟到的应答行先按空闲上报派发掉，不被记进新命令的应答。
+const RX_QUIET_WINDOW: Duration = Duration::from_millis(150);
+/// 重同步等待上限：模组持续吐字节（或彻底沉默）时不能无限等下去。
+const RESYNC_MAX_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct AtResponse {
@@ -211,6 +222,8 @@ pub struct Unsolicited {
 
 /// 一条正在等待应答的命令。
 pub struct PendingCmd {
+    /// 命令代次：硬 drop 守卫按它识别「pending 里还是不是我这条命令」。
+    pub gen: u64,
     pub echo: String,
     pub lines: Vec<String>,
     pub done: Arc<Notify>,
@@ -229,6 +242,68 @@ pub struct Connection {
     writer: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Unpin + Send>>>,
     #[allow(dead_code)] // 仅构造时写入、从不读取；保留是为了不改动各处构造字面量的签名
     describe: String,
+}
+
+/// 硬 drop 的收尾守卫：ubus 分发超时会把整个命令 future 直接 drop，
+/// exec_locked 里 select 之后的 `pending.take()` 永远不会执行 —— pending 成为
+/// 僵尸，把迟到应答记进下一条命令的账上。Drop 时按代次清理：若 pending 里
+/// 还是本代命令则移除并标记通道疑似失步；正常路径已自行 take 并解除守卫。
+struct PendingGuard {
+    pending: Arc<Mutex<Option<PendingCmd>>>,
+    gen: u64,
+    suspect: Arc<AtomicBool>,
+    suspect_pdu: Arc<AtomicBool>,
+    /// 死命令是否提交类（决定重同步时要不要补 ESC）。
+    pdu: bool,
+    active: bool,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let pending = self.pending.clone();
+        let gen = self.gen;
+        let suspect = self.suspect.clone();
+        let suspect_pdu = self.suspect_pdu.clone();
+        let pdu = self.pdu;
+        // Drop 里不能 .await：交给 runtime（与 GatePermit::drop 同模式，短临界区无 IO）。
+        tokio::spawn(async move {
+            let mut p = pending.lock().await;
+            if p.as_ref().map(|c| c.gen) == Some(gen) {
+                p.take();
+                suspect.store(true, Ordering::Relaxed);
+                if pdu {
+                    suspect_pdu.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+}
+
+/// 待答命令是否短信相关：决定 `+CMS ERROR:` 行要不要当作它的应答。
+/// 只有短信命令才会收到 +CMS ERROR（手册 9.x），其它命令等待时出现的
+/// `+CMS ERROR: 322` 是存储满上报，不能提前终结无关命令。
+fn pending_is_sms(echo: &str) -> bool {
+    let e = echo.trim_start().to_ascii_uppercase();
+    e.starts_with("AT+CMGS")
+        || e.starts_with("AT+CMGL")
+        || e.starts_with("AT+CMGR")
+        || e.starts_with("AT+CMGD")
+        || e.starts_with("AT+CPMS")
+        || e.starts_with("AT+CSCA")
+        || e.starts_with("AT+CNMI")
+        || e.starts_with("AT+CSMS")
+        || e.starts_with("AT+CMGF")
+        || e.ends_with('\u{1a}')
+}
+
+/// 死命令是否可能把模组留在「等 PDU」的半开输入态（重同步时补 ESC 的判据）。
+fn is_submit_related(command: &str) -> bool {
+    is_single_shot_cmgs(command)
+        || is_cmgs_payload(command)
+        || command.trim_start().to_ascii_uppercase().starts_with("AT+CMGS")
 }
 
 /// 进程单调时钟的毫秒数（自首次调用起）。
@@ -268,6 +343,22 @@ pub struct AtClient {
     last_cmd_at: Arc<Mutex<Instant>>,
 
     pending: Arc<Mutex<Option<PendingCmd>>>,
+    /// 命令代次计数器：每次 exec_locked +1，供 PendingGuard 比对。
+    pending_gen: Arc<AtomicU64>,
+    /// 通道疑似失步：上一条命令异常结束（超时/取消/写失败/硬 drop），
+    /// 迟到应答可能还在路上。下一条命令下发前先做静默窗重同步。
+    channel_suspect: Arc<AtomicBool>,
+    /// 疑似失步的死命令是否为提交类（CMGS 头/载荷/一次性）：是则模组可能
+    /// 卡在「等 PDU」的半开输入态，重同步时先补一个 ESC 退出（同 sms.rs 失败清理）。
+    suspect_pdu: Arc<AtomicBool>,
+    /// 最近一次收到字节的时刻（mono_ms），供静默窗判断。
+    last_rx_at: Arc<AtomicU64>,
+    /// 主动重连触发：写侧停滞/失败不会让 read_loop 结束（它只等读事件），
+    /// 必须显式通知 run() 重建链路。watch 保留最新值，通知不会丢。
+    reconnect_tx: tokio::sync::watch::Sender<u64>,
+    /// 共享的首选存储区（CPMS mem1）缓存：短信服务与 URC 派发器都要看到
+    /// 对方的切区，否则 +CMTI 按陈旧缓存跳过切区、CMGR 读错区。
+    cpms_mem1: Arc<Mutex<String>>,
 }
 
 /// 非短信命令在短信优先模式下的等待预算：按优先级分级（issue #23）。
@@ -295,7 +386,8 @@ pub fn sms_mode_budget(prio: AtPriority) -> Duration {
 /// 短信事务协作让出阈值：持有超过这么久且门外有排队者时，让出一次通道，
 /// 让被挡住的交互命令插进来，再以 Sms 优先级抢回（issue #23）。
 ///
-/// 让出只发生在**命令边界**：PDU 会话上下文不跨让出点，事务完整性不受影响。
+/// 让出只发生在**命令边界**，且原子区间（`SmsTransaction::atomic_section`）内
+/// 完全禁止让出：PDU 会话上下文不跨让出点，事务完整性不受影响。
 /// `sms.list` 的单条 `AT+CMGL=4` 无法中途让出（一条命令一个 RPC），那种场景
 /// 由分级预算兜底（High 3s 内得到明确结论 + 前端自动重试）。
 const SMS_TX_YIELD_AFTER: Duration = Duration::from_secs(5);
@@ -319,7 +411,33 @@ impl AtClient {
             long_cmd_end: Arc::new(AtomicU64::new(0)),
             last_cmd_at: Arc::new(Mutex::new(Instant::now())),
             pending: Arc::new(Mutex::new(None)),
+            pending_gen: Arc::new(AtomicU64::new(0)),
+            channel_suspect: Arc::new(AtomicBool::new(false)),
+            suspect_pdu: Arc::new(AtomicBool::new(false)),
+            last_rx_at: Arc::new(AtomicU64::new(0)),
+            reconnect_tx: tokio::sync::watch::channel(0).0,
+            cpms_mem1: Arc::new(Mutex::new(String::new())),
         })
+    }
+
+    /// 记录一次成功的 `AT+CPMS` 写入后的首选存储区（mem1）。
+    ///
+    /// 短信服务（切区/清空/恢复）与 URC 派发（+CMTI 切区）共用这份缓存：
+    /// 任何一侧切区后另一侧必须可见，否则 +CMTI 会按陈旧缓存跳过切区，
+    /// `AT+CMGR=<index>` 落在错误的存储区上（两个区各自从 0 号位排起）。
+    pub async fn note_cpms_mem1(&self, mem1: &str) {
+        *self.cpms_mem1.lock().await = mem1.trim_matches('"').to_ascii_uppercase();
+    }
+
+    /// 当前首选存储区缓存（空 = 未知，首次 +CMTI 会先对齐）。
+    pub async fn cpms_mem1(&self) -> String {
+        self.cpms_mem1.lock().await.clone()
+    }
+
+    /// 请求主动重连（写侧异常时调用）。watch 保留最新值，run() 不会错过。
+    fn request_reconnect(&self, reason: &str) {
+        log_warn!("请求主动重连：{reason}");
+        self.reconnect_tx.send_modify(|v| *v += 1);
     }
 
     /// 短信优先模式的句柄（供 RPC 层登记/释放会话租约）。
@@ -359,6 +477,10 @@ impl AtClient {
     pub async fn run(self: Arc<Self>, ctx: tokio::sync::watch::Receiver<bool>) {
         let mut backoff = Duration::from_secs(5);
         let max_backoff = Duration::from_secs(60);
+        // 主动重连订阅要在循环外建立：watch 保留最新值，teardown/睡眠期间
+        // 收到的请求不会丢；建链成功后 borrow_and_update 吞掉断连期间的旧请求
+        // （新链路是干净的，不需要为旧链路的异常再重连一次）。
+        let mut reconnect_rx = self.reconnect_tx.subscribe();
 
         // 拨号守护只起一次，跨重连存活：按 connected_flag 判断是否工作，
         // 断开时自动跳过。若改为每次重连都 spawn，会随重连次数叠加任务。
@@ -404,17 +526,25 @@ impl AtClient {
             *self.conn.lock().await = Some(conn);
             self.connected_flag.store(true, Ordering::Relaxed);
             self.connect_epoch.fetch_add(1, Ordering::Relaxed);
+            // 新链路是干净的：清掉旧链路的失步标记，吞掉断连期间的重连请求。
+            self.channel_suspect.store(false, Ordering::Relaxed);
+            self.suspect_pdu.store(false, Ordering::Relaxed);
+            reconnect_rx.borrow_and_update();
 
             // 初始化命令要在读循环起来之后发，否则等不到应答。
             let read_ctx = ctx.clone();
-            let init_ctx = ctx.clone();
+            // 每连接独立的取消信号：链路一旦结束（断读 / 写侧异常重建 / 全局关闭），
+            // 立即取消仍可能在退避睡眠里的 init_modem（ensure_autodial 最长约 4 分钟）。
+            // 否则下面的 init.await 会等它睡完整个退避序列，把重连拖住数分钟。
+            // 全局关闭由 run 的 select 捕获后统一置位本信号，init_modem 无需再单独订阅全局 ctx。
+            let (conn_cancel_tx, conn_cancel_rx) = tokio::sync::watch::channel(false);
             let read_done = {
                 let client = self.clone();
                 tokio::spawn(async move { client.read_loop(&read_ctx, reader).await })
             };
             let init = {
                 let client = self.clone();
-                tokio::spawn(async move { client.init_modem(&init_ctx).await })
+                tokio::spawn(async move { client.init_modem(&conn_cancel_rx).await })
             };
 
             let mut ctx_c = ctx.clone();
@@ -424,8 +554,16 @@ impl AtClient {
                         log_warn!("模组连接中断: {}", e);
                     }
                 }
+                _ = reconnect_rx.changed() => {
+                    // 写侧停滞/失败不会让 read_loop 结束（它只等读事件），
+                    // 由 exec_locked/interrupt 显式触发重建链路。
+                    log_warn!("写侧异常，主动重建模组连接");
+                }
                 _ = ctx_c.changed() => {}
             }
+            // 通知 init 任务收尾：sleep_ctx / exec_locked 都会在 ctx 变化处立即退出，
+            // init.await 因此不会阻塞重连（修复写侧异常重建被 autodial 退避拖住数分钟）。
+            conn_cancel_tx.send_replace(true);
             let _ = init.await;
             self.teardown().await;
 
@@ -904,7 +1042,13 @@ impl AtClient {
         // 主动交出通道一次，让页面查询 / AT 终端插进来，再以 Sms 优先级抢回。
         // 分片发送、批量删除这类多步骤流程因此在步骤间形成天然让出点，
         // 长事务不再无限期饿死交互命令。
-        if tx.held_since() >= SMS_TX_YIELD_AFTER && self.gate.has_waiters().await {
+        // 原子区间（tx.atomic_section()）内禁止让出：CPMS 切区→CMGD 清空、
+        // 两段式 CMGS 头→PDU 载荷这类命令对一旦被拆开，插进来的命令会让
+        // 清空落错存储区、或被模组当成 PDU 吞掉。
+        if !tx.yield_blocked()
+            && tx.held_since() >= SMS_TX_YIELD_AFTER
+            && self.gate.has_waiters().await
+        {
             crate::log_debug!(Cat::Sms,
                 "短信事务 {} 已持有 {}s，门外有等待者，协作让出一次",
                 tx.label(),
@@ -975,11 +1119,23 @@ impl AtClient {
             payload.push('\r');
         }
         let mut w = writer.lock().await;
-        w.write_all(payload.as_bytes()).await.map_err(|e| {
-            log_warn!(Cat::Scan, "写入打断字符串失败: {}", e);
-            e.to_string()
-        })?;
-        Ok(())
+        // 与 exec_locked 同一写侧预算：打断串写不动说明通道已停滞，
+        // 不能无限期挂着（扫频恢复流程在等这个结果）。
+        match tokio::time::timeout(WRITE_TIMEOUT, w.write_all(payload.as_bytes())).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                log_warn!(Cat::Scan, "写入打断字符串失败: {}", e);
+                self.channel_suspect.store(true, Ordering::Relaxed);
+                self.request_reconnect(&format!("打断串写入失败: {e}"));
+                Err(e.to_string())
+            }
+            Err(_) => {
+                log_warn!(Cat::Scan, "写入打断字符串超时，通道可能已停滞");
+                self.channel_suspect.store(true, Ordering::Relaxed);
+                self.request_reconnect("打断串写入超时");
+                Err("写入打断字符串超时".into())
+            }
+        }
     }
 
     async fn send_command_inner(
@@ -1050,13 +1206,23 @@ impl AtClient {
             }
         };
 
+        // 重同步：上一条命令异常结束（超时/取消/写失败/硬 drop）时，迟到应答
+        // 可能还在路上。先等一个接收静默窗（提交类死命令还要补 ESC 退出半开
+        // PDU 态），再下发本条，避免迟到行被记进本命令的应答。
+        self.resync_if_suspect(ctx, &conn).await;
+
         let mut cmd = command.to_string();
-        if !cmd.ends_with('\r') {
+        // Ctrl-Z（PDU 提交）与 ESC（清理）是控制字符不是命令行：补 CR 会让模组
+        // 把多出的 CR 当成新的空命令，其 OK/ERROR 应答可能提前终结还在等
+        // +CMGS 回执的 pending，也可能污染 PDU 字节流。
+        if !cmd.ends_with('\r') && !cmd.ends_with('\u{1a}') && !cmd.ends_with('\u{1b}') {
             cmd.push('\r');
         }
 
+        let gen = self.pending_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let done = Arc::new(Notify::new());
         let pending = PendingCmd {
+            gen,
             echo: cmd.trim().to_string(),
             lines: Vec::new(),
             done: done.clone(),
@@ -1066,15 +1232,44 @@ impl AtClient {
             ignore_prompt,
         };
         *self.pending.lock().await = Some(pending);
+        // 硬 drop 守卫：ubus 分发超时把整个 future drop 时，下面的 take 不会执行。
+        let mut guard = PendingGuard {
+            pending: self.pending.clone(),
+            gen,
+            suspect: self.channel_suspect.clone(),
+            suspect_pdu: self.suspect_pdu.clone(),
+            pdu: is_submit_related(command),
+            active: true,
+        };
 
         // 先创建 notified 再写入，避免应答先到而错过通知。
         let notified = done.notified();
         {
             let mut w = conn.lock().await;
-            if let Err(e) = w.write_all(cmd.as_bytes()).await {
-                log_warn!("写入 AT 命令失败: {}", e);
-                self.pending.lock().await.take();
-                return Err(e.to_string());
+            // 写侧独立超时：命令超时的 select! 在 write_all 之后，管不到写本身；
+            // TCP 对端停滞时 write_all 会永远挂起（见 transport.rs TcpWriter 注释）。
+            match tokio::time::timeout(WRITE_TIMEOUT, w.write_all(cmd.as_bytes())).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    log_warn!("写入 AT 命令失败: {}", e);
+                    self.pending.lock().await.take();
+                    guard.active = false;
+                    self.channel_suspect.store(true, Ordering::Relaxed);
+                    self.request_reconnect(&format!("写入失败: {e}"));
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    log_warn!("写入 AT 命令超时（{}ms），通道可能已停滞", WRITE_TIMEOUT.as_millis());
+                    self.pending.lock().await.take();
+                    guard.active = false;
+                    self.channel_suspect.store(true, Ordering::Relaxed);
+                    self.request_reconnect("写入超时，通道停滞");
+                    return Err(format!(
+                        "命令写入超时（{}ms）: {}",
+                        WRITE_TIMEOUT.as_millis(),
+                        command.trim()
+                    ));
+                }
             }
         }
         *self.last_cmd_at.lock().await = Instant::now();
@@ -1090,11 +1285,27 @@ impl AtClient {
             _ = tokio::time::sleep(timeout) => { answered = false; }
             _ = ctx_c.changed() => {
                 self.pending.lock().await.take();
+                guard.active = false;
+                // 取消时模组可能仍在处理本命令：标记失步，下一条先重同步。
+                self.channel_suspect.store(true, Ordering::Relaxed);
+                if is_submit_related(command) {
+                    self.suspect_pdu.store(true, Ordering::Relaxed);
+                }
                 return Err("上下文取消".into());
             }
         }
 
         let pending = self.pending.lock().await.take();
+        guard.active = false;
+        if !answered {
+            // 超时：模组可能还在处理，迟到应答会在 pending 清掉之后到达。
+            // 标记失步让下一条命令先做静默窗重同步；提交类命令还可能把模组
+            // 留在半开 PDU 输入态，重同步时补 ESC。
+            self.channel_suspect.store(true, Ordering::Relaxed);
+            if is_submit_related(command) {
+                self.suspect_pdu.store(true, Ordering::Relaxed);
+            }
+        }
         let lines = pending.map(|p| p.lines).unwrap_or_default();
 
         if !lines.is_empty() {
@@ -1117,6 +1328,56 @@ impl AtClient {
                 command.trim()
             ))
         }
+    }
+
+    /// 异常结束后的下发前重同步（见 exec_locked 调用点）。
+    ///
+    /// 1) 死命令是提交类时，模组可能卡在「等 PDU」的半开输入态：先补一个 ESC
+    ///    退出（与 sms.rs 失败清理同一动作），否则下一条命令会被当成 PDU 吞掉；
+    /// 2) 等接收静默窗：迟到应答行先按空闲上报派发掉，不被记进新命令的应答。
+    ///
+    /// 两步都有上限（RESYNC_MAX_WAIT），不会把通道无限期占住；ctx 取消立即返回。
+    /// 调用方已持有放行闸，重同步期间不会有其它命令插进来。
+    async fn resync_if_suspect(
+        &self,
+        ctx: &tokio::sync::watch::Receiver<bool>,
+        writer: &Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Unpin + Send>>>,
+    ) {
+        if !self.channel_suspect.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.suspect_pdu.swap(false, Ordering::Relaxed) {
+            let esc_ok = {
+                let mut w = writer.lock().await;
+                matches!(
+                    tokio::time::timeout(WRITE_TIMEOUT, w.write_all(&[0x1b])).await,
+                    Ok(Ok(()))
+                )
+            };
+            if esc_ok {
+                log_debug!("重同步：已补 ESC 退出可能的半开 PDU 输入态");
+            } else {
+                // ESC 都写不动：通道已停滞，交给重连，不再白等静默窗。
+                self.request_reconnect("重同步 ESC 写入失败");
+                self.channel_suspect.store(false, Ordering::Relaxed);
+                return;
+            }
+        }
+        let deadline = Instant::now() + RESYNC_MAX_WAIT;
+        loop {
+            let last = self.last_rx_at.load(Ordering::Relaxed);
+            if mono_ms().saturating_sub(last) >= RX_QUIET_WINDOW.as_millis() as u64 {
+                break;
+            }
+            if Instant::now() >= deadline {
+                log_warn!("重同步：模组持续输出超过 {}ms，按现状继续下发", RESYNC_MAX_WAIT.as_millis());
+                break;
+            }
+            if !sleep_ctx(ctx, Duration::from_millis(20)).await {
+                break;
+            }
+        }
+        self.channel_suspect.store(false, Ordering::Relaxed);
     }
 
     /// 唯一读取模组的地方。阻塞在 tokio netpoller 上，空闲时不占 CPU。
@@ -1157,6 +1418,7 @@ impl AtClient {
                 continue;
             }
             zero_reads = 0;
+            self.last_rx_at.store(mono_ms(), Ordering::Relaxed);
 
             residual.extend_from_slice(&buf[..n]);
             residual = self.consume(residual).await;
@@ -1211,17 +1473,28 @@ impl AtClient {
         let (has_pending, is_excl, is_passthrough) = {
             let mut pending = self.pending.lock().await;
             if let Some(p) = pending.as_mut() {
-                if line != p.echo && p.lines.len() < MAX_RESPONSE_LINES {
+                let excl = is_exclusive_urc(&line);
+                // 独占上报不属于任何命令的应答：+CMTI/+CDSI 插进 CMGL 的
+                // 「头行 + PDU」配对会破坏解析；`+CMS ERROR: 322`（存储满上报）
+                // 会提前终结无关命令。两个例外按待答命令的上下文放行：
+                //   - 等的本来就是短信命令时，`+CMS ERROR:` 是它的合法拒绝
+                //     应答（手册 9.14），必须入队并终结，保住「存储满→Rejected」；
+                //   - 等的是 AT+CUSD 时，`+CUSD:` 是它的应答而非上报。
+                let urc_only = excl
+                    && !(line.starts_with("+CMS ERROR:") && pending_is_sms(&p.echo))
+                    && !(line.starts_with("+CUSD:")
+                        && p.echo.trim_start().to_ascii_uppercase().starts_with("AT+CUSD"));
+                if !urc_only && line != p.echo && p.lines.len() < MAX_RESPONSE_LINES {
                     p.lines.push(line.clone());
                     // 流式回调（扫频用）。Broadcast 走 try_send 不阻塞，锁内调用安全。
                     if let Some(cb) = p.stream.as_ref() {
                         cb(line.clone());
                     }
                 }
-                if is_terminator(&line) {
+                if !urc_only && is_terminator(&line) {
                     p.done.notify_one();
                 }
-                (true, is_exclusive_urc(&line), is_passthrough_urc(&line))
+                (true, excl, is_passthrough_urc(&line))
             } else {
                 (false, false, false)
             }
@@ -1291,8 +1564,8 @@ pub fn is_exclusive_urc(line: &str) -> bool {
         _ => {}
     }
     // +CMTI（手册 8.4）与 +CDSI（8.5）都是纯上报：没有对应的读命令，永远不会
-    // 是某条命令的应答。CNMI 设成 mt=1、ds=2 后两者都会来，漏掉 +CDSI 就会被
-    // 塞进正在等待的那条命令的应答行里，打断「头行 + 下一行 PDU」的配对。
+    // 是某条命令的应答。CNMI 设成 mt=1、ds=2 后两者都会来；handle_line 已把
+    // 独占上报排除在应答队列外，不会打断「头行 + 下一行 PDU」的配对。
     if line.starts_with("+CMTI:")
         || line.starts_with("+CDSI:")
         || line.starts_with("^CEND:")
@@ -1697,9 +1970,11 @@ pub(crate) mod testutil {
 
     /// 把 `client` 接到一个可编程的模拟模组上，并启动读循环。
     ///
-    /// `responder` 按「以 \r 结尾的一段」回调，返回该段的应答。
+    /// `responder` 按「以 \r / Ctrl-Z / ESC 结尾的一段」回调，返回该段的应答。
     /// 对 `Reply::Prompt`，紧接着的下一段（PDU）自动回 `+CMGS` + OK，
     /// 这与真实模组「先吐提示符、收到 PDU 后才给回执」的行为一致。
+    /// Ctrl-Z 是 PDU 输入的结束符（不需要再补 CR）；ESC 是退出半开输入态的
+    /// 清理动作，模组不应答 —— 与实机 `smssend` 的 `at("\x1b", 3)` 一致。
     pub(crate) async fn attach_mock_modem(
         client: Arc<AtClient>,
         ctx: tokio::sync::watch::Receiver<bool>,
@@ -1730,14 +2005,25 @@ pub(crate) mod testutil {
                     }
                     Err(_) => return,
                 }
-                while let Some(i) = buf.iter().position(|&b| b == b'\r') {
+                while let Some(i) = buf.iter().position(|&b| b == b'\r' || b == 0x1a || b == 0x1b) {
+                    let term = buf[i];
                     let mut seg: Vec<u8> = buf.drain(..=i).collect();
-                    seg.pop(); // 去掉结尾的 \r
-                    let seg_str = String::from_utf8_lossy(&seg).to_string();
+                    seg.pop(); // 去掉结尾的 \r / Ctrl-Z / ESC
+                    let seg_str = if term == 0x1b {
+                        // ESC 本身就是完整动作：前面的半行输入被它中止，不入账。
+                        "\u{1b}".to_string()
+                    } else {
+                        String::from_utf8_lossy(&seg).to_string()
+                    };
                     c.lock().unwrap_or_else(|e| e.into_inner()).push(seg_str.clone());
 
                     let is_cmd = seg_str.starts_with("AT");
-                    let out: String = if expect_pdu && !is_cmd {
+                    let out: String = if term == 0x1b {
+                        // ESC：退出半开 PDU 输入态的清理动作，模组不应答。
+                        expect_pdu = false;
+                        swallow = false;
+                        String::new()
+                    } else if expect_pdu && !is_cmd {
                         // 上一段回了 `> ` 提示符，这一段就是 PDU 载荷：
                         // 真实模组在收完 PDU 之后才给出 +CMGS 回执。
                         expect_pdu = false;

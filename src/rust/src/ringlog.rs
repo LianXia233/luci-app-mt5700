@@ -92,6 +92,14 @@ impl RingLog {
 
     /// 追加一条记录，返回它的 seq。
     pub fn push(&self, ts: i64, level: &str, cat: &str, msg: &str) -> u64 {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // seq 分配必须与入队同一临界区：锁外分配时，两个并发 push 可能
+        // 「后拿号的先入队」，deque 顺序与 seq 错位；snapshot 按 seq>since
+        // 过滤，客户端拿到最新 seq 后，那条晚入队的小 seq 记录会被永久
+        // 跳过 —— 表现为日志静默丢失。
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let entry = Entry {
             seq,
@@ -101,10 +109,6 @@ impl RingLog {
             msg: msg.to_string(),
         };
         let w = entry.weight();
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         guard.push_back(entry);
         let mut total = self.bytes.load(Ordering::Relaxed) + w;
         // 双上限淘汰：条数超了或字节超了都从队首丢，直到两个条件都满足
@@ -298,6 +302,38 @@ mod tests {
         let empty_filter: Vec<String> = Vec::new();
         let (_, zero) = ring.snapshot_cats(0, 0, Some(&empty_filter));
         assert!(zero.is_empty(), "Some(&[]) 必须是空结果，不能退化成「不过滤」返回全部");
+    }
+
+    #[test]
+    fn concurrent_push_keeps_seq_order_and_loses_nothing() {
+        // 回归：seq 分配曾发生在锁外，并发 push 时 deque 顺序与 seq 错位，
+        // 客户端按 seq>since 增量拉取会永久漏掉晚入队的小 seq 记录。
+        // 修复后：无论线程怎么交错，快照里 seq 必须严格递增且一条不少。
+        use std::sync::Arc;
+        let ring = Arc::new(RingLog::new(10_000, 16 * 1024 * 1024));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let ring = Arc::clone(&ring);
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        ring.push(i, "INF", "at", &format!("t{t}-m{i}"));
+                    }
+                })
+            })
+            .collect();
+        for h in threads {
+            h.join().unwrap();
+        }
+        let (seq, all) = ring.snapshot(0, 0);
+        assert_eq!(seq, 1600);
+        assert_eq!(all.len(), 1600, "并发 push 不得丢记录");
+        for w in all.windows(2) {
+            assert!(w[1].seq > w[0].seq, "快照 seq 必须严格递增: {} -> {}", w[0].seq, w[1].seq);
+        }
+        // 增量拉取不重不漏：以任意中间 seq 为界，两段合起来等于全量
+        let (_, tail) = ring.snapshot(800, 0);
+        assert_eq!(tail.len(), 800);
+        assert!(tail.iter().all(|e| e.seq > 800));
     }
 
     #[test]
