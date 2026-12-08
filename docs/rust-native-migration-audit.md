@@ -714,3 +714,19 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 **仍未关闭（需决策，不是代码缺陷）**：是否让未接线的 `mt5700d` 对象随本分支进入 `main`、TCP 8765 通道的去留（spec 开放问题 5）、Task 15 ucode 切换与 Task 19 实机回归。本轮**不**擅自改 ucode 主通道：那会替换当前稳定链路且无实机验证，属于迁移任务而非缺陷修复。
 
 **验证**：本地 `node tests/static-check.js` 5 项、31 个 Node 测试、`git diff --check`、`sh -n` 全部通过。`Checks` 工作流以 `workflow_dispatch` 在 `c3eb872` 上手动触发（run `48020638317`），4 个作业全部 success：Rust 单元测试（`cargo test --locked` + `cargo clippy --all-targets -- -D warnings`）、静态检查与单元测试、mock 模组端到端、第三方依赖许可证审计（`cargo deny` licenses/sources/bans）；`Gitleaks` 推送扫描同样通过。注意 `checks.yml` 的 push 触发仅限 `main`，该特性分支的每次推送都需手动 dispatch 才会跑完整门禁。
+
+### 14.9 修复轮推送与第三轮复验（2026-12-09）
+
+**推送**：CHANGELOG「未发布」2026-12-08 行所载的逐模块审查修复（在 §14.8 第二轮 `c3eb872`/`677bf78` 之上的又一轮，共 39 文件 +2429/−389），经用户确认通过 GitHub Git Data API（blobs→tree→commit→ref，**非强制**）推送到 `feat/rust-native-migration`：提交 `9e42af0e43e78e4b3d566a7c6a1c209e2c192ba1`，父 `677bf78`，树 `856a5e9`，作者署名 LianXia233 保留。远程头已独立 GET 复核 == 新提交。推送所用临时令牌用后已删除。
+
+**复验（本机 Windows 宿主实测，非引用历史记录）**：
+
+- `cargo test --locked`：**482 passed / 0 failed / 2 ignored**（14.34s）。
+- `cargo clippy --all-targets --locked -- -D warnings`：**0 告警 / 0 错误**。
+- node 全套 42 文件：**42 PASS / 0 FAIL**。
+- 硬指标 grep：Rust 侧 `Command::new("uci")` = **0**；`Cargo.toml` 无 libuci（`ubus = "=0.99.0"` / `netlink-sys = "=0.9.0"`）；`RPC_METHODS` **18 方法**（at/batch/sms/events/notify_test/qq_bind_status/qq_qr_start/qq_qr_poll/qq_qr_cancel/qq_menu/netrate/usage/usage_ctl/logs/usb = 15，+ task_status/task_cancel/task_list），`session_id/ttl_ms/since` 为 **INT64**；`mt5700.uc` 仍 **6 处 `popen`**（nc×1 / uci×2 / sh×3，Task 15 未切）；生产侧外部命令仅 `ip`×2 且均在 `#[test]` 差分对照内（**生产实为零**）；`SystemTime::now()` 仅在豁免文件 localtime.rs / nettime.rs。
+- 逐任务落点：Task 1–8 源码齐全（`system/{filesystem,process,logging,uci,ubus,network,route}.rs`、`ubus_rpc.rs` 注册 `mt5700d`、`run-e2e.sh` 用 `MT5700_UCI_DIR` 且 uci 符号链接已删、mock-uci 仅做夹具源）；待办反向印证——`uevent.rs`/`firewall.rs` **不存在**（Task 9/10）、init.d 仍 **49 函数 / 1697 行**（Task 11）、`on-uplink.sh`/`migrate-legacy.sh` 仍在 `usr/libexec`（Task 13）。
+
+**覆盖边界（诚实标注，不冒充已验）**：本机仅装 `x86_64-pc-windows-gnu` target，`system/mod.rs` 将 `process/route/ubus` 门控为 `cfg(target_os = "linux")`、`ubus_rpc.rs` 同理。故 482 为 **Windows 口径**，覆盖 uci/filesystem/logging/network 纯逻辑 + 业务模块 + 审查回归测试，**不含 Task 6/7 的 ubus 与 Task 8 的 rtnetlink 运行时**——这些仅做静态源码核对。文档记载的 Linux 测试计数（451/496 等）、真实 ubusd 端到端（WSL 自编译）、OpenWrt 实机对照、与真实 `uci` CLI 逐字节差分、mock-modem e2e 41/41 本次**均未复跑**（无相应环境）。未擅自安装 musl target 做交叉编译（完整交叉编译属 Task 18）。
+
+**结论**：本机可验范围内文档声称与代码实际全部吻合；迁移进度不变（Task 1–7 completed、Task 8 in_progress、Task 9–20 pending）。前端主通道（Task 15）与 init.d 业务大头（Task 11）仍未动。本轮为**验证与文档记录，不改任何代码**。
