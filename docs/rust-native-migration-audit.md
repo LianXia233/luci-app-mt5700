@@ -713,4 +713,4 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 
 **仍未关闭（需决策，不是代码缺陷）**：是否让未接线的 `mt5700d` 对象随本分支进入 `main`、TCP 8765 通道的去留（spec 开放问题 5）、Task 15 ucode 切换与 Task 19 实机回归。本轮**不**擅自改 ucode 主通道：那会替换当前稳定链路且无实机验证，属于迁移任务而非缺陷修复。
 
-**验证**：`node tests/static-check.js` 5 项、31 个 Node 测试、`git diff --check` 在本地通过；Rust 单测 / clippy / cargo-deny / mock e2e 由 `checks` 工作流在该提交上验证（分支 push 不触发该工作流，需 `workflow_dispatch` 手动触发）。
+**验证**：本地 `node tests/static-check.js` 5 项、31 个 Node 测试、`git diff --check`、`sh -n` 全部通过。`Checks` 工作流以 `workflow_dispatch` 在 `c3eb872` 上手动触发（run `48020638317`），4 个作业全部 success：Rust 单元测试（`cargo test --locked` + `cargo clippy --all-targets -- -D warnings`）、静态检查与单元测试、mock 模组端到端、第三方依赖许可证审计（`cargo deny` licenses/sources/bans）；`Gitleaks` 推送扫描同样通过。注意 `checks.yml` 的 push 触发仅限 `main`，该特性分支的每次推送都需手动 dispatch 才会跑完整门禁。
