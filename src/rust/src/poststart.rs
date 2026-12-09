@@ -134,6 +134,16 @@ pub fn ensure_interfaces() -> Result<(), String> {
 
 /// 拨号就绪，对齐 `on_uplink [1|0]`；持锁执行，已有会话则跳过。
 pub fn on_uplink(flag: Option<&str>) -> Result<(), String> {
+	let has6 = match flag {
+		Some("1") => Some(true),
+		Some("0") => Some(false),
+		_ => query_has6(),
+	};
+	on_uplink_known(has6)
+}
+
+/// 调用方已自行判定 IPv6 时使用，避免后端再经 ubus 绕一圈查 AT。
+pub fn on_uplink_known(has6: Option<bool>) -> Result<(), String> {
 	let _lock = match UplinkLock::acquire_default()? {
 		Some(lock) => lock,
 		None => {
@@ -145,11 +155,6 @@ pub fn on_uplink(flag: Option<&str>) -> Result<(), String> {
 	let mut uci = Uci::new()?;
 	let iface_settings = modemif::load_settings(&mut uci)?;
 	let dns_settings = dns::load_settings(&mut uci)?;
-	let has6 = match flag {
-		Some("1") => Some(true),
-		Some("0") => Some(false),
-		_ => query_has6(),
-	};
 	let mut ops = connect_ops();
 	let report = uplink::on_uplink(
 		&mut uci,
@@ -371,6 +376,7 @@ pub fn run_action(action: &str, flag: Option<&str>) -> Result<(), String> {
 		"kill-old" => kill_old(),
 		"hotplug-usb" => hotplug_usb(),
 		"hotplug-iface" => hotplug_iface(),
+		"migrate-legacy" => crate::migrate::run(),
 		other => Err(format!("未知的 init.d 动作: {other}")),
 	}
 }

@@ -15,6 +15,7 @@ mod config;
 mod dns;
 mod logcat;
 mod logger;
+mod migrate;
 mod localtime;
 mod modemif;
 mod monthly;
@@ -112,6 +113,7 @@ const CLI_ACTIONS: &[&str] = &[
     "kill-old",
     "hotplug-usb",
     "hotplug-iface",
+    "migrate-legacy",
 ];
 
 fn cli_request(args: &[String]) -> Option<(String, Option<String>)> {

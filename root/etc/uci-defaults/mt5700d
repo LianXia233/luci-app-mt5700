@@ -10,11 +10,11 @@
 # 顺序很关键：必须在下面 `uci -q get mt5700d.config` 之前完成，否则会先用
 # 新文件名写出一份空配置，再迁移时因目标已存在而放弃，用户配置就此丢失。
 #
-# 迁移逻辑全部在 /usr/libexec/mt5700d/migrate-legacy.sh，脚本头写了完整的
-# 删除步骤（下个大版本可连同本调用一并删除）。
+# 迁移逻辑全部在后端 `mt5700d --migrate-legacy`（src/rust/src/migrate.rs）；
+# 本入口只负责调用，下个大版本可连同这段调用一并删除。
 # ---------------------------------------------------------------------------
-if [ -x /usr/libexec/mt5700d/migrate-legacy.sh ]; then
-	/usr/libexec/mt5700d/migrate-legacy.sh
+if [ -x /usr/bin/mt5700d ]; then
+	/usr/bin/mt5700d --migrate-legacy >/dev/null 2>&1 || true
 fi
 
 # 首次安装时确保默认配置存在（config 文件已随包分发，这里做防御性初始化）

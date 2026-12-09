@@ -281,7 +281,7 @@ flowchart TB
     subgraph NETWORK ["🛡️ 路由器网络面 · Linux / OpenWrt 协议栈"]
         direction TB
         Netifd["<b>网络接口管理 (netifd)</b><br/><code>MT5700M</code> (IPv4) / <code>MT5700Mv6</code> (IPv6)<br/>自动 DHCP 客户端 · DNS 动态下发"]
-        Hooks["<b>自愈拉起钩子</b><br/><code>on-uplink.sh</code> · <code>init.d</code> · <code>hotplug.d</code>"]
+        Hooks["<b>自愈拉起钩子</b><br/>后端内联编排 · <code>init.d</code> · <code>hotplug.d</code>"]
         Firewall["<b>防火墙与 NAT (fw4 / nftables)</b><br/><code>wan</code> 区域绑定 · <code>lan ➔ wan</code> 伪装转发"]
         Clients["<b>局域网终端</b><br/>LAN 有线客户端 / Wi-Fi 无线终端"]
 
@@ -372,11 +372,11 @@ sequenceDiagram
     end
 
     Note over Rust,InitD: 【阶段 4 · 链路拉起】承载接口纳管与防火墙对齐
-    Rust->>InitD: 触发完成回调: /usr/libexec/mt5700d/on-uplink.sh
-    InitD->>Netifd: 检查并自动创建 MT5700M / MT5700Mv6 接口 (proto=dhcp)
-    InitD->>Netifd: 下发运营商 / 指定 DNS 伺服配置
-    InitD->>FW: 将承载接口登记至 wan 区域并热重载 fw4 (NAT)
-    InitD->>Netifd: 调用 ifup 拉起网络承载
+    Rust->>Rust: 内联执行承载接口编排 (poststart::on_uplink)
+    Rust->>Netifd: 检查并自动创建 MT5700M / MT5700Mv6 接口 (proto=dhcp)
+    Rust->>Netifd: 下发运营商 / 指定 DNS 伺服配置
+    Rust->>FW: 将承载接口登记至 wan 区域并热重载 fw4 (NAT)
+    Rust->>Netifd: 调用 ifup 拉起网络承载
 
     Note over Netifd,Terminal: 【阶段 5 · 寻址连通】DHCP 握手与外网全链路打通
     Netifd->>Modem: USB 虚拟网卡 (NDIS) 发起 DHCP 请求

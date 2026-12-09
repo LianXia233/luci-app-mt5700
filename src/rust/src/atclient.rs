@@ -722,7 +722,7 @@ impl AtClient {
                     desired as i32,
                     cur_mode
                 );
-                notify_uplink_ready().await;
+                notify_uplink_ready(self, ctx).await;
                 return true;
             }
             if enable == desired && !mode_ok {
@@ -792,7 +792,7 @@ impl AtClient {
             log_warn!(Cat::Dial, "自动拨号已开启但数据面尚未就绪（PDP 未激活），将继续重试");
             return false;
         }
-        notify_uplink_ready().await;
+        notify_uplink_ready(self, ctx).await;
         true
     }
 
@@ -1595,24 +1595,41 @@ pub fn is_passthrough_urc(line: &str) -> bool {
     line.starts_with("+CUSD:") && line.contains(',')
 }
 
-/// 通知系统侧「拨号已就绪」，由本包提供的钩子脚本拉起承载接口。
+/// 通知系统侧「拨号已就绪」，由本进程直接执行承载接口编排。
 ///
-/// 时序意义：接口侧（init.d / hotplug）无法知道模组何时真正拨号成功，
-/// 只能靠开机时抢跑 + 猜时间窗口，冷启动很容易错过（实测整条链路
-/// USB 枚举→驻网→下发 DHCP 常见 30~60s）。
-/// 这个通知让「拨号完成 → ifup 要地址」变成确定顺序。
-///
-/// 脚本不存在或执行失败都静默跳过：它是补充手段，兜底路径在 init.d 的重试
-/// 与 hotplug 钩子里，缺了它功能仍然可用。
-async fn notify_uplink_ready() {
-    const HOOK: &str = "/usr/libexec/mt5700d/on-uplink.sh";
-    if !std::path::Path::new(HOOK).exists() {
-        return;
-    }
-    match tokio::process::Command::new(HOOK).status().await {
-        Ok(st) if st.success() => log_info!(Cat::Net, "已通知系统侧拉起模组接口（{}）", HOOK),
-        Ok(st) => log_warn!(Cat::Net, "拉起模组接口的钩子返回非零退出码: {:?}", st.code()),
-        Err(e) => log_warn!(Cat::Net, "执行拉起模组接口的钩子失败: {}", e),
+/// 迁移前这里执行 `/usr/libexec/mt5700d/on-uplink.sh`，再由 Shell 调 init.d；
+/// Task 13 起改为同进程 `poststart::on_uplink_known`：先在本 AT 通道查
+/// `AT+CGPADDR` / `AT+CGDCONT?` 判定本次 IPv6，再把同步 UCI/sysfs/ubus
+/// 操作丢进 `spawn_blocking`。失败只记日志，接口侧仍有 post-start 与 hotplug 兜底。
+async fn notify_uplink_ready(client: &AtClient, ctx: &tokio::sync::watch::Receiver<bool>) {
+    let cgpaddr = client
+        .send_command(ctx, "AT+CGPADDR", COMMAND_TIMEOUT, None)
+        .await
+        .ok()
+        .map(|resp| resp.text());
+    let cgdcont = client
+        .send_command(ctx, "AT+CGDCONT?", COMMAND_TIMEOUT, None)
+        .await
+        .ok()
+        .map(|resp| resp.text());
+    let has6 = match cgpaddr.as_deref() {
+        Some(text) => match crate::dns::dial_has_ipv6(text, cgdcont.as_deref()) {
+            crate::dns::Ipv6State::Yes => Some(true),
+            crate::dns::Ipv6State::No => Some(false),
+            crate::dns::Ipv6State::Unknown => None,
+        },
+        None => None,
+    };
+
+    let label = match has6 {
+        Some(true) => "IPv6=是",
+        Some(false) => "IPv6=否",
+        None => "IPv6=未知（保持现状）",
+    };
+    match tokio::task::spawn_blocking(move || crate::poststart::on_uplink_known(has6)).await {
+        Ok(Ok(())) => log_info!(Cat::Net, "已通知系统侧拉起模组接口（内联编排，{label}）"),
+        Ok(Err(err)) => log_warn!(Cat::Net, "拉起模组接口失败（接口侧仍会兜底）：{err}"),
+        Err(err) => log_warn!(Cat::Net, "拉起模组接口的任务失败：{err}"),
     }
 }
 

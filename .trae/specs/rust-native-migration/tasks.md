@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -213,6 +213,12 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：全仓库无对 on-uplink.sh 的调用；`REQUIRED_EXECUTABLES` 已同步。证据：grep + 测试。
   - rule：构造旧版配置，Rust migrate 后 `uci show` 与原脚本结果 diff 为空；重复执行幂等；失败可回滚。证据：迁移测试。
 - **依赖**：Task 11（on_uplink 业务）、Task 3（UCI）。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），真实旧版升级与中断重试随 Task 19，状态保持 `in_progress`。
+  - 新增 `src/rust/src/migrate.rs`，逐段移植 `migrate-legacy.sh`：preinst 备份配置覆盖 + 旧路径替换、无 preinst 时旧配置改名、短信归档与月用量搬迁、旧防火墙规则 `at_webserver_wan_block/allow` 按名删除、旧 `at-webserver` 服务/进程/init.d/rc.d/hotplug/libexec 清理。
+  - 增加版本标记 `/etc/mt5700d/migrate-state`（`version=2`）：标记存在即整体跳过；失败时用内存快照恢复新旧配置、不写标记，旧备份保留供人工恢复；成功后才删备份与旧配置。
+  - `atclient::notify_uplink_ready` 改为同进程调用 `poststart::on_uplink_known`：先在本 AT 通道查 `AT+CGPADDR`/`AT+CGDCONT?` 判定 IPv6（失败为未知、保持现状），再用 `spawn_blocking` 执行 UCI/sysfs/ubus 业务；不再执行 `on-uplink.sh`。
+  - 删除 `root/usr/libexec/mt5700d/on-uplink.sh` 与 `migrate-legacy.sh`；`Makefile`（Build/Prepare、preinst 注释、postinst）、`root/etc/uci-defaults/mt5700d`、`scripts/sdk-build.sh`、`tests/lib/exec-mode.js` 的旧路径与 chmod 登记同步清理；README 架构图改为后端内联编排。
+  验证：Linux `cargo test --locked` **603 passed / 0 failed / 2 ignored**（Task 12 基线 596，+7：迁移 7）；clippy 零告警；static-check 5 项（11 个可执行入口）；34 个 Node 测试全绿；mock e2e 本机 **38/41**（3 个短信 `+CMGS` 时序用例，非本次回归）。全仓 grep `on-uplink.sh`/`migrate-legacy.sh` 只剩迁移历史注释与文档历史说明。**未验证**：真实旧版包升级（preinst 备份、`.apk-new` 合并、postinst 调迁移）、迁移中断后的重试与人工回滚、旧 `at-webserver` 进程实际占用 PCUI 串口的清理，归 Task 19。
 
 ## Task 14: uci-defaults 默认配置迁入 Rust / ship 默认文件
 
@@ -306,7 +312,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 10 防火墙 | in_progress（代码/等价环境验证完成；fw4 实机对照随 Task 19） | medium | 3,6 |
 | 11 init.d 业务迁移 | in_progress（代码/等价环境验证完成；冷启动与 service 回归随 Task 19） | high | 2–10 |
 | 12 hotplug 变薄 | in_progress（代码/等价环境验证完成；拔插实机回归随 Task 19） | medium | 9,11 |
-| 13 on-uplink/migrate-legacy | pending | high | 11,3 |
+| 13 on-uplink/migrate-legacy | in_progress（代码/等价环境验证完成；旧版升级实机对照随 Task 19） | high | 11,3 |
 | 14 uci-defaults | pending | medium | 3 |
 | 15 ucode 重写 | pending | high | 7,1 |
 | 16 包钩子 | pending | medium | 13,14 |

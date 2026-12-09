@@ -30,8 +30,6 @@ define Build/Prepare
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/uci-defaults/mt5700d 2>/dev/null || true
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/hotplug.d/iface/99-mt5700d 2>/dev/null || true
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/hotplug.d/usb/99-mt5700d 2>/dev/null || true
-	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/mt5700d/on-uplink.sh 2>/dev/null || true
-	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/mt5700d/migrate-legacy.sh 2>/dev/null || true
 endef
 
 # 升级时保留迁移后的配置文件。preinst 会在新文件解包前把旧路径的用户配置
@@ -46,8 +44,8 @@ endef
 # 落地，脚本会因目标存在而跳过迁移；也不能指望包管理器清理受保护路径下的
 # 旧文件。preinst 是本包唯一能在旧文件仍完整、新文件尚未落地时介入的钩子。
 #
-# 这里只做「复制到临时位置」：此刻新包尚未解包，migrate-legacy.sh 还不存在，
-# 调不到脚本；sed 与落盘统一放在脚本的 postinst 阶段，规则只保留一份。
+# 这里只做「复制到临时位置」：此刻新包尚未解包，新二进制还不存在，
+# 调不到迁移模块；路径替换与落盘统一放在 postinst 的 `--migrate-legacy`，规则只保留一份。
 # 临时目录放在 overlay 而不是 /tmp：解包后若断电，tmpfs 清空会让旧配置彻底丢失。
 #
 # 复制前必须先清掉上一次安装可能残留的备份目录：备份只在「本次安装的
@@ -100,11 +98,11 @@ define Package/luci-app-mt5700/postinst
 	# ---------------------------------------------------------------------
 	# 旧版本遗留数据迁移（一次性）
 	#
-	# UCI 配置已在 preinst 阶段复制到 /etc/mt5700d-migrate/；脚本会用它恢复
-	# /etc/config/mt5700d 并替换旧路径，再处理短信归档、用量、防火墙规则与
-	# 旧进程清理。脚本头的注释写了完整删除步骤。
+	# UCI 配置已在 preinst 阶段复制到 /etc/mt5700d-migrate/；后端的 migrate
+	# 模块会用它恢复 /etc/config/mt5700d 并替换旧路径，再处理短信归档、用量、
+	# 防火墙规则与旧进程清理。
 	# ---------------------------------------------------------------------
-	[ -x /usr/libexec/mt5700d/migrate-legacy.sh ] && /usr/libexec/mt5700d/migrate-legacy.sh
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --migrate-legacy >/dev/null 2>&1 || true
 
 	# ---------------------------------------------------------------------
 	# 合并 apk/opkg 因「受保护路径」留下的 .apk-new

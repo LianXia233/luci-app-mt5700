@@ -832,3 +832,27 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - USB hotplug 的 10s 等待从「后台子 shell」移到后端 CLI 的阻塞线程，父脚本立即返回，派发语义不变。
 
 **验证**：`cargo test --locked` **596 passed / 0 failed / 2 ignored**（+3）；clippy 零告警；`static-check` 5 项；34 个 Node 测试全绿；`sh -n` 两个脚本通过。**未验证**：真实 procd hotplug 的并发/超时行为、USB 反复插拔、`ifupdate` 触发频率、模组网口与普通 USB 网卡共存，归 Task 19。Task 12 保持 `in_progress`。
+
+### 14.14 Task 13：移除 on-uplink.sh 与 migrate-legacy 迁 Rust（2026-12-10）
+
+**结论**：拨号成功通知不再经过任何 Shell/子进程；旧版数据迁移全部在 `mt5700d --migrate-legacy` 内完成，带版本标记与失败回滚。两个 libexec 脚本已删除，构建与测试清单同步。
+
+**代码落点**
+
+1. `src/rust/src/migrate.rs`（新）：
+   - `run`/`run_at`：版本标记 `/etc/mt5700d/migrate-state`（`version=2`）存在则跳过；迁移前快照 `etc/config/mt5700d` 与 `etc/config/at-webserver`，任一步返回错误时恢复快照并保留 preinst 备份，成功后才删除备份/旧配置并写标记。
+   - `migrate_files`：preinst 备份覆盖并替换 `at-webserver`→`mt5700d`、`at-notifications.log`→`mt5700d-notifications.log`；无 preinst 且目标缺失时改名；短信 `etc/at-webserver/SMS`→`etc/mt5700d/SMS`；用量 JSON 改名；旧空目录才 `remove_dir`。
+   - `migrate_firewall`：按 `name` 精确删除 `at_webserver_wan_block`/`at_webserver_wan_allow`，不碰用户规则；有删除才 commit。
+   - `cleanup_legacy_service`：生产路径先 `ubus service delete at-webserver` + `process::kill_by_name("at-webserver-rust", SIGTERM)`，再删二进制、init.d、rc.d 链接、hotplug、libexec 与 pid；测试根只做文件删除，不碰宿主机。
+2. `src/rust/src/atclient.rs`：删除 `tokio::process::Command` 执行钩子；`notify_uplink_ready(client, ctx)` 先经本 AT 通道查 `AT+CGPADDR`/`AT+CGDCONT?`，用 `dns::dial_has_ipv6` 得 `Yes/No/Unknown`，再 `spawn_blocking` 调 `poststart::on_uplink_known`。两处调用点（已处于期望状态、复核成功后）都传 `self, ctx`。
+3. `src/rust/src/poststart.rs`：新增 `on_uplink_known(has6)` 与 `on_uplink(flag)` 分离——CLI 缺省才查 AT，后端已判定时直接执行，避免 ubus 自调用与重复查询。
+4. `src/main.rs`：CLI 白名单新增 `migrate-legacy`。
+5. 删除 `root/usr/libexec/mt5700d/on-uplink.sh`、`migrate-legacy.sh`；`Makefile` Build/Prepare 去掉 chmod、postinst 改调 `/usr/bin/mt5700d --migrate-legacy`、preinst 注释改为新入口；`uci-defaults` 同样改调二进制；`scripts/sdk-build.sh` 去掉 on-uplink chmod；`tests/lib/exec-mode.js` 移除两个登记项；README 架构图改为「后端内联编排」。
+
+**与 Shell 的差异**
+
+- 原脚本「尽力而为、每步失败都继续」；新实现把**配置恢复/改名失败**视为可回滚错误，其余（短信、用量、防火墙、旧文件）仍逐项记日志继续。这样不会因非关键项失败把用户配置卡在半迁移态。
+- 版本标记是新加的：原脚本每次 postinst/uci-defaults 都重跑，只靠「目标存在则跳过」实现幂等；新实现首次成功后直接跳过，减少每次开机扫描。
+- 旧服务停止不再执行 `/etc/init.d/at-webserver stop`（避免再依赖旧脚本），改为 procd service delete + 按进程名 SIGTERM + 删文件。
+
+**验证**：`cargo test --locked` **603 passed / 0 failed / 2 ignored**（+7：备份恢复、目标存在不覆盖、短信/用量幂等、防火墙按名删除、旧文件清理、版本标记跳过、失败回滚）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿；mock e2e 38/41（仍为 3 个短信时序用例，非回归）。全仓 grep 两个旧脚本名只剩历史注释/文档说明。**未验证**：真实旧版包升级路径（preinst 备份 → 解包 → postinst 调二进制）、apk `.apk-new` 合并、迁移中断重试/人工回滚、旧 `at-webserver` 实际占用串口的清理，归 Task 19。Task 13 保持 `in_progress`。

@@ -293,7 +293,6 @@ chmod 0755 package/luci-app-mt5700/root/etc/init.d/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/uci-defaults/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/iface/99-mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/usb/99-mt5700d
-chmod 0755 package/luci-app-mt5700/root/usr/libexec/mt5700d/on-uplink.sh
 
 echo "==> 【构建执行 3/5】初始化 luci feeds"
 # ---------- 5) feeds（确保 luci feed 的 luci.mk 可用；只更新 luci，避免多 feed 元数据重复导致递归依赖） ----------
