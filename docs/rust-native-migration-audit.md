@@ -751,3 +751,30 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - `sh tests/mock-modem/run-e2e.sh`：本机 38/41；另在 `HEAD` 干净 worktree 复跑同为 38/41，且失败项完全相同（3 个短信 `+CMGS` 时序用例，宿主调度抖动），**不是本次改动引入的回归**。
 
 **未验证（不在本机声明为已验）**：真实模组启动后 `ls -la /dev/serial/by-id` 与 init.d 输出逐链接对照；实际拔插 USB、事件丢失注入、OpenWrt BusyBox 1.38 环境；非 root 下 uevent 订阅失败后的降级/重试路径。上述全部归 Task 19 实机回归。Task 9 在任务表中保持 `in_progress`，不提前记为 completed。
+
+### 14.11 Task 10：防火墙模块与匿名段写入（2026-12-10）
+
+**代码落点**
+
+1. `src/rust/src/system/firewall.rs`（新，Linux-only）：只操作 `firewall` UCI 配置包，经 ubus 调 `firewall.reload`，不直接写 nftables。
+   - `find_uplink_zone` 三级判定照抄 `fw_find_uplink_zone`：名字 `wan` 优先；否则 `masq=1` 且 `network` 列表含 `wan|wan6|wwan|wwan6|pppoe*|lte*|rmnet*|usb*`；最后退到任意 `masq=1`。
+   - `ensure_uplink_zone` 对齐 `ensure_firewall_zone`：无区时补建匿名 `lan`（input/output/forward=ACCEPT，`network.lan` 存在时写标量 `network='lan'`）与匿名 `wan`（input=REJECT、output=ACCEPT、forward=DROP、masq=1、mtu_fix=1），先 commit 再补 `lan → wan` forwarding；已存在区只追加接口，`masq != 1` 时只置 `masq_off` 警告，不改写。
+   - `zone_add_iface` 先查 `network.<iface>` 是否存在，再查区域 `network` 列表是否已含该接口；两个条件任一不满足都不写，空接口名同样跳过（`IFACE_6G=''` 场景）。
+   - `apply_rules` 对齐 `apply_firewall_rules`：先按 `RULE_NAMES` 清理，再按开关创建 `at_rpc_wan_allow`（仅 `src=lan`，不写 `dest/dest_ip`）、`at_module_wan_allow|block`、`at_module_restrict`；字段与顺序逐字照抄，最后 commit。
+   - `reload_via_ubus` 经 `UbusClient::call_with_timeout("firewall","reload",None,10s)`；失败返回明确错误，`apply_startup` 只记警告、不把它当致命错误（对齐脚本 `|| true`）。
+   - `apply_startup` / `cleanup_and_reload` 是 Task 11 可直接接线的组合入口。
+2. `src/rust/src/system/uci.rs`：新增 `Uci::add_anonymous(package, type)`。等价 `uci add`：按当前段数 +1 生成 libuci 同款 `cfg<两位十六进制序号><四位类型哈希>` 名；增量写 `+pkg.cfgXXXX=type`；导出正文不写段名，`show` 显示 `@type[N]`；名字按追加位置生成，真实 `uci` 后续读写同一增量文件时不会错位。同名冲突时向后递增兜底（仅防御被外部写坏的配置）。
+
+**与脚本的差异（刻意）**
+
+- 脚本用 `uci show | sed 's/^\(firewall\.@zone\[[0-9]*\]\)=zone$/\1/p'` 枚举区域，只认匿名段；具名 `zone 'lan'` 会被漏掉，`fw_has_zone lan` 返回假并再建一个匿名 `lan`，fw4 会因同名区域拒绝加载。本实现按段类型遍历，具名/匿名都覆盖；标准 OpenWrt 配置下与脚本输出一致，异常配置下更安全。
+- 任务文档写的 `fw_find_wan_zone_index`/`fw_ensure_zone_member`/`fw_reorder_zone_members`/`fw_del_iface` 在当前 init.d 中不存在（历史版本函数）。现行脚本没有删除/重排成员的调用点，故未发明破坏性 API；成员语义保持「只追加、不改既有区域定义」。
+
+**验证（本机 Linux 宿主实测）**
+
+- `cargo test --locked`：**560 passed / 0 failed / 2 ignored**（Task 9 基线 550，新增 10 项：匿名段写入 1 项、防火墙 9 项）。防火墙用例覆盖区域优先级四级、空 firewall 建区后的 `uci show` 逐行对照与落盘匿名性、已有区域只补缺失接口且二次调用零改动、`masq=0` 只警告不改写、接口不在 `network` 包时跳过、旧规则清理与三类规则字段、默认开关只建 block 规则、`config_get_bool` 真假集合、假 ubusd 校验 `firewall.reload` 的 LOOKUP/INVOKE 方法名与空对象应答。
+- `cargo clippy --all-targets --locked -- -D warnings`：零告警。
+- `node tests/static-check.js` 5 项通过；34 个纯 Node 测试全部通过。
+- `sh tests/mock-modem/run-e2e.sh`：本机 38/41，失败项与 Task 9 完全相同的 3 个短信 `+CMGS` 时序用例（本次未改 AT/短信路径）。
+
+**未验证（归 Task 19 实机）**：真实 fw4 是否注册并成功执行 `firewall.reload`；`uci show firewall` 与 init.d 逐字节对照；fw4 对生成规则的编译/加载结果（含 `src='*'`、`dest='*'` 的接受度）；具名区域场景下 fw4 的实际行为。本机无 ubusd/fw4，假 ubusd 只证明客户端协议与方法名正确，不等于 fw4 语义已验证。Task 10 保持 `in_progress`。

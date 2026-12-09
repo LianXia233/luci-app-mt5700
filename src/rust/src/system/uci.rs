@@ -321,6 +321,44 @@ impl Uci {
 		self.append_delta(pkg, '\0', section, None, Some(type_))
 	}
 
+	/// 新建匿名段（等价 `uci add pkg type`）。需再调用 [`Uci::commit`]。
+	///
+	/// 返回 libuci 同款生成名（`cfg` + 段序号 + 类型哈希），调用方可用它
+	/// 继续 `set` 选项；导出配置时不写段名，`show` 时显示为 `@type[N]`。
+	/// 名字按「追加到末尾」的位置生成：与 libuci 先解析正文、再 fixup 匿名段的
+	/// 顺序一致，真实 `uci` 后续读写同一增量文件时不会因名字对不上而丢改动。
+	pub fn add_anonymous(&mut self, package: &str, type_: &str) -> Result<String, String> {
+		if !valid_package_name(package) {
+			return Err(format!("非法的 UCI 包名 {package:?}"));
+		}
+		if !validate_text(type_) {
+			return Err(format!("段类型 {type_:?} 含 UCI 无法表达的字符"));
+		}
+		self.ensure_loaded(package, true)?;
+
+		let name = {
+			let loaded = self.packages.get_mut(package).expect("刚加载过");
+			let counter = loaded.sections.len() + 1;
+			let mut name = anonymous_name(counter, type_);
+			// 理论上位置唯一；对异常配置（同名匿名段被外部写坏）兜底避免覆盖。
+			let mut bump = counter;
+			while loaded.sections.iter().any(|s| s.name == name) {
+				bump += 1;
+				name = anonymous_name(bump, type_);
+			}
+			loaded.sections.push(Section {
+				name: name.clone(),
+				type_: type_.to_string(),
+				anonymous: true,
+				options: Vec::new(),
+			});
+			name
+		};
+		// `+` 是 libuci 的 ADD 命令：仅匿名段使用，具名段仍走无前缀的建段行。
+		self.append_delta(package, '+', &name, None, Some(type_))?;
+		Ok(name)
+	}
+
 	/// 向列表追加一项；若当前是标量，会先把它转成列表首项。
 	pub fn add_list(&mut self, key: &str, value: &str) -> Result<(), String> {
 		let (pkg, section, option) = split_key(key)?;
@@ -1486,6 +1524,37 @@ config schedule 'night'
 		assert!(uci.add_section("mt5700d.main", "other").is_err(), "类型冲突应报错");
 		let delta = delta_of(&dir);
 		assert_eq!(delta, "", "已存在的同名同类型段不应产生增量");
+	}
+
+	#[test]
+	fn add_anonymous_generates_name_and_exports_without_name() {
+		let (_t, dir) = confdir(&[("firewall", "config zone 'wan'\n\toption name 'wan'\n")]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		// 已有一个具名 zone 占位：新匿名段序号应为 2（libuci 按全部段计数）。
+		let name = uci.add_anonymous("firewall", "rule").unwrap();
+		assert_eq!(name.len(), 9, "cfg + 两位序号 + 四位哈希: {name}");
+		assert!(name.starts_with("cfg02"), "{name}");
+		assert!(uci.set(&format!("firewall.{name}.name"), "at_rpc_wan_allow").is_ok());
+		uci.commit("firewall").unwrap();
+
+		let text = std::fs::read_to_string(dir.join("firewall")).unwrap();
+		assert!(
+			text.contains("config rule\n\toption name 'at_rpc_wan_allow'"),
+			"匿名段不得写段名: {text}"
+		);
+		let show = uci.show_text("firewall").unwrap();
+		assert!(show.contains("firewall.@rule[0]=rule"), "{show}");
+		assert!(
+			show.contains("firewall.@rule[0].name='at_rpc_wan_allow'"),
+			"{show}"
+		);
+
+		// 重新打开后匿名段仍可按键访问（名字来自导出时重建的 fixup 结果）。
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		assert_eq!(
+			uci.get(&format!("firewall.{name}.name")).unwrap(),
+			Some(Value::Single("at_rpc_wan_allow".to_string()))
+		);
 	}
 
 	#[test]

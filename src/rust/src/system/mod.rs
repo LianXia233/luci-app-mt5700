@@ -27,6 +27,9 @@ pub mod uevent;
 #[cfg(target_os = "linux")]
 pub mod ubus;
 
+#[cfg(target_os = "linux")]
+pub mod firewall;
+
 #[cfg(test)]
 pub mod test_support {
     //! 跨平台测试支撑：临时目录（不依赖 tempfile crate）。

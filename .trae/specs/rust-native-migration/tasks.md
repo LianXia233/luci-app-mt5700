@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -157,6 +157,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：zone 成员变更后 `uci show firewall` 与原 init.d 结果一致；fw4 reload 成功。证据：对照。
   - rule：代码中无直接 nftables 写入。证据：grep。
 - **依赖**：Task 3, Task 6。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19，任务状态保持 `in_progress`。说明：任务原文列出的 `fw_find_wan_zone_index`/`fw_ensure_zone_member`/`fw_reorder_zone_members`/`fw_del_iface` 在当前 init.d 中已不存在（历史版本函数名），本轮按现行 `fw_find_uplink_zone`/`fw_has_zone`/`fw_zone_add_iface`/`fw_ensure_forwarding`/`ensure_firewall_zone`/`apply_firewall_rules` 逐语义移植；现行脚本没有删除/重排区域成员的路径，故不凭空发明破坏性 API，保持「只追加、不改既有 masq/forward」的成员语义。新增 `system/firewall.rs`：上行区域三级判定（`wan` 名 → masq=1 且登记现成上行口 → 任意 masq=1）、缺区时补建 `lan`/`wan` 与 `lan → wan` 转发、仅把 `network` 包里真实存在的接口追加进区域、按 `RULE_NAMES` 清理后依开关重建三类规则（字段与顺序逐字对齐脚本，含 RPC 规则不写 dest/dest_ip）、`firewall.reload` 经 `UbusClient` 调用（10s 超时，失败不致命只记录）。新增 `Uci::add_anonymous`（`uci add pkg type` 等价：libuci 同款 `cfg<序号><哈希>` 命名、`+` 增量、导出不写段名、`show` 显示 `@type[N]`）。与脚本的唯一有意差异：脚本用 `uci show | sed` 只匹配匿名段，具名 zone/rule 会被漏掉（具名 `lan` 甚至会导致重复建区）；本实现按段类型遍历，同时覆盖具名段，标准配置下结果一致。验证：Linux `cargo test --locked` **560 passed / 0 failed / 2 ignored**（基线 550，+10，覆盖区域优先级、建区字段逐字 `uci show` 对照、接口追加/跳过、转发补建、masq 只警告、规则清理与三种组合、bool 解析、假 ubusd 校验 `firewall.reload` 方法名与空对象应答）；`cargo clippy --all-targets -- -D warnings` 零告警；`static-check` 5 项、34 个 Node 测试全绿；mock e2e 本机 38/41，失败项仍为同样的 3 个短信 `+CMGS` 时序用例（非本次回归）。**未验证**：真实 fw4 的 `firewall.reload` 成功性、`uci show firewall` 与脚本逐字节对照、fw4 规则编译结果，均需 OpenWrt 实机，归 Task 19。
 
 ## Task 11: 迁移 init.d 业务逻辑到 Rust 后端（核心）
 
@@ -289,7 +290,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 7 后端注册 ubus | completed（后端侧；前端切换随 Task 15） | high | 6 |
 | 8 网络原生 | in_progress（代码/等价环境验证完成；OpenWrt 实机对照随 Task 19） | medium | 1,2 |
 | 9 USB/串口 uevent | in_progress（代码/等价环境验证完成；实机对照随 Task 19） | high | 2,8 |
-| 10 防火墙 | pending | medium | 3,6 |
+| 10 防火墙 | in_progress（代码/等价环境验证完成；fw4 实机对照随 Task 19） | medium | 3,6 |
 | 11 init.d 业务迁移 | pending | high | 2–10 |
 | 12 hotplug 变薄 | pending | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | pending | high | 11,3 |
