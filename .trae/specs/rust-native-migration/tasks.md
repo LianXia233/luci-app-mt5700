@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -198,6 +198,10 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：hotplug 脚本不再执行业务识别/配置；仅触发后端通知。证据：脚本内容审查。
   - rule：拔插/接口事件后端能感知并正确处理（含服务启动前发生的事件）。证据：实机回归。
 - **依赖**：Task 9, Task 11。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），实际拔插/接口事件回归随 Task 19，状态保持 `in_progress`。
+  - `root/etc/hotplug.d/usb/99-mt5700d`：缩为 4 行胶水，只做「文件存在 + 后台调 `mt5700d --hotplug-usb`」；VID/PID 过滤、10s 枚举等待、拨号编排全部在 `poststart::hotplug_usb`。
+  - `root/etc/hotplug.d/iface/99-mt5700d`：缩为 4 行胶水，只转发事件给 `--hotplug-iface`；`ifup/ifupdate` 过滤、USB 网卡归属（`/sys/class/net/<dev>/device` 真实路径含 `/usb`）、15s 同接口防自激、有地址跳过、无归属接口转 `on_uplink` 全部在 Rust。脚本保留「不挂 ifdown」的说明，避免后人重复踩 `ifup` 自身触发 `ifdown` 的竞态。
+  - 新增纯函数测试：VID 前缀匹配、sysfs USB 路径判定、stamp 节流（15s 内拒绝且不改写、坏时间戳按 0）。验证：Linux `cargo test --locked` **596 passed / 0 failed / 2 ignored**（Task 11 基线 593，+3）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿。**未验证**：真实 hotplug 派发时序、USB 反复插拔的自激抑制、`ifupdate` 事件的实际触发频率，均归 Task 19。
 
 ## Task 13: 移除 on-uplink.sh，迁移 migrate-legacy.sh 到 Rust
 
@@ -301,7 +305,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 9 USB/串口 uevent | in_progress（代码/等价环境验证完成；实机对照随 Task 19） | high | 2,8 |
 | 10 防火墙 | in_progress（代码/等价环境验证完成；fw4 实机对照随 Task 19） | medium | 3,6 |
 | 11 init.d 业务迁移 | in_progress（代码/等价环境验证完成；冷启动与 service 回归随 Task 19） | high | 2–10 |
-| 12 hotplug 变薄 | pending | medium | 9,11 |
+| 12 hotplug 变薄 | in_progress（代码/等价环境验证完成；拔插实机回归随 Task 19） | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | pending | high | 11,3 |
 | 14 uci-defaults | pending | medium | 3 |
 | 15 ucode 重写 | pending | high | 7,1 |

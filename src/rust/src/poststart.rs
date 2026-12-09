@@ -162,6 +162,86 @@ pub fn on_uplink(flag: Option<&str>) -> Result<(), String> {
 	Ok(())
 }
 
+/// USB hotplug：只负责「等枚举稳定后补一次拨号编排」，过滤在 Rust 做。
+pub fn hotplug_usb() -> Result<(), String> {
+	let product = std::env::var("PRODUCT").unwrap_or_default();
+	if !usb_product_matches(&product) {
+		return Ok(());
+	}
+	log_info!("hotplug: 检测到 MT5700 USB 设备（PRODUCT={product}），10s 后拉起模组接口");
+	// 同步等待枚举/驱动绑定/DHCP 客户端就绪；整段在 spawn_blocking 内。
+	std::thread::sleep(Duration::from_secs(10));
+	on_uplink(None)
+}
+
+/// 网口 hotplug：只处理 USB 网卡的 `ifup/ifupdate`，15s 内同接口只补一次。
+pub fn hotplug_iface() -> Result<(), String> {
+	let action = std::env::var("ACTION").unwrap_or_default();
+	if action != "ifup" && action != "ifupdate" {
+		return Ok(());
+	}
+	let device = std::env::var("DEVICE").unwrap_or_default();
+	if device.is_empty() {
+		return Ok(());
+	}
+	let link = Path::new("/sys/class/net").join(&device).join("device");
+	let Ok(real) = std::fs::canonicalize(&link) else {
+		return Ok(());
+	};
+	if !sysfs_is_usb(&real) {
+		return Ok(());
+	}
+	let interface = std::env::var("INTERFACE").unwrap_or_default();
+	let stamp = Path::new("/tmp").join(format!(
+		"mt5700-hotplug-{}",
+		if interface.is_empty() { &device } else { &interface }
+	));
+	let now = crate::nettime::now_ts().max(0) as u64;
+	if !hotplug_throttle(&stamp, now, 15) {
+		return Ok(());
+	}
+	log_info!("hotplug: 模组网口 {device}（ACTION={action}, INTERFACE={interface}）");
+
+	if interface.is_empty() {
+		return on_uplink(None);
+	}
+	let mut ops = match UbusIfaceOps::connect() {
+		Ok(ops) => ops,
+		Err(err) => {
+			log_warn!("{err}；hotplug 无法拉起 {interface}");
+			return Ok(());
+		}
+	};
+	if ops.has_address(&interface).unwrap_or(false) {
+		return Ok(());
+	}
+	if let Err(err) = ops.up(&interface) {
+		log_warn!("hotplug 拉起 {interface} 失败：{err}");
+	}
+	Ok(())
+}
+
+fn usb_product_matches(product: &str) -> bool {
+	product
+		.strip_prefix("3466/")
+		.is_some_and(|rest| !rest.is_empty())
+}
+
+fn sysfs_is_usb(path: &Path) -> bool {
+	path.to_string_lossy().contains("/usb")
+}
+
+fn hotplug_throttle(stamp: &Path, now: u64, gap: u64) -> bool {
+	let last = std::fs::read_to_string(stamp)
+		.ok()
+		.and_then(|raw| raw.trim().parse::<u64>().ok())
+		.unwrap_or(0);
+	if now.saturating_sub(last) < gap {
+		return false;
+	}
+	std::fs::write(stamp, now.to_string()).is_ok()
+}
+
 /// 清理旧后端进程，对齐 `kill_prog_processes` 与旧 Python 后端残留。
 pub fn kill_old() -> Result<(), String> {
 	let killed = process::kill_by_exe("/usr/bin/mt5700d", libc::SIGTERM)
@@ -289,6 +369,8 @@ pub fn run_action(action: &str, flag: Option<&str>) -> Result<(), String> {
 		"stop-cleanup" => stop_cleanup(),
 		"reload-config" => reload_config(),
 		"kill-old" => kill_old(),
+		"hotplug-usb" => hotplug_usb(),
+		"hotplug-iface" => hotplug_iface(),
 		other => Err(format!("未知的 init.d 动作: {other}")),
 	}
 }
@@ -322,6 +404,35 @@ mod tests {
 	fn status_has_address_uses_netifd_arrays() {
 		assert!(!status_has_address(r#"{"up":true}"#).unwrap());
 		assert!(status_has_address(r#"{"up":true,"ipv4-address":[{}]}"#).unwrap());
+	}
+
+	#[test]
+	fn usb_product_filter_only_accepts_mt5700_vendor() {
+		assert!(usb_product_matches("3466/3301/100"));
+		assert!(!usb_product_matches("3466/"));
+		assert!(!usb_product_matches("0e8d/3301/100"));
+	}
+
+	#[test]
+	fn sysfs_usb_judgement_uses_path_components() {
+		assert!(sysfs_is_usb(Path::new(
+			"/sys/devices/platform/usb@11200000/2-1/2-1:2.0"
+		)));
+		assert!(!sysfs_is_usb(Path::new(
+			"/sys/devices/platform/soc/1c00000.pcie/pci0000:00"
+		)));
+	}
+
+	#[test]
+	fn hotplug_throttle_rewrites_stamp_only_after_gap() {
+		let tmp = crate::system::test_support::TempDir::new().unwrap();
+		let stamp = tmp.join("stamp");
+		std::fs::write(&stamp, "100").unwrap();
+		assert!(!hotplug_throttle(&stamp, 105, 15));
+		assert!(hotplug_throttle(&stamp, 120, 15));
+		assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "120");
+		std::fs::write(&stamp, "not-a-number").unwrap();
+		assert!(hotplug_throttle(&stamp, 120, 15), "坏时间戳按 0 处理");
 	}
 
 	#[test]

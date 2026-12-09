@@ -810,3 +810,25 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 伪 UCI 目录下执行 `mt5700d --ensure-interfaces`：接口/区域按预期写入；无 ubus 时返回明确 reload 失败并退出 1，不静默成功。
 
 **未验证（归 Task 19 实机）**：真实 OpenWrt 上 `service mt5700d start/stop/reload` 的 procd 行为；`--post-start` 与后端启动的并发时序（串口绑定是否抢在 AT 自动探测之前）；真实 ubusd/netifd/fw4 的 `at`、`interface.up`、`firewall.reload`；模组冷启动 30~60s 内接口取址与 DNS 生效；无模组/串口未就绪时 `--post-start` 的 180s 重试预算是否拖住后台。Task 11 保持 `in_progress`。
+
+### 14.13 Task 12：hotplug 脚本变薄（2026-12-10）
+
+**结论**：两个 hotplug 脚本只保留「检测可执行文件 + 转发后端」的胶水，USB 归属、网卡归属、延迟、节流与 ifup 决策全部在 Rust；脚本中不再出现 `PRODUCT` 分支、`sleep`、`readlink /sys`、`ifstatus` 或 `ifup`。
+
+**代码落点**
+
+1. `root/etc/hotplug.d/usb/99-mt5700d`：4 行；`( "$PROG" --hotplug-usb ) &`，后台执行避免 10s 阻塞 hotplug 派发。
+2. `root/etc/hotplug.d/iface/99-mt5700d`：4 行；同步转发 `--hotplug-iface`，保留「不挂 ifdown」的注释。
+3. `src/rust/src/poststart.rs`：
+   - `hotplug_usb`：读 `PRODUCT`，仅接受 `3466/` 前缀且 PID 非空；`thread::sleep(10s)` 后调 `on_uplink(None)`（整段在 `spawn_blocking` 内，同步等待有注释说明）。
+   - `hotplug_iface`：读 `ACTION`/`DEVICE`/`INTERFACE`；只处理 `ifup|ifupdate`；`canonicalize(/sys/class/net/<dev>/device)` 后要求路径含 `/usb`；stamp 15s 节流；有 `INTERFACE` 时用 `UbusIfaceOps::has_address` 判断，无地址才 `up`；无归属接口转 `on_uplink(None)`。
+   - 纯函数 `usb_product_matches` / `sysfs_is_usb` / `hotplug_throttle` 各配单测。
+4. `src/main.rs` CLI 白名单新增 `hotplug-usb`、`hotplug-iface`。
+
+**行为差异（刻意）**
+
+- Shell 的 `ifstatus | grep` 改为 netifd ubus `status`（`route::netifd_interface_has_address`），NotFound 视为无地址；与 `on_uplink` 使用同一判据，避免两套 JSON 解析漂移。
+- stamp 时间改走 `nettime::now_ts`，不再直接 `date +%s`；坏时间戳仍按 0。
+- USB hotplug 的 10s 等待从「后台子 shell」移到后端 CLI 的阻塞线程，父脚本立即返回，派发语义不变。
+
+**验证**：`cargo test --locked` **596 passed / 0 failed / 2 ignored**（+3）；clippy 零告警；`static-check` 5 项；34 个 Node 测试全绿；`sh -n` 两个脚本通过。**未验证**：真实 procd hotplug 的并发/超时行为、USB 反复插拔、`ifupdate` 触发频率、模组网口与普通 USB 网卡共存，归 Task 19。Task 12 保持 `in_progress`。

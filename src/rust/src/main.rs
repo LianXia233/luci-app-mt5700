@@ -110,6 +110,8 @@ const CLI_ACTIONS: &[&str] = &[
     "stop-cleanup",
     "reload-config",
     "kill-old",
+    "hotplug-usb",
+    "hotplug-iface",
 ];
 
 fn cli_request(args: &[String]) -> Option<(String, Option<String>)> {
