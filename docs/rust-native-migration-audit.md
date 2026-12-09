@@ -730,3 +730,24 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 **覆盖边界（诚实标注，不冒充已验）**：本机仅装 `x86_64-pc-windows-gnu` target，`system/mod.rs` 将 `process/route/ubus` 门控为 `cfg(target_os = "linux")`、`ubus_rpc.rs` 同理。故 482 为 **Windows 口径**，覆盖 uci/filesystem/logging/network 纯逻辑 + 业务模块 + 审查回归测试，**不含 Task 6/7 的 ubus 与 Task 8 的 rtnetlink 运行时**——这些仅做静态源码核对。文档记载的 Linux 测试计数（451/496 等）、真实 ubusd 端到端（WSL 自编译）、OpenWrt 实机对照、与真实 `uci` CLI 逐字节差分、mock-modem e2e 41/41 本次**均未复跑**（无相应环境）。未擅自安装 musl target 做交叉编译（完整交叉编译属 Task 18）。
 
 **结论**：本机可验范围内文档声称与代码实际全部吻合；迁移进度不变（Task 1–7 completed、Task 8 in_progress、Task 9–20 pending）。前端主通道（Task 15）与 init.d 业务大头（Task 11）仍未动。本轮为**验证与文档记录，不改任何代码**。
+
+### 14.10 Task 9：USB/串口 uevent 与 by-id 设备管理（2026-12-10）
+
+**代码落点**
+
+1. `src/rust/src/system/serial.rs`（新）：统一 USB 串口扫描与 `/dev/serial/by-id` 维护。命名规则逐字段对齐 init.d `sync_serial_by_id`：`usb-<idVendor>:<idProduct>-if<bInterfaceProtocol 两位小写十六进制>[-<清洗后的 iSerial>][-n<N>]`。保留 Shell 侧全部易错语义：协议号按**已是十六进制的文本**归一化（避免十进制换算与 busybox `tr '[:space:]'` 误删 `c/e` 的坑）、纯点号 iSerial 作废、`[A-Za-z0-9._-]` 之外统一替换为 `_`、首尾 `_` 修剪、48 字符截断、根集线器 `1d6b` 跳过、`/dev` 无任何 `ttyUSB*/ttyACM*` 时只清理 `usb-*` 断链且不创建目录。
+2. `src/rust/src/system/uevent.rs`（新，Linux-only）：`NETLINK_KOBJECT_UEVENT` 多播监听。`Uevent::parse` 覆盖 `action@devpath\0KEY=VALUE` 格式（值内允许 `=`），`is_serial_relevant` 覆盖 `usb`/`usb-serial`/`tty` 子系统与 `ttyUSB*/ttyACM*` 节点；监听线程自带 200ms 停止轮询、断连指数退避重连、`ENOBUFS`/重连/消费队列满/连续畸形报文统一上抛 `Resync`；监听层 1s/256 条去重。单条事件装箱避免枚举过大。
+3. `src/rust/src/serialwatch.rs`（新）：启动全量扫描 → 订阅 uevent → 800ms 事件去抖 → 同步；`Resync` 立即全量扫描；30s 周期补偿扫描兜底；两次同步最小间隔 2s；监听失败时降级为纯周期扫描并每 5 分钟重试拉起；同步动作全部 `spawn_blocking`，稳态只在链接集合变化时输出 info，避免刷 syslog。
+4. `serialdetect.rs`：`resolve_tty_name`、接口名/协议号解析与 `BY_ID_DIR` 收敛到 `system::serial`，AT 口打分逻辑不变。
+5. `main.rs`：Linux 下新增 `serialwatch` 后台任务并纳入 5s 优雅收尾列表。
+
+**与 Shell 的行为差异（刻意且更稳）**：`sync_serial_by_id` 是「先删除全部 usb-* 再重建」，本实现先计算目标集合，只删除不在集合内的 `usb-*` 链接，再逐个替换目标链接。最终链接集合与命名完全一致，但运行期没有「链接整批消失」的毫秒级窗口，自动探测不会在窗口里误回退到裸 `ttyUSB*`。
+
+**验证（本机 Linux 宿主实测）**
+
+- `cargo test --locked`：**550 passed / 0 failed / 2 ignored**（基线 535，新增 15 项 serial/uevent 用例，含命名、协议号归一化、iSerial 清洗、撞名 `-n2`、陈旧链接清理、有无串口边界、事件解析/过滤/去重）。
+- `cargo clippy --all-targets --locked -- -D warnings`：零告警。
+- `node tests/static-check.js` 5 项通过；34 个纯 Node 测试全部通过。
+- `sh tests/mock-modem/run-e2e.sh`：本机 38/41；另在 `HEAD` 干净 worktree 复跑同为 38/41，且失败项完全相同（3 个短信 `+CMGS` 时序用例，宿主调度抖动），**不是本次改动引入的回归**。
+
+**未验证（不在本机声明为已验）**：真实模组启动后 `ls -la /dev/serial/by-id` 与 init.d 输出逐链接对照；实际拔插 USB、事件丢失注入、OpenWrt BusyBox 1.38 环境；非 root 下 uevent 订阅失败后的降级/重试路径。上述全部归 Task 19 实机回归。Task 9 在任务表中保持 `in_progress`，不提前记为 completed。

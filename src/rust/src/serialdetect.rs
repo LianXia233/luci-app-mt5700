@@ -19,18 +19,16 @@
 //! 3) 编号本身不稳定：同一个模组换 USB 口/换 xHCI 控制器后，ttyUSB* 的编号会整体
 //!    平移（实测换口后 PCUI 从 ttyUSB1 变成 ttyUSB2），用户手工选定的串口路径因此
 //!    失效，表现为「昨天配好能用，拔插一次就再也不通」。故引入 /dev/serial/by-id/
-//!    稳定符号链接：命名取 USB 的 iSerial + 接口名，与枚举顺序完全无关。
-//!    by-id 链接由 init.d 里的 sync_serial_by_id 维护（本机无 udev/mdev）。
+//!    稳定符号链接：命名取 VID:PID + 接口协议号，与枚举顺序完全无关。
+//!    by-id 链接由后端 `system::serial` 维护（本机无 udev/mdev）。
 //!    探测顺序：by-id → ttyUSB* 回退，见 list_serial_candidates。
 
 use crate::{log_info, log_warn};
 use crate::config::{SerialConfig, PREFERRED_AT_PORT};
+use crate::system::serial::{self, BY_ID_DIR};
 use crate::transport::Transport;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// by-id 符号链接所在目录（与 systemd/udev 约定一致）。
-pub const BY_ID_DIR: &str = "/dev/serial/by-id";
 
 /// 单个端口的探测超时。GPS 口只吐 NMEA 不回 OK，靠超时排除。
 const AT_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
@@ -61,85 +59,6 @@ fn is_any_candidate(name: &str) -> bool {
 fn serial_index(name: &str) -> u32 {
     let digits: String = name.chars().skip_while(|c| !c.is_ascii_digit()).collect();
     digits.parse::<u32>().unwrap_or(u32::MAX)
-}
-
-/// 把可能带符号链接的设备路径解析为真实内核节点名（如 "ttyUSB1"）。
-///
-/// 为什么必须先解析（本喵实测踩到，且是本模块最隐蔽的坑）：
-///   /sys/class/tty/ 下面只有**真实内核设备名**的目录，没有符号链接入口。
-///   若直接把 "/dev/serial/by-id/usb-3466:3301-if12-xxxx" 去掉 "/dev/" 前缀拿去
-///   拼路径，会得到 "/sys/class/tty/serial/by-id/usb-3466:3301-if12-xxxx/device"，
-///   这个路径必然不存在 → canonicalize 失败 → interface 名拿不到
-///   → 打分退化为「未知」(2 分) → **by-id 路径永远拿不到 AT 口优先权**，
-///   于是「加了稳定路径反而选错口」。
-///   实测验证：直接用 by-id 路径查 sysfs 返回「无法解析」，而先 readlink -f
-///   解到 /dev/ttyUSB1 再查就正常得到 "TDTECH Connect - PC UI Interface"。
-///
-/// 解析用 canonicalize 而不是 readlink：canonicalize 会一路解开多层链接并
-/// 校验目标存在，链接悬空（设备已拔）时直接失败，正好是我们想要的语义。
-fn resolve_tty_name(dev: &str) -> Option<String> {
-    // 快路径：本身就是 /dev/ttyXXX 这种真实节点，直接取文件名
-    let direct = dev.trim_start_matches("/dev/");
-    if !direct.contains('/') {
-        return Some(direct.to_string());
-    }
-    // 慢路径：by-id / by-path 等符号链接，解到实体后取文件名
-    let real = std::fs::canonicalize(dev).ok()?;
-    let name = real.file_name()?.to_string_lossy().into_owned();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
-}
-
-/// 读取 USB 串口对应的接口目录（.../2-1:2.3 这种），供读 interface / bInterfaceProtocol。
-/// 非 USB 串口（ttyS*、ttyAMA*）没有该 sysfs 节点，返回 None。
-fn port_interface_dir(dev: &str) -> Option<std::path::PathBuf> {
-    let name = resolve_tty_name(dev)?;
-    // /sys/class/tty/ttyUSB1/device -> .../<iface>/ttyUSB1，其父目录才是接口目录
-    let port = std::fs::canonicalize(format!("/sys/class/tty/{name}/device")).ok()?;
-    port.parent().map(|p| p.to_path_buf())
-}
-
-/// 读取 USB 串口对应的接口名字符串（如 "TDTECH Connect - PC UI Interface"）。
-/// 非 USB 串口（ttyS*、ttyAMA*）没有该 sysfs 节点，返回 None。
-///
-/// 入参既可以是 /dev/ttyUSB1，也可以是 /dev/serial/by-id/xxx 符号链接：
-/// 先用 resolve_tty_name 解出真实内核设备名，再查 sysfs。
-fn port_interface_name(dev: &str) -> Option<String> {
-    let ifdir = port_interface_dir(dev)?;
-    std::fs::read_to_string(ifdir.join("interface"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-/// 读取 USB 接口描述符里的 bInterfaceProtocol（十六进制文本，如 "12"）。
-///
-/// 这是 interface 名缺失时的**二级兜底**，本喵实测它与接口角色一一对应且极稳定。
-/// 取值口径以《MT5700M-CN USB 接口应用指南》的端口描述符表为准：
-///   0x12 = PCUI（AT 命令口，就是我们要找的，bInterfaceNumber 0x03）
-///   0x13 = DIAG（调试/日志口，bInterfaceNumber 0x02，class 0xFF / subclass 0x06）
-///   0x14 = GPS（NMEA 输出口）
-///   0x1b = Serial_B、0x1c = Serial_C（厂商自定义数据口）
-/// 本机的 sysfs 把 0x13 那个接口的字符串写成 "TDTECH Connect - Application Interface"
-/// （厂商对同一 DIAG/数据口的另一种叫法），命名与文档不同，但角色一致：都不是 AT 口。
-/// 换 USB 口 / 换 xHCI 控制器 / 换主机，协议号都不变（写死在模组固件里），
-/// 所以比「接口名字符串」更耐改版：某些固件/批次会把 interface 名留空或改成
-/// 厂商自定义描述，此时只能靠它认口。
-///
-/// 注意 sysfs 里该文件内容是**不带 0x 前缀的十六进制文本**，读出来是 "12" 而非 "0x12"，
-/// 比较前统一去掉可能存在的 0x 前缀并转小写，避免不同内核版本格式差异。
-fn port_interface_protocol(dev: &str) -> Option<String> {
-    let ifdir = port_interface_dir(dev)?;
-    std::fs::read_to_string(ifdir.join("bInterfaceProtocol"))
-        .ok()
-        .map(|s| {
-            let t = s.trim().to_ascii_lowercase();
-            t.strip_prefix("0x").unwrap_or(&t).to_string()
-        })
-        .filter(|s| !s.is_empty())
 }
 
 /// 依据 bInterfaceProtocol 判定接口分。返回 None 表示该协议号不认识（交给下一级判据）。
@@ -263,7 +182,7 @@ fn is_strong_at_signal(iface: &str) -> bool {
 ///   0x13/0x14/0x1b/0x1c（Application/GPS/SerialB/SerialC，已知非 AT 口）时，
 ///   否决名字结论改取协议号分数；强信号与「协议号不认识」两种情况都不干预。
 fn device_score(dev: &str) -> u8 {
-    let iface = port_interface_name(dev);
+    let iface = serial::interface_name(dev);
 
     // 1) 强信号：直接采信，不受协议号影响
     if let Some(ref i) = iface {
@@ -273,7 +192,7 @@ fn device_score(dev: &str) -> u8 {
     }
 
     let iface_score = iface.as_deref().map(interface_score);
-    let proto_score = port_interface_protocol(dev).and_then(|p| protocol_score(&p));
+    let proto_score = serial::interface_protocol(dev).and_then(|p| protocol_score(&p));
 
     match (iface_score, proto_score) {
         // 2) 名字给弱 AT 信号，但协议号说「明确不是 AT 口」→ 信协议号
@@ -518,6 +437,7 @@ pub fn is_final_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::serial::resolve_tty_name;
 
     #[test]
     fn final_line_matches_only_whole_line() {

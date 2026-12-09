@@ -32,6 +32,8 @@ mod schedule;
 mod serial_linux;
 #[cfg(target_os = "linux")]
 mod serialdetect;
+#[cfg(target_os = "linux")]
+mod serialwatch;
 mod signalgrade;
 mod signalwatch;
 mod sms;
@@ -272,6 +274,14 @@ async fn run(verbose: bool) -> Result<(), String> {
         let ctx = ctx_rx.clone();
         async move { cache.run(ctx).await }
     });
+    // 串口热插拔与 /dev/serial/by-id 维护（Linux）：内核 uevent 驱动 +
+    // 启动全量扫描 + 30s 补偿扫描。必须在 AT 自动探测之前开始收敛链接，
+    // 否则首次探测可能只看到裸 ttyUSB*；探测本身仍会在候选间回退，不会卡死。
+    #[cfg(target_os = "linux")]
+    let serial_sync_task = tokio::spawn({
+        let ctx = ctx_rx.clone();
+        async move { crate::serialwatch::run(ctx).await }
+    });
     // 后台对时：NTP 优先（三个服务器依次尝试），失败回退设备时钟。
     // 提前于使用量任务启动：按月清零靠日历判定，时钟不准会错月清零。
     let nettime_task = tokio::spawn({
@@ -370,6 +380,8 @@ async fn run(verbose: bool) -> Result<(), String> {
         let _ = signalwatch_task.await;
         let _ = timerpush_task.await;
         let _ = cache_task.await;
+        #[cfg(target_os = "linux")]
+        let _ = serial_sync_task.await;
         let _ = usage_task.await;
         let _ = nettime_task.await;
         let _ = task_cleanup_task.await;

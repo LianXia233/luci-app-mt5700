@@ -12,6 +12,7 @@
 pub mod filesystem;
 pub mod logging;
 pub mod network;
+pub mod serial;
 pub mod uci;
 
 #[cfg(target_os = "linux")]
@@ -19,6 +20,9 @@ pub mod process;
 
 #[cfg(target_os = "linux")]
 pub mod route;
+
+#[cfg(target_os = "linux")]
+pub mod uevent;
 
 #[cfg(target_os = "linux")]
 pub mod ubus;

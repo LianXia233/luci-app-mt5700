@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -145,6 +145,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：拔插模组能正确增删链接与设备映射，无重复、无残留。证据：实机/模拟。
   - rule：事件丢失后定时补偿扫描能恢复一致状态。证据：模拟丢事件测试。
 - **依赖**：Task 2, Task 8（部分）。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），实机对照随 Task 19，任务状态保持 `in_progress`。新增 `system/serial.rs`（USB 串口扫描 + `/dev/serial/by-id` 维护，命名规则逐字段对齐 init.d `sync_serial_by_id`：`usb-<VID>:<PID>-if<协议号两位十六进制>[-<iSerial 清洗片段>][-n<N>]`；协议号按十六进制文本归一化，保留纯点号 iSerial 作废、48 字符截断、根集线器 `1d6b` 跳过、无串口时清理断链且不建目录等语义）；新增 `system/uevent.rs`（`NETLINK_KOBJECT_UEVENT` 多播监听，解析/去重/`Resync` 缺口上报/断连重连/200ms 内可停）；新增 `serialwatch.rs`（启动全量扫描 + 800ms 事件去抖 + 30s 周期补偿 + 监听失败降级与定时重试）。`serialdetect.rs` 的 `resolve_tty_name`/接口名/协议号解析收敛到 `system::serial`，`BY_ID_DIR` 单一来源。与 Shell 的差异仅有一处且更强：不整批清空再重建，而是先算目标集合、只删陈旧 `usb-*` 链接，最终集合完全一致且无「链接短时消失」窗口。验证：Linux `cargo test --locked` 550 passed / 0 failed / 2 ignored（基线 535，+15，新增 15 项 serial/uevent 用例）、`cargo clippy --all-targets -- -D warnings` 零告警、`static-check` 5 项、34 个 Node 测试全绿；mock-modem e2e 本机 38/41，与 HEAD 干净 worktree 的 38/41 及同样 3 个短信时序失败逐项一致（非本次回归，属宿主时序抖动）。**未验证**：真实模组 by-id 集合 `ls -la` 对照、实际拔插、丢事件注入与 OpenWrt BusyBox 环境，均需实机，归 Task 19；非 root 下 uevent 订阅失败后的降级路径已实现但未在真机验证。
 
 ## Task 10: 防火墙模块（UCI + fw4 协作）
 
@@ -287,7 +288,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 6 ubus 原生 | completed | high | 1,2 |
 | 7 后端注册 ubus | completed（后端侧；前端切换随 Task 15） | high | 6 |
 | 8 网络原生 | in_progress（代码/等价环境验证完成；OpenWrt 实机对照随 Task 19） | medium | 1,2 |
-| 9 USB/串口 uevent | pending | high | 2,8 |
+| 9 USB/串口 uevent | in_progress（代码/等价环境验证完成；实机对照随 Task 19） | high | 2,8 |
 | 10 防火墙 | pending | medium | 3,6 |
 | 11 init.d 业务迁移 | pending | high | 2–10 |
 | 12 hotplug 变薄 | pending | medium | 9,11 |
