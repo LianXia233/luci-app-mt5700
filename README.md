@@ -606,6 +606,17 @@ MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件�
 
 </details>
 
+<details>
+<summary><b>4. 为什么安装后 LuCI 里看不到菜单，手动输入地址也报错？</b></summary>
+
+插件是纯 ucode：菜单由 `menu.d/*.json` 经 `dispatcher.uc` 渲染，RPC 由 `rpcd/ucode/mt5700.uc` 注册。宿主 LuCI 没有 ucode 运行时（仅 Lua 的旧版或二次定制固件），或 rpcd 未重载、菜单缓存未清，都会导致菜单不显示。
+
+1. 自查：`opkg list-installed | grep -E 'rpcd-mod-ucode|ucode'`（`apk` 用 `apk info`）、`ubus list | grep mt5700`；
+2. 缺依赖按软件源包名补装，再执行 `/etc/init.d/rpcd restart` 与 `rm -f /tmp/luci-indexcache.* /tmp/luci-modulecache/*`；
+3. 仅 Lua 架构的固件补包也无法渲染 `menu.d`，请升级固件或换用 OpenWrt / ImmortalWrt 主线（23.05+）。插件只兼容 ucode，不兼容 Lua。
+
+</details>
+
 ---
 
 ## 📄 许可证与开源声明
