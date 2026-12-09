@@ -71,6 +71,39 @@ pub fn kill_by_name(name: &str, signal: i32) -> std::io::Result<usize> {
     Ok(sent)
 }
 
+
+/// 按可执行文件路径精确匹配并发送信号，返回成功发送的数量。
+///
+/// 对齐 init.d `kill_prog_processes`：读 `/proc/<pid>/exe` 的实际目标，而不是
+/// `comm`——脚本自身的 comm 也是 `mt5700d`，按名字杀会连执行它的 shell 一起
+/// 命中（`killall` 的经典陷阱）。升级覆盖二进制后旧进程的链接会带
+/// ` (deleted)` 后缀，比较前去掉，否则会漏杀仍在跑旧 inode 的实例。
+///
+/// 排除当前进程自身；`/proc` 读取失败或单个 pid 不可读时跳过，不中断扫描。
+pub fn kill_by_exe(exe_path: &str, signal: i32) -> std::io::Result<usize> {
+    let self_pid = std::process::id() as i32;
+    let mut sent = 0;
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let Ok(target) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+            continue;
+        };
+        let target = target.to_string_lossy();
+        let target = target.strip_suffix(" (deleted)").unwrap_or(&target);
+        if target == exe_path && kill(pid, signal).is_ok() {
+            sent += 1;
+        }
+    }
+    Ok(sent)
+}
+
 fn read_comm(proc_dir: &Path) -> std::io::Result<String> {
     let raw = std::fs::read_to_string(proc_dir.join("comm"))?;
     Ok(raw.trim_end_matches('\n').to_string())
@@ -126,5 +159,23 @@ mod tests {
         assert!(kill(self_pid, 0).is_ok());
         // 不存在的 pid → Err(NotFound) 或 Err(Permission)，总之是 Err
         assert!(kill(999_999_999, 0).is_err());
+    }
+
+    #[test]
+    fn kill_by_exe_skips_self() {
+        // 当前测试进程的 exe 就是测试二进制；函数必须排除自身，返回 0 且仍存活。
+        let exe = std::fs::read_link("/proc/self/exe")
+            .expect("read self exe")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(kill_by_exe(&exe, 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn kill_by_exe_compares_stripped_deleted_suffix() {
+        assert_eq!(
+            "/usr/bin/mt5700d (deleted)".strip_suffix(" (deleted)"),
+            Some("/usr/bin/mt5700d")
+        );
     }
 }

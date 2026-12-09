@@ -778,3 +778,35 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - `sh tests/mock-modem/run-e2e.sh`：本机 38/41，失败项与 Task 9 完全相同的 3 个短信 `+CMGS` 时序用例（本次未改 AT/短信路径）。
 
 **未验证（归 Task 19 实机）**：真实 fw4 是否注册并成功执行 `firewall.reload`；`uci show firewall` 与 init.d 逐字节对照；fw4 对生成规则的编译/加载结果（含 `src='*'`、`dest='*'` 的接受度）；具名区域场景下 fw4 的实际行为。本机无 ubusd/fw4，假 ubusd 只证明客户端协议与方法名正确，不等于 fw4 语义已验证。Task 10 保持 `in_progress`。
+
+### 14.12 Task 11：init.d 业务逻辑迁移（2026-12-10）
+
+**结论**：`root/etc/init.d/mt5700d` 的业务函数体已清空，只保留 procd 生命周期与八个后端 CLI 转发；串口绑定、承载接口、默认 DNS、防火墙、拨号协同全部由 Rust 后端执行。本机等价环境验证完成，实机冷启动与 `service start/stop/reload` 回归归 Task 19。
+
+**代码落点**
+
+1. `src/rust/src/system/process.rs`：新增 `kill_by_exe`。按 `/proc/<pid>/exe` 精确匹配（读取时去掉 ` (deleted)` 后缀），排除当前进程；对应 `--kill-old` CLI，并在同一动作里清理旧 `at-server.py`。Shell 侧已删除 `kill_prog_processes` 的整段 `/proc` 遍历。
+2. `src/rust/src/system/usbserial.rs`（新）：`bind_modem_serial_at` 扫 `sys/bus/usb/devices/*/idVendor|idProduct`，只固定 VID `3466`、PID 透传；按 `option/option1/generic` 顺序写 `new_id`，每次等待 `ttyUSB*/ttyACM*`；模块加载用同步 `Command::new("modprobe")`，整段在 `spawn_blocking` 内，模块加载无内核等价写接口。
+3. `src/rust/src/modemif.rs`（新）：接口设置读取、接口解析、v4/v6 创建、`auto=1`、proto 校验、区域登记与 18×10s 的 `has_address`/`ifup` 预算。`UbusIfaceOps` 复用 `system::route::netifd_interface_has_address`（NotFound 视为无地址）与 `network.interface.<iface>.up`。
+4. `src/rust/src/dns.rs`（新）：DNS 目标解析复用 `network::dns_direct_ifaces` 与别名/区域判定；写入按结构化列表比较，幂等；`dial_has_ipv6` 移植 `AT+CGPADDR`/`AT+CGDCONT?` 解析，`Unknown` 时调用方必须保持现状。
+5. `src/rust/src/uplink.rs`（新）：目录锁（`create_dir` 原子性、120s 陈锁按 ts=0 处理、Drop 递归删除）、`on_uplink`/`on_downlink`/`ensure_interfaces`/`reload_if_changed`。`on_uplink` 对 DNS 改动且已有地址的接口补一次 ifup，模拟 Shell 的 `apply_dns_restart`；`on_downlink` 只清 v6。
+6. `src/rust/src/poststart.rs`（新）：把八个动作串成同步入口；`post_start` 先串口绑定、再 by-id、再接口、最后规则并 reload（规则失败不致命，与 Shell `|| true` 一致）。`--on-uplink` 缺省参数时连后端 ubus `mt5700d.at` 判定 IPv6；连接失败返回 `Unknown`，不清 v6。
+7. `src/main.rs`：CLI 动作在创建服务运行时之前拦截，初始化插件日志后 `spawn_blocking` 执行业务；动作名只认白名单，未知参数不会被误当服务参数。
+8. `root/etc/init.d/mt5700d`：1697 → 约 150 行。保留 `START/STOP`、`USE_PROCD`、`EXTRA_COMMANDS`（含同名陷阱说明）、procd 实例、TZ 注入、`ensure_enabled`、启停/重载顺序；`start` 只 `--kill-old` + procd + 后台 `--post-start`；`stop` 只 `--kill-old` + `--stop-cleanup`；`reload` 重启实例后 `--reload-config`。
+
+**与 Shell 的行为差异**
+
+- `kill_prog_processes` 原来在 Shell 内逐 `/proc` 扫描；现在由 `--kill-old` 执行，匹配规则不变（含 deleted 后缀），额外清理旧 Python 后端。
+- `reload_service` 原来直接调 `apply_default_dns`；现在走 `--reload-config`，只重算 DNS、不 ifup，语义一致。
+- `ensure_interfaces` 的区域 reload 只在 `zone.changed` 时触发；Shell 的 `FW_ZONE_DIRTY` 也是同一条件。
+- `post_start` 的防火墙 reload 仍是无条件（规则清理/重建后必须重载），与 Shell 相同。
+
+**验证（本机 Linux 宿主）**
+
+- `cargo test --locked`：**593 passed / 0 failed / 2 ignored**（基线 560，+33）。
+- `cargo clippy --all-targets --locked -- -D warnings`：零告警（迁移过程中清掉了 `resolve_with_warnings`、`ensure_interfaces` 包装、未用 `path()` 等死代码；时间戳改走 `nettime::now_ts`，通过 wall-clock 禁令测试）。
+- `node tests/static-check.js` 5 项；34 个 Node 测试全绿。`tests/usage-source-test.js` 的 DNS 契约断言从 init.d 函数名迁到 `system/network.rs`/`dns.rs`，并新增「init.d 不得再含 DNS 业务实现」反向断言。
+- `sh -n root/etc/init.d/mt5700d` 通过；`sh tests/mock-modem/run-e2e.sh` 本机 **39/41**，失败项为 2 个短信 `+CMGS` 时序用例（Task 10 时 38/41、3 项；本次未改 AT/短信路径，非回归）。
+- 伪 UCI 目录下执行 `mt5700d --ensure-interfaces`：接口/区域按预期写入；无 ubus 时返回明确 reload 失败并退出 1，不静默成功。
+
+**未验证（归 Task 19 实机）**：真实 OpenWrt 上 `service mt5700d start/stop/reload` 的 procd 行为；`--post-start` 与后端启动的并发时序（串口绑定是否抢在 AT 自动探测之前）；真实 ubusd/netifd/fw4 的 `at`、`interface.up`、`firewall.reload`；模组冷启动 30~60s 内接口取址与 DNS 生效；无模组/串口未就绪时 `--post-start` 的 180s 重试预算是否拖住后台。Task 11 保持 `in_progress`。

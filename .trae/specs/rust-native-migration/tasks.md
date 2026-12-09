@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -178,6 +178,15 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`service mt5700d start/stop/reload` 行为与重构前一致；冷启动拨号、接口创建、防火墙/DNS 结果一致。证据：实机回归对照。
   - rule：模组未插/串口未就绪场景不报错、不残留错误状态。证据：边界测试。
 - **依赖**：Task 2–Task 10（按子批依赖）。这是最大任务，拆子任务执行。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），`service start/stop/reload` 与冷启动实机对照随 Task 19，状态保持 `in_progress`。按域新增：
+  - `system/process.rs`：`kill_by_exe(exe, signal)` 遍历 `/proc/<pid>/exe`，去掉 ` (deleted)` 后精确匹配并排除自身，对齐 `kill_prog_processes`；新增 `--kill-old` CLI 顺带清理旧 `at-server.py`。
+  - `system/usbserial.rs`：按 VID `3466` 扫描 sysfs，依次尝试 `option/option1/generic` 的 `new_id`，等待 `ttyUSB*/ttyACM*` 出现，对齐 `bind_modem_serial`。
+  - `modemif.rs`：`IfaceSettings`/`resolve`（复用 `system::network` 的 UCI show 解析与网口反查）、`ensure_iface_created`（v4/v6 字段与默认值逐字段对齐）、`ensure_auto`、`IfaceOps`/`UbusIfaceOps`（netifd 地址查询与 `network.interface.<iface>.up`）、`RetryPolicy`（18 次 / 10s）与 `ensure_modem_interface`/`ensure_interfaces_only`。
+  - `dns.rs`：`DnsSettings`/`resolve_targets`（WAN 区域 + 物理网口 + 别名接口）、`iface_set_dns`（结构化比较、幂等）、`clear_default_dns`、`apply_default_dns`；IPv6 判定区分 `Yes/No/Unknown`，未知时保持现状，避免「后端刚重启就把 IPv6 DNS 清掉」。
+  - `uplink.rs`：`UplinkLock` 目录锁（`/tmp/mt5700-uplink.lock`、120s 陈锁、Drop 释放）、`on_uplink`（建接口 → DNS → 区域 → 仅对无地址接口 ifup）、`on_downlink`（只清 IPv6 DNS）、`reload_if_changed`。
+  - `poststart.rs`：启动编排（串口模式判断 → USB 绑定 → by-id 同步 → 接口对齐 → 防火墙规则），以及 `--ensure-interfaces`/`--on-uplink`/`--on-downlink`/`--sync-serial-by-id`/`--stop-cleanup`/`--reload-config`/`--kill-old` 八个同步入口，全部由 `main` 的 `spawn_blocking` 承接；`--on-uplink` 支持 `1|0`，缺省经后端 ubus `mt5700d.at` 查 `AT+CGPADDR`/`AT+CGDCONT?`。
+  - `root/etc/init.d/mt5700d` 从 1697 行缩到约 150 行：只保留 procd 实例定义、启停/重载顺序、开机注册自愈与 `EXTRA_COMMANDS` 同名转发；串口、接口、DNS、防火墙、拨号编排不再有 Shell 业务函数体。
+  验证：Linux `cargo test --locked` **593 passed / 0 failed / 2 ignored**（Task 10 基线 560，+33：process 2、usbserial 5、modemif 7、dns 7、uplink 8、poststart 4）；`cargo clippy --all-targets --locked -- -D warnings` 零告警；static-check 5 项；34 个 Node 测试全绿（`usage-source-test` 的 DNS 契约断言同步迁到 `system/network.rs`/`dns.rs`）；mock e2e 本机 **39/41**（剩余 2 个短信 `+CMGS` 时序用例，非本次回归）。CLI 在伪 UCI 目录下跑通 `--ensure-interfaces`（无 ubus 时按预期报 reload 失败并退出 1，不产生半写状态）。**未验证**：真实 OpenWrt 上 `service start/stop/reload`、procd 拉起后 `--post-start` 的串口/接口/防火墙时序、真实 ubusd/fw4/netifd 的交互、模组冷启动 30~60s 链路，均归 Task 19。
 
 ## Task 12: hotplug 脚本变薄
 
@@ -291,7 +300,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 8 网络原生 | in_progress（代码/等价环境验证完成；OpenWrt 实机对照随 Task 19） | medium | 1,2 |
 | 9 USB/串口 uevent | in_progress（代码/等价环境验证完成；实机对照随 Task 19） | high | 2,8 |
 | 10 防火墙 | in_progress（代码/等价环境验证完成；fw4 实机对照随 Task 19） | medium | 3,6 |
-| 11 init.d 业务迁移 | pending | high | 2–10 |
+| 11 init.d 业务迁移 | in_progress（代码/等价环境验证完成；冷启动与 service 回归随 Task 19） | high | 2–10 |
 | 12 hotplug 变薄 | pending | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | pending | high | 11,3 |
 | 14 uci-defaults | pending | medium | 3 |

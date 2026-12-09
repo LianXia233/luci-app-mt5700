@@ -12,11 +12,14 @@ mod async_runtime;
 mod at_queue;
 mod atclient;
 mod config;
+mod dns;
 mod logcat;
 mod logger;
 mod localtime;
+mod modemif;
 mod monthly;
 mod nettime;
+mod poststart;
 mod notify;
 mod pdu;
 mod qqbind;
@@ -45,6 +48,7 @@ mod timerpush;
 #[cfg(target_os = "linux")]
 mod ubus_rpc;
 mod transport;
+mod uplink;
 mod urc;
 mod usage;
 
@@ -75,6 +79,14 @@ async fn main() {
         println!("mt5700d {} (rustc {})", VERSION, rustc_version());
         return;
     }
+    if let Some((action, flag)) = cli_request(&args) {
+        if let Err(e) = run_cli(&action, flag.as_deref()).await {
+            log_error!("{} 失败: {}", action, e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let verbose = args.iter().any(|a| a == "-verbose" || a == "--verbose");
 
     crate::logger::set_level(crate::logger::Level::Info);
@@ -86,6 +98,51 @@ async fn main() {
         log_error!("服务退出: {}", e);
         std::process::exit(1);
     }
+}
+
+/// init.d 薄壳可调用的动作；只认这些，避免把未知参数当服务启动。
+const CLI_ACTIONS: &[&str] = &[
+    "post-start",
+    "ensure-interfaces",
+    "on-uplink",
+    "on-downlink",
+    "sync-serial-by-id",
+    "stop-cleanup",
+    "reload-config",
+    "kill-old",
+];
+
+fn cli_request(args: &[String]) -> Option<(String, Option<String>)> {
+    let index = args.iter().position(|arg| {
+        arg.strip_prefix("--")
+            .is_some_and(|name| CLI_ACTIONS.contains(&name))
+    })?;
+    let action = args[index].trim_start_matches("--").to_string();
+    let flag = args
+        .get(index + 1)
+        .filter(|value| *value == "0" || *value == "1")
+        .cloned();
+    Some((action, flag))
+}
+
+async fn run_cli(action: &str, flag: Option<&str>) -> Result<(), String> {
+    crate::logger::set_level(crate::logger::Level::Info);
+    // CLI 是短命进程，但日志时间同样要用本地时区，否则排障时差的 8 小时会误导。
+    tokio::task::spawn_blocking(crate::localtime::init)
+        .await
+        .map_err(|e| format!("时区初始化任务失败: {e}"))?;
+    // CLI 进程没有常驻的环形缓冲，日志必须落到与主进程同一个插件文件。
+    let cfg = config::load_config().await;
+    crate::logger::init_plugin_file(
+        cfg.log.plugin_file_enabled,
+        &cfg.log.plugin_file,
+        cfg.log.plugin_file_max_bytes,
+    );
+    let action = action.to_string();
+    let flag = flag.map(str::to_string);
+    tokio::task::spawn_blocking(move || poststart::run_action(&action, flag.as_deref()))
+        .await
+        .map_err(|e| format!("业务动作线程失败: {e}"))?
 }
 
 fn rustc_version() -> &'static str {
