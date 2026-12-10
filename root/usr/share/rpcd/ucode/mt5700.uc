@@ -4,13 +4,15 @@
 'use strict';
 /*
  * rpcd ucode 插件：mt5700。
- * OpenWrt ucode 语法：无 ===/模板字符串；无 require('json')，
- * 序列化用 sprintf('%J')，反序列化用内置迷你解析器。
+ * OpenWrt ucode 语法：无 ===/模板字符串。
+ * RPC 传输：进程内 ubus 直调后端对象 `mt5700d`（不 fork nc/sh、不写临时文件）。
+ * UCI 读取：ucode-mod-uci 的 cursor；sysfs 读取：ucode fs 模块。
  * 参数在 req.args 上（不是 req 顶层）。
  */
 
 const fs = require('fs');
 const uci = require('uci');
+const ubus = require('ubus');
 
 /* 调用方没传 _rid 时的兜底自增号（同一秒内多次调用也能区分） */
 let rpcFallbackSeq = 0;
@@ -59,17 +61,10 @@ function getBool(obj, key) {
 /*
  * 白名单校验客户端传入的 _rid。
  *
- * 安全背景（必须过滤，不能信任客户端）：
- *   _rid 会被拼进临时文件路径与 shell 重定向命令：
- *     tmp = '/tmp/mt5700-rpc-' + _rid + '.json'
- *     raw = '... nc 127.0.0.1 < ' + tmp   （经 fs.popen 交给 /bin/sh，root 身份）
- *   未校验时，任何拥有本插件 ACL 的 LuCI 会话都可以：
- *     1) 命令注入：_rid = 'x; touch /tmp/pwned; #' → 拼出的 shell 里
- *        '; ' 分隔出第二条命令，以 root 执行；
- *     2) /tmp 内文件名注入：写/删到意料之外的文件，配合符号链接
- *        可能扩大影响。
- *   因此只接受 [A-Za-z0-9_-]{1,64}；其余一律视为未提供，
- *   退回服务端生成的唯一号（时间戳 + 自增），功能不受影响。
+ * _rid 只用于日志关联与熔断标记，不再拼进临时文件或 shell 命令；
+ * 但仍按原规则校验，避免旧前端或手工调用传入任意长串污染日志。
+ * 只接受 [A-Za-z0-9_-]{1,64}；其余一律视为未提供，退回服务端生成的
+ * 唯一号（时间戳 + 自增），功能不受影响。
  */
 function safeRid(v) {
 	if (v == null) {
@@ -241,42 +236,21 @@ function jsonParse(s) {
 
 
 /*
- * 共享工具：给所有 fs.popen 子进程加硬超时的执行器。
- *
- * 背景（本文件最重要的一处健壮性保障）：ucode 的 fs.popen 本身没有超时参数，
- * 一旦子进程不返回（例如 nc 连到一个「端口在监听但对端不读不写」的后端，
- * 或者 pid 空间耗尽的极端情况），p.read('line') 会永久阻塞。
- * 而 rpcd 的 ucode 上下文是共享的，一个请求挂死会连带阻塞后续所有 RPC 请求，
- * 表现出来就是「整个 LuCI 页面转圈直到浏览器自己超时」。
- *
- * 手段：用 busybox 自带的 timeout 包一层子进程。
- * 这里不用 fs.popen 返回的句柄做 kill —— ucode 的 popen 句柄没有 kill 语义，
- * 只能靠 timeout 在子进程侧自杀，超时后管道关闭、read('line') 返回 null，
- * 从而把「永久阻塞」降级为「有限等待 + 明确错误」。
- *
- * 不引入任何新外部依赖：timeout 与 nc 一样来自 busybox（本机实测
- * /usr/bin/timeout 与 /usr/bin/nc 都是指向 /bin/busybox 的符号链接）。
+ * RPC 传输已改为 rpcd 进程内的 ubus 调用（ucode `ubus` 模块），
+ * 不再 fork nc/sh、不再写临时文件；耗时预算由后端各方法自身的
+ * 排队 + 执行 + 余量控制（见 src/rust/src/ubus_rpc.rs）。
  */
-const RPCCALL_TIMEOUT_SEC = 15;
 
 /*
- * 短信提交（`AT+CMGS=<长度>` + 字面 `\r` + `<PDU>`，见 atclient::is_single_shot_cmgs）
- * 的 nc 硬超时。
- *
- * 后端为这条命令单独放宽到 40s（atclient::SMS_SUBMIT_TIMEOUT）：模组要把 TPDU
- * 交给网络侧，`+CMGS` 回执取决于信号与基站排队。若这里仍按普通命令的 15s 掐断，
- * 用户看到的是「RPC 应答超时」而不是模组的真实结果 —— 一条本来成功的短信被报成失败，
- * 重新发送又会重复计费，比慢一点更糟。
- * 后端这条的外层预算 = 排队(8s) + 提交(40s) + 余量(3s) = 51s，
- * 取 52s：比后端预算大，保证先拿到后端给的明确结论（成功/模组拒绝/模组无响应）。
- * 旧值 50s 比后端 51s 还小，会在后端出结论前 1s 掐断。
+ * 短信提交的历史超时档位，仅用于说明后端预算；
+ * ubus 调用本身不接受超时参数。
  */
 const SMS_RPC_TIMEOUT_SEC = 52;
 
 /*
- * 语义化短信接口（method=sms）的 nc 硬超时，按动作分档。
+ * 语义化短信接口（method=sms）的历史超时档位，按动作分档。
  *
- * 与后端预算的对应关系（后端 = 排队 + 执行 + 余量，这里必须比后端大）：
+ * ubus 传输本身不再接受超时；这些值只作为后端预算的说明保留。
  *   send / purge / power
  *                  72s —— 后端 SMS_QUEUE_WAIT(10) + SMS_SEND_TOTAL_BUDGET(60) = 70s，
  *                        这里给 72s 留 2s 余量（旧值 70s 与后端相等，会在同一瞬间
@@ -291,9 +265,8 @@ const SMS_RPC_TIMEOUT_SEC = 52;
  *                        模组不收槽位列表，删除是一条一句（实机同理），耗时与
  *                        槽位数成正比；界面按 8 个槽位一批下发（sms_center.js 的
  *                        SMS_DELETE_CHUNK），最坏 10+16+2=28s，留 12s 余量。
- *                        这条以前没上榜，走默认 12s —— 删两条分段短信就会撞断
- *                        `nc`，而断掉的那次还会打开「后端不可用」的共享熔断，
- *                        连别的页面一起 15s 内全部快速失败。
+ *                        旧 nc 通道默认 12s，删两条分段短信就会超时并打开
+ *                        共享熔断；改 ubus 后由后端按此预算收尾。
  *   session_*      15s —— 纯内存操作，走默认预算。
  */
 const SMS_ACTION_TIMEOUT = {
@@ -318,8 +291,8 @@ const SMS_ACTION_TIMEOUT = {
  * 「后端不可用」共享熔断标记。
  *
  * 为什么必须做（实测暴露的严重问题）：
- *   单个请求有 15s 硬超时只能保护「一个请求不永久挂死」，
- *   但保护不了**并发风暴**。实测把后端 SIGSTOP 冻结后打开 LuCI 5G 页面：
+ *   单个请求的耗时由后端预算封顶，但封不住**并发风暴**。实测把后端
+ *   SIGSTOP 冻结后打开 LuCI 5G 页面：
  *   10 个页面 × 每页十几个 RPC（loadAll / refreshAll 各自成批），
  *   每个请求都各等满 15s，rpcd 的 ucode worker 被迅速占满，
  *   最终 uhttpd（-t 60）先超时，浏览器报 "XHR request timed out"、
@@ -392,62 +365,36 @@ function backendDownRemain() {
  * 沿用原有 fs.open(path,'r') 探测法：本固件的 fs 可用键不含 stat 的
  * 便捷封装语义，直接 fopen 是既有且验证可用的做法。
  */
-function findBinary(cands) {
-	for (let i = 0; i < length(cands); i++) {
-		let probe;
-		try {
-			probe = fs.open(cands[i], 'r');
-		} catch (e) {
-			probe = null;
-		}
-		if (probe) {
-			probe.close();
-			return cands[i];
-		}
-	}
-	return '';
-}
-
 /*
- * busybox timeout 的候选路径。
- * 找不到时返回 ''，调用方需自行降级（退回不带 timeout 的裸执行，
- * 并对 p.read('line') 的返回值做 null 判定，至少不会比改动前更差）。
+ * 在 /sys/class/net 里找第一个挂在 USB 总线上的网卡。
+ * 直接枚举目录并 readlink `device`，不再起 sh 子进程；
+ * readlink 结果里含 "usb" 即认为该网卡属于 USB 模组。
  */
-function findTimeoutBin() {
-	return findBinary(['/usr/bin/timeout', '/bin/timeout', '/usr/sbin/timeout', '/sbin/timeout']);
-}
-
-/* busybox nc 的候选路径 */
-function findNcBin() {
-	return findBinary(['/usr/bin/nc', '/bin/nc', '/usr/sbin/nc', '/sbin/nc']);
-}
-
-/* 在 /sys/class/net 里找第一个挂在 USB 总线上的网卡（与 init.d 的 detect_usb_netdev 同口径）。
- * 脚本整体用单引号交给 sh -c，保证 timeout 包住的是整个扫描而不只是第一个词。 */
 function detectUsbNetdev() {
-	const script = 'for d in /sys/class/net/*; do n=${d##*/}; '
-		+ 'case "$n" in lo|br-*) continue ;; esac; [ -e "$d/device" ] || continue; '
-		+ 'case "$(readlink -f "$d/device" 2>/dev/null)" in *usb*) echo "NETDEV=$n"; break ;; esac; done';
-	let tbin = findTimeoutBin();
-	let cmd = "/bin/sh -c '" + script + "'";
-	if (tbin != '') {
-		cmd = tbin + ' 3 ' + cmd;
-	}
-	let p;
+	let list;
 	try {
-		p = fs.popen(cmd, 'r');
+		list = fs.lsdir('/sys/class/net');
 	} catch (e) {
 		return null;
 	}
-	if (!p) {
+	if (list == null) {
 		return null;
 	}
-	let line = p.read('line');
-	p.close();
-	if (line == null || substr(line, 0, 7) != 'NETDEV=') {
-		return null;
+	for (let name in list) {
+		if (name == null || name == '' || name == 'lo' || substr(name, 0, 3) == 'br-') {
+			continue;
+		}
+		let target;
+		try {
+			target = fs.readlink('/sys/class/net/' + name + '/device');
+		} catch (e) {
+			continue;
+		}
+		if (target != null && index(target, 'usb') >= 0) {
+			return name;
+		}
 	}
-	return trim(substr(line, 7));
+	return null;
 }
 
 /* 读取单个字节计数器；失败返回 null（不做静默补 0，避免算出假速率） */
@@ -486,75 +433,47 @@ function netdevUsable(dev) {
 	return readCounter('/sys/class/net/' + dev + '/statistics/rx_bytes') != null;
 }
 
-/* 取 `uci show` 某行等号右侧的引号内取值，返回空格分隔的 token 串。
- * 标量 'eth2' 与列表 'a' 'b' 都能处理；无引号时退化为取首个空白分隔项。 */
-function uciValueTokens(raw) {
-	let parts = split(raw, "'");
-	let out = '';
-	for (let i = 1; i < length(parts); i += 2) {
-		let v = trim(parts[i]);
-		if (v != '') {
-			out = out + v + ' ';
-		}
+/* 把 UCI 选项的标量/列表统一成 token 数组。 */
+function optionTokens(v) {
+	if (v == null) {
+		return [];
 	}
-	if (out == '') {
-		let plain = split(trim(raw), ' ');
-		if (length(plain) > 0) {
-			out = plain[0] + ' ';
-		}
+	if (type(v) == 'array') {
+		return v;
 	}
-	return out;
+	return split(trim(v), ' ');
 }
 
-/* 执行 `uci -q show <pkg>`，把全部输出拼成一个文本返回（失败返回空串）。 */
-function uciShowText(pkg) {
-	let p;
+/* 取某个 UCI section 在 get_all() 结果里的逻辑名。
+ * ucode-mod-uci 的 section 对象带 `.name`；匿名 section 退化为表键。 */
+function sectionName(key, sec) {
+	let n = sec['.name'];
+	if (n != null && n != '') {
+		return n;
+	}
+	return key;
+}
+
+/* 取指定区域（wan / lan）绑定的逻辑接口名，空格分隔。
+ * 直接遍历 firewall 的 zone section，不再解析 `uci show` 文本。 */
+function zoneIfaces(zone) {
+	let all;
 	try {
-		p = fs.popen('uci -q show ' + pkg, 'r');
+		all = uci.cursor().get_all('firewall');
 	} catch (e) {
 		return '';
 	}
-	if (!p) {
-		return '';
-	}
-	let text = '';
-	while (true) {
-		let line = p.read('line');
-		if (line == null) {
-			break;
-		}
-		text = text + line;
-	}
-	p.close();
-	return text;
-}
-
-/* 从 `uci show firewall` 文本里取指定区域（wan / lan）的逻辑接口名，空格分隔。
- * 先找 name='<zone>' 的 section，再取同 section 的 network 列表，
- * 兼容匿名 section（@zone[1]）与命名 section。 */
-function zoneIfaces(text, zone) {
-	let lines = split(text, '\n');
-	let sections = ' ';
-	for (let i = 0; i < length(lines); i++) {
-		let pos = index(lines[i], '=');
-		if (pos < 0) continue;
-		let kp = split(trim(substr(lines[i], 0, pos)), '.');
-		if (length(kp) != 3 || kp[2] != 'name') continue;
-		let vals = split(trim(uciValueTokens(substr(lines[i], pos + 1))), ' ');
-		if (length(vals) > 0 && vals[0] == zone) {
-			sections = sections + kp[1] + ' ';
-		}
-	}
 	let out = '';
-	for (let i = 0; i < length(lines); i++) {
-		let pos = index(lines[i], '=');
-		if (pos < 0) continue;
-		let kp = split(trim(substr(lines[i], 0, pos)), '.');
-		if (length(kp) != 3 || kp[2] != 'network') continue;
-		if (index(sections, ' ' + kp[1] + ' ') < 0) continue;
-		let vals = split(trim(uciValueTokens(substr(lines[i], pos + 1))), ' ');
+	if (all == null) {
+		return out;
+	}
+	for (let key in all) {
+		let sec = all[key];
+		if (sec == null || type(sec) != 'object') continue;
+		if (sec['.type'] != 'zone' || sec['name'] != zone) continue;
+		let vals = optionTokens(sec['network']);
 		for (let j = 0; j < length(vals); j++) {
-			if (index(' ' + out, ' ' + vals[j] + ' ') < 0) {
+			if (vals[j] != '' && index(' ' + out, ' ' + vals[j] + ' ') < 0) {
 				out = out + vals[j] + ' ';
 			}
 		}
@@ -562,20 +481,28 @@ function zoneIfaces(text, zone) {
 	return out;
 }
 
-/* 从 `uci show network` 文本里建立 section -> device/ifname 首值的映射。 */
-function networkDevices(text) {
+/* 建立 network section -> device/ifname 首值的映射。 */
+function networkDevices() {
+	let all;
+	try {
+		all = uci.cursor().get_all('network');
+	} catch (e) {
+		return {};
+	}
 	let out = {};
-	let lines = split(text, '\n');
-	for (let i = 0; i < length(lines); i++) {
-		let pos = index(lines[i], '=');
-		if (pos < 0) continue;
-		let kp = split(trim(substr(lines[i], 0, pos)), '.');
-		if (length(kp) != 3 || (kp[2] != 'device' && kp[2] != 'ifname')) continue;
-		let vals = split(trim(uciValueTokens(substr(lines[i], pos + 1))), ' ');
-		if (length(vals) == 0) continue;
-		/* device 优先于旧式 ifname；已写入则不再覆盖 */
-		if (kp[2] == 'ifname' && out[kp[1]] != null) continue;
-		out[kp[1]] = vals[0];
+	if (all == null) {
+		return out;
+	}
+	for (let key in all) {
+		let sec = all[key];
+		if (sec == null || type(sec) != 'object') continue;
+		let name = sectionName(key, sec);
+		let vals = optionTokens(sec['device']);
+		if (length(vals) == 0 || vals[0] == '') {
+			vals = optionTokens(sec['ifname']);
+		}
+		if (length(vals) == 0 || vals[0] == '') continue;
+		out[name] = vals[0];
 	}
 	return out;
 }
@@ -625,16 +552,13 @@ function boundOutsideLan(dev, devs, lanIfaces) {
 /* 统计来源：netdev（默认，sysfs）/ modem（模组 AT^DSFLOWQRY）。
  * 非法值一律回落 netdev，避免误配导致口径漂移。 */
 function usageSource() {
-	let p;
+	let v;
 	try {
-		p = fs.popen('uci -q get mt5700d.config.usage_source', 'r');
+		v = uci.cursor().get('mt5700d', 'config', 'usage_source');
 	} catch (e) {
 		return 'netdev';
 	}
-	if (!p) return 'netdev';
-	let line = p.read('line');
-	p.close();
-	if (line != null && trim(line) == 'modem') return 'modem';
+	if (v != null && trim(v) == 'modem') return 'modem';
 	return 'netdev';
 }
 
@@ -645,18 +569,16 @@ function usageSource() {
  *   2) 模组网口未命中时，取 WAN 区域里第一个非 LAN 侧的可用物理网口；
  *   3) 候选全无时，仍只接受「非 LAN 归属的 USB 网卡」；
  *   4) 全部失败返回 null —— 停止统计，绝不回退 LAN / br-lan。
- * 取数只走一次 `uci show firewall` + 一次 `uci show network`，
- * 比旧实现逐个 `uci get` 起子进程更省。
+ * 取数直接遍历 ucode-mod-uci 的 cursor（firewall/network 各一次），
+ * 不起 `uci` 子进程。
  */
 function detectWanDevice() {
-	let fwText = uciShowText('firewall');
-	let netText = uciShowText('network');
-	let wanIfaces = zoneIfaces(fwText, 'wan');
-	let lanIfaces = zoneIfaces(fwText, 'lan');
+	let wanIfaces = zoneIfaces('wan');
+	let lanIfaces = zoneIfaces('lan');
 	if (trim(wanIfaces) == '') {
 		wanIfaces = 'MT5700M MT5700Mv6 wan wan6 ';
 	}
-	let devs = networkDevices(netText);
+	let devs = networkDevices();
 
 	let lanTokens = '';
 	let lanList = split(trim(lanIfaces), ' ');
@@ -763,81 +685,51 @@ function tcpHasListen(tcpContent, port) {
  * 原理：扫描 /sys/bus/usb/devices 下每个 USB 设备，跳过 xHCI 根集线器
  * （idVendor = 1d6b），剩下的真实 USB 设备即模组（本机实测为 2-1，
  * TDTECH MT5700M-CN，speed=5000 = USB 3.0 5 Gbps）。
- *
- * 实现细节：本固件的 ucode 数组/对象受限（fs.readdir 返回的数组无 length，
- * 直接 length(arr) 会抛 left-hand side is not a function），故复用 fs.popen
- * 走 busybox /bin/sh 一行脚本在设备侧枚举并逐行回显，本函数只做串行读取与解析，
- * 与 rpcCall() 里 fs.popen(nc ...) 的既有做法一致；speed/version 均为 sysfs
- * 直读，全程不发任何 AT 命令，不占用 AT 通道、不干扰模组。
+ * 全程只读 sysfs，不发 AT、不起子进程。
  */
 
-function usbCall(req) {
-	const script = 'echo USB_SCAN; '
-		+ 'for x in /sys/bus/usb/devices/*/; do '
-		+ 'p=$(cat "$x/product" 2>/dev/null); '
-		+ '[ -z "$p" ] && continue; '
-		+ 'v=$(cat "$x/idVendor" 2>/dev/null); '
-		+ '[ "$v" = "1d6b" ] && continue; '
-		+ 'echo "USB=$(cat "$x/speed" 2>/dev/null) | $p | $(cat "$x/version" 2>/dev/null)"; '
-		+ 'break; done';
-	let p;
+/* 读 sysfs 小文件；不存在/不可读时返回空串。 */
+function readSysText(path) {
 	try {
-		/* 走 sysfs 枚举，理论上是本机文件读取、毫秒级完成；仍加 6s 硬超时，
-		 * 因为 usbCall 与 rpcCall 走的是同一套 fs.popen 机制，一旦子进程
-		 * 卡住（sysfs 上有设备在异常热插拔时可能长时间阻塞在 d 状态），
-		 * 同样会把 rpcd 上下文一起拖死。 */
-		let tbin = findTimeoutBin();
-		/* script 必须整体用单引号包住：fs.popen 等价于 `sh -c "<整串>"`，裸拼的话
-		 * 内层 sh 只会拿到第一个词（这里是 echo），剩下的 `for ... done` 跑到**没有
-		 * timeout 包裹**的外层 shell 里执行 —— 6s 保护形同不存在。
-		 * 写法与本文件 detectUsbNetdev() 里已验证的形态保持一致。 */
-		let shCmd = "/bin/sh -c '" + script + "'";
-		if (tbin != '') {
-			shCmd = tbin + ' 6 ' + shCmd;
-		}
-		p = fs.popen(shCmd, 'r');
+		let s = fs.readfile(path);
+		if (s == null) return '';
+		return trim(s);
+	} catch (e) {
+		return '';
+	}
+}
+
+/*
+ * 取模组与路由器之间的 USB 链路速率。
+ * 直接枚举 /sys/bus/usb/devices 并读 product/idVendor/speed/version，
+ * 跳过 xHCI 根集线器（idVendor = 1d6b），不再起 sh 子进程。
+ */
+function usbCall(req) {
+	let list;
+	try {
+		list = fs.lsdir('/sys/bus/usb/devices');
 	} catch (e) {
 		return { success: false, error: '无法读取 USB 信息: ' + e.message };
 	}
-	if (!p) {
+	if (list == null) {
 		return { success: false, error: '无法读取 USB 信息' };
 	}
-	let speed = '';
-	let product = '';
-	let version = '';
-	let guard = 0;
-	while (1) {
-		if (guard++ >= 20) {
-			break;
-		}
-		let line = p.read('line');
-		if (line == null) {
-			break;
-		}
-		if (substr(line, 0, 4) == 'USB=') {
-			let rest = trim(substr(line, 4));
-			let i = index(rest, '|');
-			if (i < 0) {
-				continue;
-			}
-			speed = trim(substr(rest, 0, i));
-			let tail = substr(rest, i + 1);
-			let k = index(tail, '|');
-			if (k >= 0) {
-				product = trim(substr(tail, 0, k));
-				version = trim(substr(tail, k + 1));
-			} else {
-				product = trim(tail);
-			}
-			break;
-		}
+	for (let name in list) {
+		if (name == null || name == '') continue;
+		let base = '/sys/bus/usb/devices/' + name;
+		let product = readSysText(base + '/product');
+		if (product == '') continue;
+		if (readSysText(base + '/idVendor') == '1d6b') continue;
+		let speed = readSysText(base + '/speed');
+		if (speed == '') continue;
+		return {
+			success: true,
+			speed_mbps: int(speed) || 0,
+			product: product,
+			version: readSysText(base + '/version')
+		};
 	}
-	p.close();
-	if (speed == '') {
-		return { success: false, error: '未检测到 USB 模组设备' };
-	}
-	let mbps = int(speed) || 0;
-	return { success: true, speed_mbps: mbps, product: product, version: version };
+	return { success: false, error: '未检测到 USB 模组设备' };
 }
 
 /*
@@ -873,48 +765,32 @@ function backendErrorShape(err, msg) {
 }
 
 /*
- * timeoutSec 可选：单次调用的 nc 硬超时覆盖（秒）。目前只有短信提交用到，
- * 其余调用维持 RPCCALL_TIMEOUT_SEC，避免后端真挂掉时每条命令都白等更久。
+ * timeoutSec 仅为兼容既有调用点保留；ubus 传输不接受超时参数，
+ * 单请求耗时由后端方法的排队 + 执行预算控制。
  */
 
 /*
  * 一次批量里最多允许几条命令。
  *
  * 上限不是为了省内存，而是限制「一条卡住、整批晚到」的最坏影响面：
- * 批量是同一条连接上逐行串行处理的，某条超时会把整批的应答一起往后推。
+ * 后端 batch 仍是单通道串行处理，某条超时会把整批的应答一起往后推。
  * 32 条足够覆盖 status 页一轮的全部查询，又不会把单次等待放大到分钟级。
  */
-const BATCH_RPC_TIMEOUT_SEC = 18;
 const BATCH_MAX_CMDS = 32;
 
 /*
- * RPC 门禁：配置读取、nc/timeout 定位、熔断窗口、回环端口预检。
+ * RPC 门禁：配置读取、熔断窗口、后端端口预检、请求 id。
  *
  * 抽成独立函数的原因：批量接口（batch）必须与单条接口（at）走**完全相同**的门禁。
  * 否则后端挂掉时批量路径会绕开熔断，一次批量把 rpcd worker 占住十几秒，
  * 又回到「整个 LuCI 转圈」的老问题。
  *
- * 返回 { port, authKey, ncBin, timeoutBin, rid, err }；err 非 null 即为应直接
- * 返回给前端的错误对象，调用方不必再往下走。
+ * 返回 { port, authKey, rid, err }；err 非 null 即为应直接返回给前端的错误对象。
  */
 function rpcGate(params) {
 	const rpcCfg = readRpcConfig();
 	const port = rpcCfg.port;
 	const authKey = rpcCfg.authKey;
-
-	/* 本固件 ucode fs 无 connect，经 busybox nc 管道访问回环 RPC。
-	 * 各固件的 busybox 未必编译 nc applet，因此先定位可执行文件：
-	 * 找不到时必须给出可诊断的报错，而不是笼统的「后端无应答」——
-	 * 后者会让人误判成服务没起来，实际是装了插件却缺 nc。 */
-	const ncBin = findNcBin();
-	if (ncBin == '') {
-		return { err: {
-			success: false,
-			error: '系统缺少 nc（busybox 未编译 nc applet），无法连接后端：请安装 netcat 后重试',
-			cause: 'no-nc'
-		} };
-	}
-	const timeoutBin = findTimeoutBin();
 
 	/*
 	 * 熔断窗口内直接快速失败，不再消耗 15s。
@@ -936,19 +812,13 @@ function rpcGate(params) {
 	/*
 	 * 快速失败：先查回环 RPC 端口是否在监听。
 	 *
-	 * 动机：后端未运行时，原先要写临时文件、起 nc 子进程、走完整个 15s
-	 * 超时预算才失败；前端对每个区块都单独跑一次且串行叠加，累积起来
-	 * 就是「页面转圈很久」。预检能把这个场景压到毫秒级返回，
-	 * 且**不生成临时文件、不起子进程、不占用后端 AT 通道**。
+	 * 后端进程启动时先监听 websocket 端口、再注册 ubus 对象；端口没监听
+	 * 说明后端肯定不在，usb 对象也不会可用。预检把这个场景压到毫秒级返回，
+	 * 不触发一次 ubus 往返。
 	 *
-	 * 实现选型（在实机上连续踩了两个坑后定的）：
-	 *   - 不能用「nc 连一下看是否有应答」：busybox nc 在
-	 *     `</dev/null` 时无论端口通不通**都返回 1**，stdout 也都是空，
-	 *     两种情况完全不可区分（实测：已监听 rc=1、未监听 rc=1）。
-	 *   - 因此改为**纯文件读 /proc/net/tcp**：这是内核暴露的 TCP 表，
-	 *     监听态 st=0A，回环地址编码为 0100007F（小端 127.0.0.1），
-	 *     端口为十六进制大写。
-	 *   全程零子进程、零副作用，Linux / OpenWrt 一定存在该文件。
+	 * 实现选型：纯文件读 /proc/net/tcp。监听态 st=0A，回环地址编码为
+	 * 0100007F（小端 127.0.0.1），端口为十六进制大写。全程零子进程、
+	 * 零副作用，Linux / OpenWrt 一定存在该文件。
 	 *
 	 * 判定失败时保守放行（继续走正常 RPC），宁可多走一次流程，
 	 * 也绝不误判成「服务没起来」——误判的代价是用户以为插件坏了。
@@ -975,188 +845,81 @@ function rpcGate(params) {
 		} };
 	}
 
-	/*
-	 * 临时文件名必须唯一。
-	 *
-	 * 实测问题：原先固定为 /tmp/mt5700-rpc.json，而页面会**并发**发起多个 RPC
-	 * （日志页一次就发 3 个：后端日志 + syslog + 通知文件），多个请求写同一个
-	 * 文件、再各自读同一个文件，互相覆盖，表现为「RPC 返回空对象」这种极难排查
-	 * 的间歇性故障 —— 单独手动调用却完全正常。
-	 *
-	 * 唯一性由调用方传入的 _rid 提供；没传时退化为「时间戳 + 自增」，
-	 * 同一秒内的多次调用也能区分（ucode 的 time() 只有秒级）。
-	 */
+	/* _rid 只做日志关联；没传时用「时间戳 + 自增」生成。 */
 	let rid = safeRid(getStr(params, '_rid'));
 	if (rid == null) {
 		rid = sprintf('%d-%d', time(), rpcFallbackSeq++);
 	}
-	return { port: port, authKey: authKey, ncBin: ncBin, timeoutBin: timeoutBin, rid: rid, err: null };
+	return { port: port, authKey: authKey, rid: rid, err: null };
 }
 
 /*
- * 超时 / 无应答的文案。
+ * 无应答的文案。
  *
- * 返回 null 的三种可能，必须给出可区分的文案，避免用户误判：
- * 1) 挂了 timeout → 后端在预算内没给出应答（长命令/正在重连）
- * 2) 没挂 timeout 且 nc 连不上 → 服务未运行
- * 3) nc 连上了但后端进程崩了/主动关闭 → 同上
- *
- * 无论哪种都要写熔断标记 —— 这正是对抗并发风暴的关键：
- * 第一个请求花掉预算探明「后端不会应答」之后，其余并发请求不该再各自重复等。
+ * ubus 调用返回 null 或抛异常时，说明后端对象不可达（服务未运行、
+ * 尚未注册对象或进程刚崩溃）。写熔断标记，让同一页面的并发请求
+ * 在 15s 内直接快速失败。
  */
-function timeoutReply(hasTimeoutBin, budgetSec, port) {
+function noReplyReply(port) {
 	noteBackendDown();
-	if (hasTimeoutBin) {
-		return {
-			success: false,
-			error: 'Rust 后端应答超时（超过 ' + budgetSec
-				+ 's 未返回）：模组可能正在重连或执行长命令，请稍后重试',
-			cause: 'timeout'
-		};
-	}
 	return {
 		success: false,
-		error: 'Rust 后端无应答（服务未运行或端口 ' + port + ' 未监听）',
+		error: 'Rust 后端无应答（服务未运行或 ubus 对象未注册，回环端口 ' + port + '）',
 		cause: 'no-reply'
 	};
 }
 
 /*
- * 一行请求 = 一行应答地送进回环 RPC，读回原始应答行。
+ * 通过 rpcd 进程内的 ubus 连接调用后端对象。
  *
- * 为什么可以一次送多行：回环 RPC 是「一行请求一行应答」的流式协议，
- * 后端在**同一条连接**上循环读行、逐行应答并逐行写回，
- * 因此把 N 条命令写进同一个临时文件、用**一个** nc 进程送过去，
- * 语义与原来「N 次调用各起一个 nc」完全一致（顺序也一致，后端逐行串行处理）。
+ * 传输层由 ucode `ubus` 模块直接完成，不再 fork nc/sh、不再写 /tmp
+ * 请求文件，也不再需要 8KB 行上限预检（ubus blob 上限 256KB 由后端
+ * 自行校验）。auth_key 仍按原约定塞进参数，后端校验逻辑不变。
  *
- * 收益（实机 status 页，普通模式冷启动）：单条调用的桥开销实测 17ms
- * （ucode 临时文件 + fork nc + rpcd 往返），一轮 25 条就是 400ms 以上；
- * 合并成一次只付一次。
- *
- * 这也是整个插件**唯一的阻塞点**，必须封顶：nc 用 busybox timeout 包住，
- * 超时后子进程被杀、管道关闭、read('line') 返回 null，把「永久阻塞」
- * 降级为「有限等待 + 明确错误」。
- *
- * 返回 { lines: [...], complete: bool, err: 错误对象|null }。
+ * 返回后端业务结果对象；连接失败/对象未注册时返回 null，由调用方
+ * 统一转成 no-reply 错误并打开熔断。
  */
-function rpcSendLines(payloads, budgetSec, gate) {
-	const tmp = '/tmp/mt5700-rpc-' + gate.rid + '.json';
-	/* 这个文件里带 authKey 与短信内容，必须：
-	 * 1) 0600 —— 默认的 0666&~umask 会让本机其他用户读到凭据；
-	 * 2) O_EXCL（模式串里的 'x'）—— 独占创建，不跟随符号链接。
-	 *    否则预先在 /tmp 放一个同名符号链接指向 /etc/config/xxx，
-	 *    'w' 的 O_TRUNC 会把目标文件截断。
-	 * 旧版 ucode 若不认 'x'/第三参，会静默忽略（不会抛错），行为退回改动前。 */
-	let f;
+let ubusConn = null;
+
+function ubusConnect() {
+	if (ubusConn != null) {
+		return ubusConn;
+	}
 	try {
-		f = fs.open(tmp, 'wx', 0600);
+		ubusConn = ubus.connect();
 	} catch (e) {
-		f = null;
+		ubusConn = null;
 	}
-	if (!f) {
-		/* 独占创建失败最常见的原因是上次异常退出留下的同名文件：
-		 * 清掉再独占创建一次，仍不退化成会跟随符号链接的 'w'。 */
-		try { fs.unlink(tmp); } catch (e2) { /* 不存在则忽略 */ }
-		try {
-			f = fs.open(tmp, 'wx', 0600);
-		} catch (e3) {
-			f = null;
-		}
-	}
-	if (!f) {
-		return { lines: [], complete: false, err: { success: false, error: '无法写临时文件' } };
-	}
-	/* 后端单行上限 MAX_RPC_LINE = 8192 字节（rpcserver.rs），超限会**直接断连**，
-	 * 在批量调用里表现为整批「超时/无应答」这种极难排查的故障。这里按序列化后的
-	 * 实际长度预检，给出明确错误。中文经 %J 转成 \uXXXX 会膨胀 6 倍，所以必须
-	 * 按序列化后的长度算，不能按原文长度算。
-	 * 注：length() 数的是字符；\uXXXX 转义后是纯 ASCII，字符数即字节数。
-	 * 若固件的 %J 直接输出 UTF-8，这里会低估字节数，但后端自身的上限仍兜底。 */
-	let body = '';
-	for (let i = 0; i < length(payloads); i++) {
-		let line = sprintf('%J', payloads[i]);
-		if (length(line) >= 8192) {
-			try { fs.unlink(tmp); } catch (e) { /* 清不掉不影响主流程 */ }
-			return { lines: [], complete: false, err: {
-				success: false,
-				error: '请求内容过长（单条 RPC 超过 8KB 上限），请缩短后重试',
-				cause: 'request-too-long'
-			} };
-		}
-		body += line + '\n';
-	}
-	f.write(body);
-	f.close();
-
-	/* 重定向目标加单引号包裹（纵深防御：rid 已过白名单，这里再挡一层
-	 * 意外引入的空白/元字符拼接问题），busybox sh 支持单引号。 */
-	let raw = gate.ncBin + " 127.0.0.1 " + gate.port + " < '" + tmp + "'";
-	if (gate.timeoutBin != '') {
-		raw = gate.timeoutBin + ' ' + budgetSec + ' ' + raw;
-	}
-
-	let p;
-	try {
-		p = fs.popen(raw, 'r');
-	} catch (e) {
-		try { fs.unlink(tmp); } catch (e2) { /* 清不掉不影响主流程 */ }
-		return { lines: [], complete: false, err: {
-			success: false, error: '无法连接 Rust 后端: ' + e.message, cause: 'spawn-failed'
-		} };
-	}
-	if (!p) {
-		try { fs.unlink(tmp); } catch (e2) { /* 清不掉不影响主流程 */ }
-		return { lines: [], complete: false, err: {
-			success: false, error: '无法连接 Rust 后端', cause: 'spawn-failed'
-		} };
-	}
-
-	let lines = [];
-	while (length(lines) < length(payloads)) {
-		let l = p.read('line');
-		if (l == null || l == '') {
-			break;
-		}
-		lines[length(lines)] = l;
-	}
-	p.close();
-	/* 用完即删，避免每次 RPC 都在 /tmp 留一个文件 */
-	try { fs.unlink(tmp); } catch (e) { /* 删不掉不影响主流程 */ }
-
-	return { lines: lines, complete: (length(lines) == length(payloads)), err: null };
+	return ubusConn;
 }
 
-/*
- * 把一行原始应答整形为前端契约对象，字段与改动前的单条接口完全一致。
- * 返回 null 表示「这一行没有应答」，由调用方补超时/无应答文案。
- */
-function shapeReply(line) {
-	if (line == null || line == '') {
+function ubusInvoke(method, params, authKey) {
+	let conn = ubusConnect();
+	if (conn == null) {
 		return null;
 	}
-	if (substr(line, 0, 1) != '{') {
-		return { success: false, error: 'Rust 后端应答异常: ' + substr(line, 0, 160), cause: 'bad-reply' };
+	let args = {};
+	if (params != null) {
+		let ks = keys(params);
+		for (let i = 0; i < length(ks); i++) {
+			args[ks[i]] = params[ks[i]];
+		}
+	}
+	if (authKey != '') {
+		args['auth_key'] = authKey;
 	}
 	try {
-		let resp = jsonParse(line);
-		if (resp.error) {
-			let msg = 'RPC 错误';
-			if (resp.error.message) {
-				msg = resp.error.message;
-			}
-			/* 字段搬运与理由见 backendErrorShape 的注释 */
-			return backendErrorShape(resp.error, msg);
+		let reply = conn.call('mt5700d', method, args);
+		if (reply == null) {
+			ubusConn = null;
+			return null;
 		}
-		/* 后端能正常应答业务请求：清除熔断标记，恢复正常服务。
-		 * 注意清标记放在「拿到合法应答」之后，而不是「端口在监听」时 ——
-		 * 端口监听但进程卡死（SIGSTOP）的场景正是我们要持续熔断的。 */
 		clearBackendDown();
-		if (resp.result) {
-			return resp.result;
-		}
-		return {};
+		return reply;
 	} catch (e) {
-		return { success: false, error: '解析应答失败: ' + e.message, cause: 'parse-failed' };
+		/* 连接失效（ubusd 重启/对象重建）后下次调用重新 connect */
+		ubusConn = null;
+		return null;
 	}
 }
 
@@ -1166,25 +929,17 @@ function rpcCall(method, params, timeoutSec) {
 		return gate.err;
 	}
 
-	const payload = { id: 1, method: method, params: params };
-	if (gate.authKey != '') {
-		payload.params.auth_key = gate.authKey;
+	/* timeoutSec 参数保留以兼容既有调用点；ubus 传输不接受超时，
+	 * 实际预算由后端方法自己的排队 + 执行上限决定。 */
+	let args = (params == null) ? {} : params;
+	if (getStr(args, '_rid') == null) {
+		args['_rid'] = gate.rid;
 	}
-
-	/* 预算说明：后端 AT 命令最长 8s 排队 + 2s 执行，RPC 服务端自身
-	 * 还留了 3s 余量（见 rpcserver.rs），故这里取 15s —— 比后端预算
-	 * 略大，保证「后端确实在干活」的请求不会被误杀，同时把最坏耗时
-	 * 从「不可控」压缩到 15s。 */
-	const budgetSec = (timeoutSec != null && timeoutSec > 0) ? timeoutSec : RPCCALL_TIMEOUT_SEC;
-	const sent = rpcSendLines([payload], budgetSec, gate);
-	if (sent.err != null) {
-		return sent.err;
+	let reply = ubusInvoke(method, args, gate.authKey);
+	if (reply == null) {
+		return noReplyReply(gate.port);
 	}
-	const shaped = shapeReply(sent.lines[0]);
-	if (shaped != null) {
-		return shaped;
-	}
-	return timeoutReply(gate.timeoutBin != '', budgetSec, gate.port);
+	return reply;
 }
 
 /* 取网络接口累计字节数（只读，不累加任何东西）。
@@ -1268,15 +1023,14 @@ return {
 		/*
 		 * 批量只读查询：一次 RPC 送达 N 条 AT 命令，按序执行、按序返回。
 		 *
-		 * 专治 status 页「一轮 25 条命令 = 25 次 ucode 临时文件 + 25 次 fork nc」。
-		 * 实机测得单条桥开销 17ms，一轮就是 400ms 以上的纯桥成本。
+		 * 专治 status 页一轮几十条 AT 命令的往返开销：旧实现每条一次临时文件 +
+		 * fork nc，现在整批一次 ubus 调用，由后端在同一 AT 通道内串行执行。
 		 *
-		 * 语义与逐条调用完全一致：后端在**同一条连接**上逐行处理（AT 通道仍然
-		 * 是单通道串行，互斥语义不变），每条命令的 success/data/error/cause
-		 * 原样透出并按 cmd 标注；任何一条失败都不影响其余命令。
+		 * 语义与逐条调用完全一致：AT 通道仍是单通道串行，互斥语义不变；
+		 * 每条命令的 success/data/error/cause 原样透出并按 cmd 标注，
+		 * 任何一条失败都不影响其余命令。
 		 *
-		 * 超时按**整批**计（BATCH_RPC_TIMEOUT_SEC），已到达的行照常返回，
-		 * 未到达的条目给 timeout 文案 —— 与逐条超时的结果一致。
+		 * 后端按整批预算返回；缺项由本层补 timeout 文案，与逐条超时结果一致。
 		 *
 		 * cmd 走字符串校验、不做拼接，杜绝 AT 注入；含 IMEI 写得动的命令
 		 * 依旧由后端 run_command 内部的既有校验拦截，这里不额外放行。
@@ -1293,36 +1047,34 @@ return {
 					return { success: false, error: '一次最多 ' + BATCH_MAX_CMDS + ' 条命令' };
 				}
 				let cmds = [];
-				let payloads = [];
 				for (let i = 0; i < length(list); i++) {
 					let c = list[i];
 					if (type(c) != 'string' || c == '') {
 						return { success: false, error: 'cmds 第 ' + (i + 1) + ' 项不是合法命令' };
 					}
 					cmds[length(cmds)] = c;
-					payloads[length(payloads)] = { id: i + 1, method: 'at', params: { cmd: c } };
 				}
 
 				const gate = rpcGate(a);
 				if (gate.err != null) {
 					return gate.err;
 				}
-				if (gate.authKey != '') {
-					for (let i = 0; i < length(payloads); i++) {
-						payloads[i].params.auth_key = gate.authKey;
-					}
+
+				let reply = ubusInvoke('batch', { cmds: cmds, _rid: gate.rid }, gate.authKey);
+				if (reply == null) {
+					return noReplyReply(gate.port);
+				}
+				if (reply.success != true) {
+					return reply;
 				}
 
-				const sent = rpcSendLines(payloads, BATCH_RPC_TIMEOUT_SEC, gate);
-				if (sent.err != null) {
-					return sent.err;
-				}
-
+				let got = reply.items;
 				let items = [];
 				for (let i = 0; i < length(cmds); i++) {
-					let one = shapeReply(sent.lines[i]);
+					let one = (got != null && i < length(got)) ? got[i] : null;
 					if (one == null) {
-						one = timeoutReply(gate.timeoutBin != '', BATCH_RPC_TIMEOUT_SEC, gate.port);
+						one = { success: false, cause: 'timeout',
+							error: 'Rust 后端未返回第 ' + (i + 1) + ' 条命令的结果' };
 					}
 					one.cmd = cmds[i];
 					items[length(items)] = one;

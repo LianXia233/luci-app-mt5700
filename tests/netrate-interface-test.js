@@ -37,8 +37,8 @@ for (const stale of ['function detectModemDevice(', 'function ifaceNetdev(',
 }
 /* ucode 声明顺序：被调函数必须文本上先声明。 */
 const order = [
-	'function readCounter(', 'function netdevUsable(', 'function uciValueTokens(',
-	'function uciShowText(', 'function zoneIfaces(', 'function networkDevices(',
+	'function readCounter(', 'function netdevUsable(', 'function optionTokens(',
+	'function sectionName(', 'function zoneIfaces(', 'function networkDevices(',
 	'function resolveNetdev(', 'function isLanSide(', 'function boundOutsideLan(',
 	'function usageSource(', 'function detectWanDevice('
 ];
@@ -78,7 +78,7 @@ const REAL_NET = {
 
 function runCase(cfg) {
 	const config = Object.assign({}, cfg.firewall || {}, cfg.network || {});
-	const lines = uciShowLines(config);
+	config['mt5700d.config.usage_source'] = cfg.source || 'netdev';
 	const calls = [];
 	const context = {
 		/* ucode 内建函数等价桩 */
@@ -117,23 +117,36 @@ function runCase(cfg) {
 					read: function () { return String(cfg.counters[m[1]]) + '\n'; },
 					close: function () { }
 				};
-			},
-			popen: function (cmd) {
-				const text = String(cmd);
-				let out;
-				if (text.includes('uci -q get mt5700d.config.usage_source')) {
-					out = [cfg.source || 'netdev'];
-				} else if (text.includes('uci -q show firewall')) {
-					out = lines.filter(function (l) { return l.startsWith('firewall.'); });
-				} else if (text.includes('uci -q show network')) {
-					out = lines.filter(function (l) { return l.startsWith('network.'); });
-				} else {
-					throw new Error('未预期的 popen 命令: ' + text);
-				}
-				let i = 0;
+			}
+		},
+		/* 与 ucode-mod-uci 的 cursor() 最小等价桩：get_all 返回按 section
+		 * 分组的对象，section 带 .name/.type 元数据。 */
+		uci: {
+			cursor: function () {
+				function plain(v) { return Array.isArray(v) ? v[0] : String(v).replace(/^'|'$/g, ''); }
 				return {
-					read: function () { return i < out.length ? out[i++] + '\n' : null; },
-					close: function () { }
+					get: function (pkg, sec, opt) {
+						const v = config[pkg + '.' + sec + '.' + opt];
+						return v == null ? null : plain(v);
+					},
+					get_all: function (pkg) {
+						const out = {};
+						Object.keys(config).forEach(function (key) {
+							if (!key.startsWith(pkg + '.')) return;
+							const rest = key.slice(pkg.length + 1);
+							const dot = rest.indexOf('.');
+							if (dot < 0) return;
+							const sec = rest.slice(0, dot);
+							const opt = rest.slice(dot + 1);
+							if (!out[sec]) {
+								out[sec] = { '.name': sec, '.type': '' };
+								const m = /^@([^[]+)\[/.exec(sec);
+								if (m) out[sec]['.type'] = m[1];
+							}
+							out[sec][opt] = config[key];
+						});
+						return out;
+					}
 				};
 			}
 		}

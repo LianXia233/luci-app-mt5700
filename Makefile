@@ -5,10 +5,9 @@ LUCI_TITLE:=LuCI support for mt5700d (MT5700M 5G modem)
 # 不在 LUCI_DEPENDS 里声明 rpcd/ucode/usbutils：luci-base 已依赖 rpcd+ucode；
 # usbutils 仅 init.d 可选探测，SDK 内硬依赖会拖 libusb 编译失败。
 #
-# 关于 nc：前端到后端的 RPC 由 rpcd ucode 插件 mt5700.uc 经 `nc 127.0.0.1 <port>`
-# 打通（ucode 的 fs 无 socket 能力）。nc 由 busybox 提供，是否编译进固件取决于
-# 各固件的 busybox 配置，无法用一个包依赖强行保证——因此这里不声明 netcat
-# （它与 busybox 的 /usr/bin/nc 会冲突），改由 mt5700.uc 运行时探测并给出可诊断的报错。
+# 关于 RPC 传输：rpcd ucode 插件 mt5700.uc 通过进程内 `ubus` 模块直调后端
+# 对象 mt5700d，不再依赖 nc / busybox timeout / /tmp 请求文件。luci-base 已
+# 依赖 ucode-mod-ubus 与 ucode-mod-uci，因此这里无需额外声明。
 LUCI_DEPENDS:=
 # 包内含架构相关二进制，不能是 all；置空让 package.mk 按板级架构打包
 LUCI_PKGARCH:=

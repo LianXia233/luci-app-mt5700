@@ -878,3 +878,27 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - `uci-defaults` 的 enable/断言/退出码逻辑保持原样，确保 enable 失败仍会保留脚本重试。
 
 **验证**：`cargo test --locked` **606 passed / 0 failed / 2 ignored**（+3）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿；伪 `MT5700_UCI_DIR` 下 `--init-defaults` 实测已有配置字节不变、空目录生成最小配置且退出 0。**未验证**：真实全新安装（conffile 是否落地）、overlay 只读/磁盘满、`/rom` 不存在、旧版升级后 `.apk-new` 与 init-defaults 的先后，归 Task 19。Task 14 保持 `in_progress`。
+
+### 14.16 Task 15：rpcd ucode RPC 改走进程内 ubus（2026-12-10）
+
+**结论**：`root/usr/share/rpcd/ucode/mt5700.uc` 不再 fork `nc`/`sh`、不再写 `/tmp` 请求文件；单条 RPC 与 batch 均经 ucode `ubus` 模块直调后端对象 `mt5700d`。RPC 方法名、参数、返回字段与旧 TCP 通道一致。
+
+**代码落点**
+
+1. `require('ubus')` + `ubusConnect()` / `ubusInvoke()`：
+   - 连接惰性建立，调用失败或 `ubusd` 重启后置空，下次重新 `connect()`。
+   - `auth_key` 仍按原约定从 `mt5700d.config.websocket_auth_key` 读取并注入参数；`_rid` 缺失时用门禁生成的唯一号补齐。
+   - 返回值就是后端业务结果，不再经过 `shapeReply` / `jsonParse`。
+2. `rpcCall`：只保留 `rpcGate`（熔断窗口、`/proc/net/tcp` 端口预检、rid）与一次 `ubusInvoke`；无应答统一 `noReplyReply` 并写熔断标记。`timeoutSec` 参数保留兼容调用点，实际预算由后端方法控制。
+3. `batch`：把 `cmds` 数组直接交给后端 `mt5700d.batch`，逐项补 `cmd` 字段；缺项给 `cause:'timeout'` 的明确错误，不再解析 TCP 行。
+4. UCI：`zoneIfaces` / `networkDevices` / `usageSource` 全部改 `uci.cursor()`；`get_all` 的 section 对象用 `.type`/`.name`/列表数组，删除 `uciShowText`/`uciValueTokens` 文本解析。
+5. sysfs：`detectUsbNetdev` 用 `fs.lsdir('/sys/class/net')` + `fs.readlink`；`usbCall` 用 `fs.lsdir('/sys/bus/usb/devices')` + `fs.readfile`，删除 `findBinary`/`findTimeoutBin`/`findNcBin` 与全部 `/bin/sh -c` 拼接。
+6. 健康检查保留 `/proc/net/tcp` 直读（端口未监听即快速失败），不改为额外 ubus 探测；熔断 TTL 仍 15s。
+
+**与旧实现的差异**
+
+- 传输层由「临时文件 + nc + busybox timeout」变为进程内 ubus：少一次 fork、少一次 `/tmp` 写入，也不再受 8KB 行上限约束（后端 blob 上限 256KB 仍在）。
+- ubus 调用本身没有超时参数；单请求最坏耗时改由后端各方法的排队/执行预算封顶。并发风暴仍由 15s 熔断标记兜底。
+- 前端契约不变：`success`/`error`/`cause`/`data` 等字段仍由后端原样透出；`no-nc` 这一历史错误码不再产生，前端现有 `cause` 分类继续兼容。
+
+**验证**：`grep` 统计 `fs.popen(nc`、`fs.popen(uci`、`/bin/sh -c` 均为 0，`fs.popen` 总出现 0；`static-check` 5 项通过；`ucode-decl-order` 31 个顶层函数 0 处前置引用；34 个 Node 测试全绿（`netrate-interface-test` 改用 uci cursor 桩，18 项通过；`hfreq-multicarrier-test` 86/86）。**未验证**：目标固件 `ucode-mod-ubus` 是否随 `luci-base` 安装、rpcd 进程内 `require('ubus')` 的实机行为、ubus 对象注册前后的冷启动窗口、batch/短信在真实模组上的端到端结果，统一归 Task 19。

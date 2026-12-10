@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -246,6 +246,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`mt5700.uc` 中 `fs.popen(nc`、`fs.popen(uci`、`/bin/sh -c` 业务出现次数为 0。证据：grep。
   - rule：全部 RPC 方法行为与重构前一致（前端回归 + mock-modem e2e）。证据：回归。
 - **依赖**：Task 7（后端 ubus 对象）、Task 1 确认 ucode 模块语法。
+- **完成情况**：已完成（2026-12-10，提交见分支日志）。`mt5700.uc` 单条/批量 RPC 均改 `ubus.call('mt5700d', …)`，删除 `fs.popen`、`findNcBin`/`findTimeoutBin`/`findBinary`、`/tmp` 请求文件与 8KB 行预检；UCI 读取改 `ucode-mod-uci` cursor（`zoneIfaces`/`networkDevices`/`usageSource`）；`detectUsbNetdev`/`usbCall` 改 `fs.lsdir`+`readlink`/`readfile`，不再拼 `/bin/sh -c`；保留 `/proc/net/tcp` 端口预检与 15s 熔断。`auth_key`/`_rid` 注入与 RPC 方法契约不变。验证：TR grep 三项均 0（`fs.popen` 总出现 0）、static-check 5 项、ucode 声明顺序 31 函数 0 前置引用、34 个 Node 测试全绿、`netrate-interface-test` 18 项、`hfreq-multicarrier-test` 86/86。**未验证**：目标固件 `ucode-mod-ubus`、rpcd 进程内 `require('ubus')`、冷启动窗口与真实模组端到端，归 Task 19。Task 15 保持 `in_progress`。
 
 ## Task 16: 包管理器钩子调整
 
@@ -319,7 +320,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 12 hotplug 变薄 | in_progress（代码/等价环境验证完成；拔插实机回归随 Task 19） | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | in_progress（代码/等价环境验证完成；旧版升级实机对照随 Task 19） | high | 11,3 |
 | 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
-| 15 ucode 重写 | pending | high | 7,1 |
+| 15 ucode 重写 | in_progress（代码/等价环境验证完成；ubus/模组端到端随 Task 19） | high | 7,1 |
 | 16 包钩子 | pending | medium | 13,14 |
 | 17 测试/门禁同步 | pending | high | 贯穿 |
 | 18 交叉编译打包 | pending | high | 2–16 |

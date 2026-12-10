@@ -32,7 +32,7 @@ const src = fs.readFileSync(UC, 'utf8');
  * （parseStr 的 `if (ch() == '}')` 就是一例）。这里用后置锚点：
  * jsonParse 之后紧跟的是共享工具注释块（`/*\n * 共享工具`）。 */
 const start = src.indexOf('function jsonParse(s) {');
-const end = src.indexOf('\n/*\n * 共享工具', start);
+const end = src.indexOf('\n/*\n * RPC 传输已改为', start);
 if (start < 0 || end < 0) {
 	console.error('无法从 mt5700.uc 抽取 jsonParse（锚点变了？）');
 	process.exit(1);
