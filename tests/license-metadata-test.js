@@ -163,7 +163,9 @@ assert.match(notices, /cargo-deny/);
 assert.match(notices, /cargo-about/);
 assert.match(notices, /webpki-roots.*0\.26\.11.*1\.0\.9.*CDLA-Permissive-2\.0/s);
 assert.match(notices, /CDLA-Permissive-2\.0\.txt/);
-assert.match(notices, /ws.*8\.21\.3.*MIT/s);
+const wsVersion = packageLock.packages['node_modules/ws'].version;
+assert.match(notices, new RegExp(`ws.*${wsVersion.replace(/\./g, '\\.')}.*MIT`, 's'),
+  'THIRD-PARTY-NOTICES must match the locked ws version');
 assert.match(notices, /mock-modem.*ISC/s);
 assert.match(notices, /不构成.*授权/);
 assert.doesNotMatch(notices, /131 个 package 条目/,
@@ -175,7 +177,8 @@ assert.equal(packageLock.lockfileVersion, 3,
   'mock-modem lockfile must use a supported lockfile format');
 assert.equal(packageLock.packages[''].license, 'ISC',
   'mock-modem root lock entry must retain ISC');
-assert.equal(packageLock.packages['node_modules/ws'].version, '8.21.3',
+assert.equal(packageLock.packages['node_modules/ws'].version,
+  packageJson.dependencies.ws.replace(/^\^/, ''),
   'ws must be pinned by the npm lockfile');
 assert.equal(packageLock.packages['node_modules/ws'].license, 'MIT',
   'ws license must be recorded from the locked package metadata');
