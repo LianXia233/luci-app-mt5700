@@ -942,3 +942,33 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 本机未安装 `shellcheck`/`cargo-deny`，对应 job 交由 CI；本地可跑的是 `sh -n`、`cargo test`、`cargo clippy`、Node/static-check。
 
 **验证**：36 个 `tests/*-test.js` 全绿；static-check 5 项；ucode 声明顺序 31 函数 0 前置引用；Rust 606 passed / 0 failed / 2 ignored；clippy 零告警；四个包钩子 `sh -n` 通过。**未验证**：GitHub Actions 的 shellcheck/cargo-deny/e2e 结果与 Node 24 action 运行时，归 Task 18/19。
+
+### 14.19 Task 18：aarch64 SDK 交叉编译与打包验证（2026-12-11）
+
+**结论**：24.10.8 / mediatek-filogic / `aarch64_cortex-a53` 实跑 SDK 构建 rc=0，产出可安装 IPK，包内后端为 aarch64 静态 ELF，运行组件已按系统既有包声明。APK 分支与真机安装仍待验证。
+
+**构建事实**
+
+| 项 | 值 |
+| --- | --- |
+| SDK | `openwrt-sdk-24.10.8-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64` |
+| Rust | 1.98.0 + `aarch64-unknown-linux-musl`（`--locked`） |
+| 链接器 | zig 0.13.0（`zig cc -target aarch64-linux-musl`，过滤 `--fix-cortex-a53-843419`） |
+| 产物 | `luci-app-mt5700_2.1.3-r1_aarch64_cortex-a53.ipk` 2.68 MB；i18n 包 1.2 KB |
+| 包内二进制 | `usr/bin/mt5700d` 3.08 MB，`ELF 64-bit LSB executable, ARM aarch64, statically linked` |
+| ARCH.txt | `MATCH=yes`，board=mediatek/filogic |
+
+**Depends 变更**
+
+`libc` → `libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`。都是设备侧既有组件，只落 control，不引入编译依赖；UCI/ubus 仍为纯 Rust 实现，未新增 libuci/libubus 链接。
+
+刻意不写 `+kmod-usb-serial(-option)`：`+kmod-*` 会让 buildroot 在 SDK 里真的编译内核模块树（实测连带拉起 `kmod-crypto-hw-safexcel`、`kmod-crypto-lib-chacha20poly1305` 等），构建时间与失败面同时放大。串口驱动由固件自带，包内只做 `new_id` 绑定。
+
+**构建链路修正**
+
+1. `sdk-build.sh` 拷包改用 tar 并 `--exclude=src/rust/target`：本地/CI 工作区里那份 cargo 产物常为数 GB、十几万文件，`cp -r` 后 buildroot 的包 hash（`find|xargs|mkhash`）会长时间无输出挂住，看起来像「构建卡死」。
+2. 产物定位由 `-name mt5700d` 改为 `-path '*/usr/bin/mt5700d'`：包内 `etc/config/mt5700d` 同名，先命中就会把文本配置当二进制做 ELF 判定，必然误报「宿主架构兜底」。
+3. 新增 `MT5700_SDK_DIR`（预解压 SDK 根目录），本地无 `/builder` 时可跑完整构建；CI 仍走 `/builder`，行为不变。
+4. `src/Makefile`：`CARGO_TARGET_DIR` 由 `src/target/<fmt>` 移到 `src/../target/<fmt>`，任何「整份拷贝 src/」的动作都不会把它带进包源码树；`cargo build` 增加 `--locked`。
+
+**未验证**：25.12 的 APK 产物（需要 apk-tools 容器）、CI 四矩阵远端 job、真机 `opkg install` 后的服务启动与业务回归（Task 19）。

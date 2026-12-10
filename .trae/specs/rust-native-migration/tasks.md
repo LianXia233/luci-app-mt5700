@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 代码与本地门禁完成（2026-12-10），CI 远端结果随 Task 18/19；Task 18 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 代码与本地门禁完成（2026-12-10），CI 远端结果随 Task 18/19；Task 18 构建面完成（2026-12-11，24.10.8/filogic 实跑 rc=0，aarch64 IPK 与 Depends 校验通过），APK 分支与真机安装随 Task 19。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -280,6 +280,13 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：SDK 交叉编译 rc=0；APK/IPK 生成；设备安装成功且服务启动。证据：构建+安装日志。
 - **依赖**：Task 2–Task 16 基本完成。
+- **完成情况**：构建面已完成（2026-12-11，24.10.8 / mediatek-filogic / aarch64_cortex-a53 实跑，rc=0）。
+  - SDK 交叉编译：Rust 1.98.0 + `aarch64-unknown-linux-musl` + zig 0.13 链接器，`make package/luci-app-mt5700/compile` 退出 0，产物 `bin/packages/aarch64_cortex-a53/base/luci-app-mt5700_2.1.3-r1_aarch64_cortex-a53.ipk`（2.68 MB）。
+  - 产物校验：包内 `usr/bin/mt5700d` 为 `ELF 64-bit LSB executable, ARM aarch64, statically linked`（3.08 MB），`ARCH.txt` 记录 `MATCH=yes`；i18n 包 `luci-i18n-mt5700-zh-cn_*.ipk` 同步产出。
+  - 运行依赖：`control` 的 `Depends` 由 `libc` 变为 `libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`，全部是系统既有组件，未新增任何链接库依赖（UCI/ubus 仍为纯 Rust）。
+  - 构建脚本修正：`sdk-build.sh` 拷包时排除 `src/rust/target`（此前会把数 GB cargo 产物带进 buildroot，包 hash 长时间挂死）；产物定位限定 `*/usr/bin/mt5700d`（同名 UCI 配置 `etc/config/mt5700d` 会先被命中，ELF 架构闸门误判）；新增 `MT5700_SDK_DIR` 供本地用预解压 SDK。`src/Makefile` 的 `CARGO_TARGET_DIR` 移到 `src/` 同级、`cargo build` 加 `--locked`。
+  - 明确不声明 `+kmod-usb-serial*`：`+kmod-*` 会触发 SDK 编译整棵内核模块树（实测拉起 `kmod-crypto-hw-safexcel` 等），停在「声明组件」而不扩大构建面。
+  - **未验证**：APK（25.12 apk-tools 容器）格式产物、CI 四个矩阵 job 远端结果、真机安装与服务启动 —— 归 Task 19 及 CI 推送后核对。
 
 ## Task 19: 实机回归验证
 
@@ -325,6 +332,6 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 15 ucode 重写 | in_progress（代码/等价环境验证完成；ubus/模组端到端随 Task 19） | high | 7,1 |
 | 16 包钩子 | in_progress（代码/等价环境验证完成；真实安装顺序随 Task 19） | medium | 13,14 |
 | 17 测试/门禁同步 | in_progress（本地门禁完成；CI 远端待 Task 18/19） | high | 贯穿 |
-| 18 交叉编译打包 | pending | high | 2–16 |
+| 18 交叉编译打包 | completed（构建面：aarch64 IPK rc=0；APK/真机随 Task 19） | high | 2–16 |
 | 19 实机回归 | pending | high | 18 |
 | 20 最终审计报告 | pending | high | 1–19 |

@@ -382,7 +382,9 @@ make package/luci-app-mt5700/compile V=s
 # 所以不能找 src/target/.../release/mt5700d，改找 .pkgdir 里的安装文件
 # mt5700d（这正是 install 步骤 cp 的产物，也对应包内路径 usr/bin/mt5700d）。
 BIN_PATH=""
-BIN_PATH=$(find build_dir -type f -name 'mt5700d' -print -quit 2>/dev/null)
+# 必须限定 usr/bin/mt5700d：包里的 UCI 默认配置也叫 mt5700d（etc/config/mt5700d），
+# 只按文件名找会先命中那份文本文件，后面的 ELF 架构核对必然误判为「宿主架构兜底」。
+BIN_PATH=$(find build_dir -type f -path '*/usr/bin/mt5700d' -print -quit 2>/dev/null)
 [ -n "$BIN_PATH" ] || {
 	echo "ERROR: 未找到打包产物 mt5700d"
 	echo "--- 全盘搜索 mt5700d* ---"
