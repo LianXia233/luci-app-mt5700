@@ -856,3 +856,25 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 旧服务停止不再执行 `/etc/init.d/at-webserver stop`（避免再依赖旧脚本），改为 procd service delete + 按进程名 SIGTERM + 删文件。
 
 **验证**：`cargo test --locked` **603 passed / 0 failed / 2 ignored**（+7：备份恢复、目标存在不覆盖、短信/用量幂等、防火墙按名删除、旧文件清理、版本标记跳过、失败回滚）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿；mock e2e 38/41（仍为 3 个短信时序用例，非回归）。全仓 grep 两个旧脚本名只剩历史注释/文档说明。**未验证**：真实旧版包升级路径（preinst 备份 → 解包 → postinst 调二进制）、apk `.apk-new` 合并、迁移中断重试/人工回滚、旧 `at-webserver` 实际占用串口的清理，归 Task 19。Task 13 保持 `in_progress`。
+
+### 14.15 Task 14：uci-defaults 默认配置迁入 Rust（2026-12-10）
+
+**结论**：默认配置仍以包内 `root/etc/config/mt5700d` 为单一来源（完整默认值随包安装），Rust 只负责异常兜底；`uci-defaults` 不再直接 `uci set/commit` 业务配置。
+
+**代码落点**
+
+1. `src/rust/src/migrate.rs`：新增 `init_defaults` / `init_defaults_with`：
+   - 目标存在且含 `config` 段 → 直接返回，绝不覆盖用户配置。
+   - 目标不存在 → 优先从 `/rom/etc/config/mt5700d` 复制整份默认；`/rom` 也没有时写最小 `config mt5700d 'config'` + `enabled=1`。
+   - 目标存在但缺 `config` 段 → `Uci::add_section("mt5700d.config","config")` + commit，保留其它段。
+   - `MT5700_UCI_DIR` 可覆盖目标目录，便于离线测试；生产默认 `/etc/config`。
+2. `src/main.rs` / `src/poststart.rs`：CLI 白名单新增 `init-defaults`，同步入口转 `migrate::init_defaults`。
+3. `root/etc/uci-defaults/mt5700d`：删除 `uci -q get mt5700d.config` 与 `uci -q set/commit` 兜底，改为「二进制存在则 `--init-defaults`」；二进制缺失时记日志并 `exit 1` 保留脚本重试。末尾 `ensure_interfaces` 由调 init.d 改为直接 `mt5700d --ensure-interfaces`。迁移调用仍排在初始化之前，避免先建新空配置导致旧 `at-webserver` 无法搬迁。
+
+**与 Shell 的差异**
+
+- 原 Shell 在配置缺失时只写 `mt5700d.config=config`，不会恢复完整默认；新实现先尝试 `/rom` 整份恢复，失败才退回同样的最小段。这是增强，不改变「已有配置不动」的语义。
+- 原 Shell 用 `uci` 命令行；新实现走 Uci 模块，commit 不 rename（遵守既有约束）。
+- `uci-defaults` 的 enable/断言/退出码逻辑保持原样，确保 enable 失败仍会保留脚本重试。
+
+**验证**：`cargo test --locked` **606 passed / 0 failed / 2 ignored**（+3）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿；伪 `MT5700_UCI_DIR` 下 `--init-defaults` 实测已有配置字节不变、空目录生成最小配置且退出 0。**未验证**：真实全新安装（conffile 是否落地）、overlay 只读/磁盘满、`/rom` 不存在、旧版升级后 `.apk-new` 与 init-defaults 的先后，归 Task 19。Task 14 保持 `in_progress`。

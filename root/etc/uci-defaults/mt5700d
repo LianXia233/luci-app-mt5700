@@ -17,11 +17,13 @@ if [ -x /usr/bin/mt5700d ]; then
 	/usr/bin/mt5700d --migrate-legacy >/dev/null 2>&1 || true
 fi
 
-# 首次安装时确保默认配置存在（config 文件已随包分发，这里做防御性初始化）
-uci -q get mt5700d.config >/dev/null || {
-	uci -q set mt5700d.config=config
-	uci -q commit mt5700d
-}
+# 首次安装时确保默认配置存在（完整默认值随包分发；后端只处理被删/缺 config 段）。
+if [ -x /usr/bin/mt5700d ]; then
+	/usr/bin/mt5700d --init-defaults >/dev/null 2>&1 || true
+else
+	logger -t mt5700d "警告：/usr/bin/mt5700d 缺失，无法初始化默认配置"
+	exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 注册开机自启（关键，缺失会导致服务永远不启动）
@@ -74,8 +76,8 @@ fi
 # 等网口枚举后自动补上 device —— 所以这里不需要等硬件就绪。
 # 失败不影响脚本成功返回，避免因为模组缺席让 uci-defaults 反复重试。
 # ---------------------------------------------------------------------------
-if [ -x /etc/init.d/mt5700d ]; then
-	/etc/init.d/mt5700d ensure_interfaces 2>/dev/null || true
+if [ -x /usr/bin/mt5700d ]; then
+	/usr/bin/mt5700d --ensure-interfaces >/dev/null 2>&1 || true
 fi
 
 exit 0

@@ -114,6 +114,7 @@ const CLI_ACTIONS: &[&str] = &[
     "hotplug-usb",
     "hotplug-iface",
     "migrate-legacy",
+    "init-defaults",
 ];
 
 fn cli_request(args: &[String]) -> Option<(String, Option<String>)> {

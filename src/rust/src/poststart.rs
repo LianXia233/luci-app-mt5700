@@ -377,6 +377,7 @@ pub fn run_action(action: &str, flag: Option<&str>) -> Result<(), String> {
 		"hotplug-usb" => hotplug_usb(),
 		"hotplug-iface" => hotplug_iface(),
 		"migrate-legacy" => crate::migrate::run(),
+		"init-defaults" => crate::migrate::init_defaults(),
 		other => Err(format!("未知的 init.d 动作: {other}")),
 	}
 }

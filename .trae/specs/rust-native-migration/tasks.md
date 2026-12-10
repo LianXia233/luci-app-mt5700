@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -230,6 +230,11 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：全新安装生成的 `/etc/config/mt5700d` 与当前默认值逐字段一致。证据：diff。
   - rule：不覆盖已有用户配置。证据：存在配置时不变。
 - **依赖**：Task 3。
+- **完成情况**：代码与等价环境验证完成（2026-12-10），全新安装与 overlay 恢复场景随 Task 19，状态保持 `in_progress`。
+  - 默认配置仍由包内 `root/etc/config/mt5700d` 提供（完整字段与当前默认值一致，不在 Rust 里重复一份模板，避免两处漂移）。
+  - 新增 `migrate::init_defaults` 与 `mt5700d --init-defaults`：配置存在且含 `config` 段时原样返回；文件被删时优先从 `/rom/etc/config/mt5700d` 恢复整份默认，缺失只写最小 `config` 段；文件存在但缺 `config` 段时用 UCI 追加段并 commit，不丢其它段。
+  - `root/etc/uci-defaults/mt5700d` 删除 `uci -q get/set/commit` 业务，只保留「二进制存在则调 `--init-defaults`」、开机自启注册与结果断言，以及 `--ensure-interfaces` 转发；迁移仍排在其前，避免先建新空配置导致旧配置无法搬迁。
+  验证：Linux `cargo test --locked` **606 passed / 0 failed / 2 ignored**（Task 13 基线 603，+3：保留既有配置、`/rom` 恢复与最小兜底、补建 config 段不丢其它段）；clippy 零告警；static-check 5 项；34 个 Node 测试全绿；伪 `MT5700_UCI_DIR` 下 CLI 实测「已有配置不变」「空目录写最小配置」。**未验证**：真实全新安装、overlay 只读/满盘、`/rom` 副本不存在时的最小兜底，归 Task 19。
 
 ## Task 15: Ucode RPC 重写（消除 fs.popen 业务调用）
 
@@ -313,7 +318,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 11 init.d 业务迁移 | in_progress（代码/等价环境验证完成；冷启动与 service 回归随 Task 19） | high | 2–10 |
 | 12 hotplug 变薄 | in_progress（代码/等价环境验证完成；拔插实机回归随 Task 19） | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | in_progress（代码/等价环境验证完成；旧版升级实机对照随 Task 19） | high | 11,3 |
-| 14 uci-defaults | pending | medium | 3 |
+| 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
 | 15 ucode 重写 | pending | high | 7,1 |
 | 16 包钩子 | pending | medium | 13,14 |
 | 17 测试/门禁同步 | pending | high | 贯穿 |

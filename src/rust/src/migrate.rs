@@ -13,7 +13,7 @@
 //! 全部是同步文件/进程操作，由 `mt5700d --migrate-legacy` 在
 //! `spawn_blocking` 内执行；单步失败只记日志，不阻断安装/开机。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::log_info;
@@ -33,6 +33,51 @@ const USAGE: &str = "etc/mt5700d-usage.json";
 const MARKER: &str = "etc/mt5700d/migrate-state";
 const MARKER_VERSION: &str = "version=2";
 const LEGACY_RULES: &[&str] = &["at_webserver_wan_block", "at_webserver_wan_allow"];
+
+/// 包内已 ship 的默认配置；运行期只处理「被删/被清空」的异常，正常安装不重写。
+const CONFIG_ROM: &str = "/rom/etc/config/mt5700d";
+const DEFAULT_MIN: &str = "config mt5700d 'config'\n\toption enabled '1'\n";
+
+/// 默认配置兜底：对应 `uci-defaults` 里原来的 `uci set mt5700d.config=config`。
+///
+/// 正常安装由包内 conffile 提供完整默认值，本函数只在配置被删/没有 `config`
+/// 段时介入：优先从只读根恢复整份默认文件，再退回最小段，绝不覆盖已有配置。
+pub fn init_defaults() -> Result<(), String> {
+	let mut uci = Uci::new()?;
+	// 测试/离线环境可把配置目录指到临时位置；生产走 /etc/config。
+	let target = std::env::var_os("MT5700_UCI_DIR")
+		.map(PathBuf::from)
+		.unwrap_or_else(|| PathBuf::from("/etc/config"))
+		.join("mt5700d");
+	init_defaults_with(&mut uci, &target, Path::new(CONFIG_ROM))
+}
+
+fn init_defaults_with(uci: &mut Uci, target: &Path, rom: &Path) -> Result<(), String> {
+	if !target.exists() {
+		if let Some(parent) = target.parent() {
+			std::fs::create_dir_all(parent)
+				.map_err(|e| format!("创建 {} 失败: {e}", parent.display()))?;
+		}
+		if rom.is_file() {
+			std::fs::copy(rom, target)
+				.map_err(|e| format!("从 {} 恢复默认配置失败: {e}", rom.display()))?;
+			log_info!("初始化: 已从只读根恢复默认配置");
+		} else {
+			std::fs::write(target, DEFAULT_MIN)
+				.map_err(|e| format!("写入默认配置失败: {e}"))?;
+			log_info!("初始化: 已写入最小默认配置（完整默认值随包提供）");
+		}
+		return Ok(());
+	}
+
+	if uci.show("mt5700d")?.section("config").is_some() {
+		return Ok(());
+	}
+	uci.add_section("mt5700d.config", "config")?;
+	uci.commit("mt5700d")?;
+	log_info!("初始化: 已补建 mt5700d config 段");
+	Ok(())
+}
 
 /// 生产入口。
 pub fn run() -> Result<(), String> {
@@ -289,6 +334,46 @@ mod tests {
 			"hello",
 			"重复执行不得覆盖已迁移数据"
 		);
+	}
+
+	#[test]
+	fn init_defaults_keeps_existing_config() {
+		let tmp = TempDir::new().unwrap();
+		write(tmp.path(), "mt5700d", "config mt5700d 'config'\n\toption enabled '1'\n");
+		let mut uci = Uci::open(Some(tmp.path())).unwrap();
+		init_defaults_with(&mut uci, &tmp.join("mt5700d"), &tmp.join("missing-rom")).unwrap();
+		assert_eq!(
+			std::fs::read_to_string(tmp.join("mt5700d")).unwrap(),
+			"config mt5700d 'config'\n\toption enabled '1'\n"
+		);
+	}
+
+	#[test]
+	fn init_defaults_restores_from_rom_or_minimal() {
+		let tmp = TempDir::new().unwrap();
+		write(tmp.path(), "rom/etc/config/mt5700d", "config mt5700d 'config'\n\toption enabled '0'\n");
+		let target = tmp.path().join("etc/config/mt5700d");
+		let mut uci = Uci::open(Some(tmp.path())).unwrap();
+		init_defaults_with(&mut uci, &target, &tmp.join("rom/etc/config/mt5700d")).unwrap();
+		assert!(std::fs::read_to_string(&target).unwrap().contains("enabled '0'"));
+
+		let tmp2 = TempDir::new().unwrap();
+		let target2 = tmp2.path().join("etc/config/mt5700d");
+		let mut uci2 = Uci::open(Some(tmp2.path())).unwrap();
+		init_defaults_with(&mut uci2, &target2, &tmp2.join("missing-rom")).unwrap();
+		assert!(std::fs::read_to_string(&target2).unwrap().contains("enabled '1'"));
+	}
+
+	#[test]
+	fn init_defaults_adds_missing_config_section_without_touching_others() {
+		let tmp = TempDir::new().unwrap();
+		write(tmp.path(), "mt5700d", "config other 'x'\n\toption a '1'\n");
+		let mut uci = Uci::open(Some(tmp.path())).unwrap();
+		init_defaults_with(&mut uci, &tmp.join("mt5700d"), &tmp.join("missing-rom")).unwrap();
+		let text = std::fs::read_to_string(tmp.join("mt5700d")).unwrap();
+		assert!(text.contains("config other 'x'"), "不得丢弃既有段: {text}");
+		let mut check = Uci::open(Some(tmp.path())).unwrap();
+		assert!(check.show("mt5700d").unwrap().section("config").is_some());
 	}
 
 	#[test]
