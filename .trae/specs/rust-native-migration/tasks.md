@@ -298,6 +298,8 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：全部功能项通过，与重构前行为无回归。证据：回归记录。
   - rubric：长跑稳定性（0-2，阈值≥1.5）：连续运行无崩溃/泄漏/高频日志。证据：长跑日志。
 - **依赖**：Task 18。需用户授权实机部署写入（当前仅只读）。
+- **状态**：`blocked`（2026-12-11）。原因：无授权设备的写入权限；本机也装不到 `qemu-user`（apt 源无该包，无 binfmt），无法在 x86 宿主上执行 aarch64 包内二进制做等价验证。**不伪造实机结论**。
+- **已就绪**：可直接照 `docs/rust-native-migration-report.md` §9 的 9 步清单执行，每步留日志；`docs/rust-native-migration-report.md` §2–§7 已给出重构前后对照基线，实机只需逐项打勾。
 
 ## Task 20: 最终 Shell 依赖审计与报告
 
@@ -308,6 +310,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：报告存在且内容完整；扫描无未说明的业务 Shell/`sh -c`/业务 `fs.popen` 残留。证据：报告 + 扫描输出。
 - **依赖**：Task 1–Task 19 完成。
+- **完成情况**：已完成（2026-12-11）。产物 `docs/rust-native-migration-report.md`（10 节：结论/Shell 对比/已迁移清单/保留清单及原因/原生 API/构建打包/测试门禁/未完成与风险/实机清单/复现方式）；扫描证据 `docs/rust-native-migration-scan.txt`，脚本 `scripts/audit-shell-deps.sh`（可指定基线提交复跑）。关键数字：设备端脚本 1946 行 → 267 行，`fs.popen` 13 → 0，`/bin/sh -c` 2 → 0，生产路径外部命令仅 `modprobe`；Rust 606 passed / 0 failed / 2 ignored，Node 36 个与 static-check 5 项全绿。Task 19 实机项在报告中单列 `blocked`，未计入已完成。
 
 ---
 
@@ -333,5 +336,5 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 16 包钩子 | in_progress（代码/等价环境验证完成；真实安装顺序随 Task 19） | medium | 13,14 |
 | 17 测试/门禁同步 | in_progress（本地门禁完成；CI 远端待 Task 18/19） | high | 贯穿 |
 | 18 交叉编译打包 | completed（构建面：aarch64 IPK rc=0；APK/真机随 Task 19） | high | 2–16 |
-| 19 实机回归 | pending | high | 18 |
-| 20 最终审计报告 | pending | high | 1–19 |
+| 19 实机回归 | blocked（需授权设备写入；宿主无 qemu） | high | 18 |
+| 20 最终审计报告 | completed（`docs/rust-native-migration-report.md` + 扫描证据） | high | 1–19 |

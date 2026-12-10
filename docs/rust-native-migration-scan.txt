@@ -1,0 +1,47 @@
+# luci-app-mt5700 Shell / 外部命令依赖审计
+# 时间: 2026-12-10T21:18:30Z  HEAD: fc47eb6  基线: 69398b3
+
+== 1. 设备端 Shell 文件与行数（迁移前 → 迁移后） ==
+文件                                         迁移前 迁移后
+root/etc/init.d/mt5700d                            1657      168
+root/etc/uci-defaults/mt5700d                        81       83
+root/etc/hotplug.d/usb/99-mt5700d                    27        7
+root/etc/hotplug.d/iface/99-mt5700d                  48        9
+root/usr/libexec/mt5700d/on-uplink.sh                21        -
+root/usr/libexec/mt5700d/migrate-legacy.sh          112        -
+设备端合计: 迁移前 1946 行 → 迁移后 267 行
+
+== 2. rpcd ucode 插件的外部进程调用 ==
+fs.popen            迁移前 13 → 迁移后 0
+/bin/sh -c          迁移前 2 → 迁移后 0
+fork nc（popen）    迁移前 6 → 迁移后 0
+临时请求文件 /tmp/mt5700-rpc  迁移前 3 → 迁移后 0
+
+== 3. ucode 插件 require 的模块 ==
+require('fs')
+require('ubus')
+require('uci')
+
+== 4. Rust 侧外部命令调用（Command::new，全仓） ==
+      2 Command::new("ip")
+      1 Command::new("modprobe")
+
+== 5. 业务 Shell 残留（设备端 root/ 下所有 shebang 脚本） ==
+  root/etc/hotplug.d/iface/99-mt5700d（9 行）
+  root/etc/hotplug.d/usb/99-mt5700d（7 行）
+  root/etc/init.d/mt5700d（168 行）
+  root/etc/uci-defaults/mt5700d（83 行）
+  合计 4 个
+
+== 6. 构建/测试脚本（非设备端，允许保留） ==
+  scripts/sdk-build.sh（499 行）
+  tests/iface/interface-selection.sh（106 行）
+  tests/mock-modem/mock-uci（61 行）
+  tests/mock-modem/run-e2e.sh（130 行）
+  tests/mock-modem/run-sim.sh（36 行）
+
+== 7. 包管理器钩子（内联在 Makefile，非独立文件） ==
+  preinst
+  postinst
+  prerm
+  postrm

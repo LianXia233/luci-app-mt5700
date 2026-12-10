@@ -972,3 +972,17 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 4. `src/Makefile`：`CARGO_TARGET_DIR` 由 `src/target/<fmt>` 移到 `src/../target/<fmt>`，任何「整份拷贝 src/」的动作都不会把它带进包源码树；`cargo build` 增加 `--locked`。
 
 **未验证**：25.12 的 APK 产物（需要 apk-tools 容器）、CI 四矩阵远端 job、真机 `opkg install` 后的服务启动与业务回归（Task 19）。
+
+### 14.20 Task 19/20：实机回归状态与最终审计（2026-12-11）
+
+**Task 19 `blocked`**：无授权测试设备的写入权限；本机 apt 源也没有 `qemu-user`/`qemu-user-static`，无 binfmt，无法在 x86 宿主执行 aarch64 包内二进制做等价验证。没有伪造实机结论，验收清单落在 `docs/rust-native-migration-report.md` §9（9 步，含安装/启停/RPC/拔插/拨号/fw4/升级/卸载/24h 长跑）。
+
+**Task 20 完成**：`docs/rust-native-migration-report.md` + `docs/rust-native-migration-scan.txt` + `scripts/audit-shell-deps.sh`（可指定基线复跑）。
+
+扫描口径（脚本内固化，避免“改规则制造假象”）：
+
+- 设备端脚本按 `root/` 下 shebang 脚本计，行数用 `wc -l`，迁移前取基线提交 `69398b3` 的同一路径。
+- ucode 外部进程只数真正 fork 的写法（`fs.popen`、`/bin/sh -c`、`popen…nc|ncBin`、`/tmp/mt5700-rpc`），注释里提到 nc 不计。
+- Rust 外部命令用 `Command::new("…")` 全仓统计，并标注是否位于 `#[cfg(test)]`。
+
+关键数字：设备端 1946 → 267 行；`fs.popen` 13 → 0；`/bin/sh -c` 2 → 0；`nc` fork 6 → 0；`/tmp/mt5700-rpc` 3 → 0；生产路径外部命令仅 `modprobe`（`ip` 的 2 处在 `#[cfg(test)]`）；Rust 39.5k 行 / 608 项测试（606 passed / 2 ignored）。
