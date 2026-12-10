@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -257,6 +257,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：全新安装/升级/卸载流程不破坏网络与现有配置。证据：安装回归（模拟/实机）。
 - **依赖**：Task 13, Task 14。
+- **完成情况**：已完成（2026-12-10）。preinst 保持「仅复制旧配置到 /etc/mt5700d-migrate」；postinst 在二进制就位后依次 `--migrate-legacy`、`--init-defaults`、合并 `.apk-new`/`.opkg-new`、enable、restart（失败回退 start）、直接 `mt5700d --ensure-interfaces`，最后清 LuCI 缓存并 reload rpcd；新增 prerm/postrm：仅在 `$1=remove` 时停服务/disable 并清 `S99/K10` rc.d 链接，升级路径不 stop/disarm，也不删除 `/etc/config`、迁移标记与日志。验证：`sh -n` 四个钩子全部通过；新增 `tests/package-hooks-test.js`（35 个 Node 测试全绿）；static-check 5 项；Rust 606 基线不变。**未验证**：真实 opkg/apk 升级/卸载顺序、`$1` 在 apk 下的传参、升级窗口断网时长，归 Task 19。Task 16 保持 `in_progress`。
 
 ## Task 17: 测试与门禁同步更新
 
@@ -321,7 +322,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 13 on-uplink/migrate-legacy | in_progress（代码/等价环境验证完成；旧版升级实机对照随 Task 19） | high | 11,3 |
 | 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
 | 15 ucode 重写 | in_progress（代码/等价环境验证完成；ubus/模组端到端随 Task 19） | high | 7,1 |
-| 16 包钩子 | pending | medium | 13,14 |
+| 16 包钩子 | in_progress（代码/等价环境验证完成；真实安装顺序随 Task 19） | medium | 13,14 |
 | 17 测试/门禁同步 | pending | high | 贯穿 |
 | 18 交叉编译打包 | pending | high | 2–16 |
 | 19 实机回归 | pending | high | 18 |

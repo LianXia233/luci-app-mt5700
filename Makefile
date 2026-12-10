@@ -102,6 +102,9 @@ define Package/luci-app-mt5700/postinst
 	# 防火墙规则与旧进程清理。
 	# ---------------------------------------------------------------------
 	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --migrate-legacy >/dev/null 2>&1 || true
+	# 迁移完成后再兜底默认配置：已有配置不动，被删/损坏时从 /rom 或最小段恢复。
+	# 放在 restart 之前，保证新服务启动时一定有一份含 config 段的配置可读。
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --init-defaults >/dev/null 2>&1 || true
 
 	# ---------------------------------------------------------------------
 	# 合并 apk/opkg 因「受保护路径」留下的 .apk-new
@@ -135,10 +138,44 @@ define Package/luci-app-mt5700/postinst
 	# 安装/升级后立即核对一次模组接口：不存在就创建（V4 必建并取址，V6 也建、
 	# 按实际网络状况取址）。服务里的同类检查是在后台跑的，装完这一刻还没跑到。
 	# 只建接口、不做 ifup，避免被 DHCP 等待拖住安装进程。
-	/etc/init.d/mt5700d ensure_interfaces 2>/dev/null || true
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --ensure-interfaces >/dev/null 2>&1 || true
 	rm -f /tmp/luci-indexcache.*
 	rm -rf /tmp/luci-modulecache/
 	/etc/init.d/rpcd reload 2>/dev/null
+}
+exit 0
+endef
+
+# 卸载前停服务，但**升级时不停**：
+#   - opkg/apk 在升级路径上先跑旧包 prerm、再解包、再跑新包 postinst；
+#     若这里无条件 stop，升级窗口会短暂断网，违背「安装失败不断网」约束。
+#   - 旧进程在新二进制解包后仍持有已删除的 inode，postinst 的 restart 会
+#     让 procd 重新拉起新二进制，不需要 prerm 预先停。
+#   - 只在真正 remove 时停服务，避免卸载后残留进程继续占串口/AT 通道。
+define Package/luci-app-mt5700/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	case "$$1" in
+		remove)
+			/etc/init.d/mt5700d stop >/dev/null 2>&1 || true
+			;;
+	esac
+}
+exit 0
+endef
+
+# 卸载后只清理开机自启胶水；用户配置、迁移标记与日志一律保留，
+# 便于重装后继续使用或人工排查。升级路径不执行 disable，避免把新包的
+# rc.d 链接删掉。
+define Package/luci-app-mt5700/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	case "$$1" in
+		remove)
+			/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
+			rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+			;;
+	esac
 }
 exit 0
 endef

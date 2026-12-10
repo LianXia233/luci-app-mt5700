@@ -902,3 +902,22 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 前端契约不变：`success`/`error`/`cause`/`data` 等字段仍由后端原样透出；`no-nc` 这一历史错误码不再产生，前端现有 `cause` 分类继续兼容。
 
 **验证**：`grep` 统计 `fs.popen(nc`、`fs.popen(uci`、`/bin/sh -c` 均为 0，`fs.popen` 总出现 0；`static-check` 5 项通过；`ucode-decl-order` 31 个顶层函数 0 处前置引用；34 个 Node 测试全绿（`netrate-interface-test` 改用 uci cursor 桩，18 项通过；`hfreq-multicarrier-test` 86/86）。**未验证**：目标固件 `ucode-mod-ubus` 是否随 `luci-base` 安装、rpcd 进程内 `require('ubus')` 的实机行为、ubus 对象注册前后的冷启动窗口、batch/短信在真实模组上的端到端结果，统一归 Task 19。
+
+### 14.17 Task 16：包管理器生命周期钩子收口（2026-12-10）
+
+**结论**：四个钩子按生命周期各司其职；preinst 不碰尚未解包的二进制，postinst 在二进制就位后完成 Rust 迁移/默认配置/接口核对，prerm/postrm 只在真正卸载时停服与清 rc.d，升级路径保持服务与用户配置不动。
+
+**代码落点**
+
+1. `preinst`：维持「清陈旧备份 → 复制 `/etc/config/at-webserver` 到 `/etc/mt5700d-migrate/legacy-config`」，异常并存时保留较新的 `mt5700d` 并留档旧文件；不调用 `mt5700d`（此刻新二进制还不存在）。
+2. `postinst`：`--migrate-legacy` → `--init-defaults` → 合并 `/etc/init.d/mt5700d`、`/etc/uci-defaults/mt5700d` 的 `.apk-new`/`.opkg-new`/`-opkg` → `chmod 0755` → `enable` → `restart || start` → 直接 `/usr/bin/mt5700d --ensure-interfaces` → 清 LuCI 缓存 → `rpcd reload`。
+3. 新增 `prerm`：`case "$1" in remove)` 才 `stop`；`upgrade` 路径不停服，避免升级窗口断网。
+4. 新增 `postrm`：仅 `remove` 时 `disable` 并 `rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d`；不删除 `/etc/config/mt5700d`、`/etc/mt5700d/migrate-state`、日志与短信归档。
+
+**与旧实现的差异**
+
+- `ensure_interfaces` 不再经 init.d 的 `EXTRA_COMMANDS` 转发，直接调 Rust CLI，少一层 procd/shell。
+- 新增 `--init-defaults` 到 postinst：升级后即保证配置含 `config` 段，不必等下次 uci-defaults/开机。
+- 旧实现没有 prerm/postrm：卸载后可能残留进程占串口/AT 通道，rc.d 链接也可能指向已删除脚本。新实现补上，但严格限定 remove。
+
+**验证**：`sh -n` 对四个钩子全部通过；新增 `tests/package-hooks-test.js` 校验「preinst 不调二进制、postinst 调用顺序与直接 ensure、prerm/postrm 只处理 remove、不删配置/标记」；35 个 Node 测试全绿；static-check 5 项；Rust 606 基线不变。**未验证**：真实 opkg/apk 的 `$1` 传参（apk 是否传 `remove`/`upgrade`）、升级解包与 postinst 的时序、restart 失败时 procd 的实际状态、卸载时 init.d 已删除导致 `disable` 失败的兜底，归 Task 19。
