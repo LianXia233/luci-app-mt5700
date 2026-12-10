@@ -3,7 +3,7 @@
 > 配套：`spec.md`（需求/验收）、`docs/rust-native-migration-audit.md`（审计）。
 > 每个任务映射到 `spec.md` 的验收标准（AC），并带任务级测试要求（TR，类型 `rule`/`rubric`）。
 > 状态：`pending` / `in_progress` / `blocked` / `completed` / `cancelled`。
-> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 起可按依赖序推进。
+> 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 代码与本地门禁完成（2026-12-10），CI 远端结果随 Task 18/19；Task 18 起可按依赖序推进。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
@@ -269,6 +269,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：CI 全部门禁通过（cargo test/clippy、shellcheck、node、cargo-deny、e2e）。证据：CI 输出。
   - rule：无未登记的新依赖；无未说明的功能删除。证据：审查。
 - **依赖**：贯穿各任务，每阶段同步。
+- **完成情况**：已完成（代码/本地门禁，2026-12-10；CI 远端结果待 Task 18/19 推送后确认）。`REQUIRED_EXECUTABLES` 无已删脚本（`tests/mock-modem/mock-uci` 仍实际存在）；`script-mode-test`/`static-check` 随薄壳与 hotplug 更新；新增 `tests/ucode-rpc-transport-test.js`（ubus 传输/禁 `fs.popen`/`sh -c`/UCI cursor/lsdir）与 `tests/package-hooks-test.js`（四钩子生命周期）；`netrate-interface-test` 改用 uci cursor 桩、`hfreq` 改断 ubus 透传；`AGENTS.md` 新增 rpcd ucode 插件约束（ubus 对象 `mt5700d`、禁止 nc/popen、设备 `ucode -c -s` 复核）。本地：36 个 Node 测试全绿、static-check 5 项、`sh -n` 四钩子、Rust 606 基线、clippy `-D warnings` 零告警；无新增 Cargo 依赖，无需更新 `deny.toml`/`THIRD-PARTY-NOTICES`。**未验证**：CI 的 shellcheck/cargo-deny/e2e job 远端结果，归 Task 18 推送后查看。
 
 ## Task 18: OpenWrt SDK 交叉编译与 APK/IPK 打包
 
@@ -323,7 +324,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
 | 15 ucode 重写 | in_progress（代码/等价环境验证完成；ubus/模组端到端随 Task 19） | high | 7,1 |
 | 16 包钩子 | in_progress（代码/等价环境验证完成；真实安装顺序随 Task 19） | medium | 13,14 |
-| 17 测试/门禁同步 | pending | high | 贯穿 |
+| 17 测试/门禁同步 | in_progress（本地门禁完成；CI 远端待 Task 18/19） | high | 贯穿 |
 | 18 交叉编译打包 | pending | high | 2–16 |
 | 19 实机回归 | pending | high | 18 |
 | 20 最终审计报告 | pending | high | 1–19 |

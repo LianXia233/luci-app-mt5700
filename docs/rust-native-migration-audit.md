@@ -921,3 +921,24 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - 旧实现没有 prerm/postrm：卸载后可能残留进程占串口/AT 通道，rc.d 链接也可能指向已删除脚本。新实现补上，但严格限定 remove。
 
 **验证**：`sh -n` 对四个钩子全部通过；新增 `tests/package-hooks-test.js` 校验「preinst 不调二进制、postinst 调用顺序与直接 ensure、prerm/postrm 只处理 remove、不删配置/标记」；35 个 Node 测试全绿；static-check 5 项；Rust 606 基线不变。**未验证**：真实 opkg/apk 的 `$1` 传参（apk 是否传 `remove`/`upgrade`）、升级解包与 postinst 的时序、restart 失败时 procd 的实际状态、卸载时 init.d 已删除导致 `disable` 失败的兜底，归 Task 19。
+
+### 14.18 Task 17：迁移后测试与门禁同步（2026-12-10）
+
+**结论**：迁移期间测试随实现同步更新，没有靠删除用例掩盖回归；本地 36 个 Node 测试、static-check 5 项、Rust 606 基线、clippy `-D warnings` 全绿。CI 的 shellcheck/cargo-deny/e2e 仍待远端跑完后确认。
+
+**测试变更**
+
+1. `tests/netrate-interface-test.js`：删除 `fs.popen` 桩，新增 uci `cursor()` 桩（`get`/`get_all` 按 section 分组，带 `.name`/`.type`），18 项 WAN 选择断言保留。
+2. `tests/hfreq-multicarrier-test.js`：ucode 透传断言从 `resp.result` 改为 `ubusInvoke(method, args, authKey)` + `return reply`；86/86 通过。
+3. `tests/ucode-json-test.js`：抽取锚点从「共享工具」改为「RPC 传输已改为」，迷你 JSON 解析器与 `backendErrorShape` 单测继续通过（历史函数保留，当前 RPC 路径不再使用）。
+4. 新增 `tests/ucode-rpc-transport-test.js`：静态断言 ubus 直调、禁 `fs.popen`/`/bin/sh -c`/`findNcBin`/`findTimeoutBin`/`rpcSendLines`、batch 走 ubus、`auth_key` 注入、UCI cursor 与 `fs.lsdir`。
+5. 新增 `tests/package-hooks-test.js`：四个包钩子的生命周期契约（preinst 不调二进制、postinst 顺序、prerm/postrm 只 remove）。
+6. `AGENTS.md` 新增「rpcd ucode 插件」约束：只允许 fs/uci/ubus，禁止 nc/popen/sh -c，ubus 对象名 `mt5700d`，设备复核 `ucode -c -s`。
+
+**门禁审查**
+
+- `REQUIRED_EXECUTABLES` 仍与实际文件一致：`root/usr/libexec` 已空，`tests/mock-modem/mock-uci` 仍存在；无已删脚本残留。
+- 本次迁移未新增 Cargo 依赖，`deny.toml`、`THIRD-PARTY-NOTICES`、cargo-about 报告无需变更。
+- 本机未安装 `shellcheck`/`cargo-deny`，对应 job 交由 CI；本地可跑的是 `sh -n`、`cargo test`、`cargo clippy`、Node/static-check。
+
+**验证**：36 个 `tests/*-test.js` 全绿；static-check 5 项；ucode 声明顺序 31 函数 0 前置引用；Rust 606 passed / 0 failed / 2 ignored；clippy 零告警；四个包钩子 `sh -n` 通过。**未验证**：GitHub Actions 的 shellcheck/cargo-deny/e2e 结果与 Node 24 action 运行时，归 Task 18/19。

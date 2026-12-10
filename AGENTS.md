@@ -263,6 +263,13 @@ cd src/rust && cargo test
 - 遇到许可证缺失、识别置信度不足、非 SPDX 表达式或许可证文件与元数据不一致时，先核对上游发布包；不得为了让 CI 通过而直接放宽阈值、扩大白名单或忽略整个 crate。
 - 自动化报告不替代人工审查。对外分发前，仍须核对上游版权声明、NOTICE、许可证全文及其要求的再分发义务。
 
+### rpcd ucode 插件（`root/usr/share/rpcd/ucode/mt5700.uc`）
+
+- 只允许 `require('fs')`、`require('uci')`、`require('ubus')`。RPC 必须经进程内 `ubus.call('mt5700d', method, args)`，禁止 `fs.popen`/`/bin/sh -c`/`nc`/`timeout`/`/tmp` 请求文件等外部进程桥；`auth_key` 由 ucode 从 `mt5700d.config.websocket_auth_key` 注入。
+- UCI 读取走 `uci.cursor()`（`get`/`get_all`），sysfs 枚举走 `fs.lsdir`/`fs.readlink`/`fs.readfile`；不要恢复 `uci show` 文本解析或 shell 枚举。
+- `ucode-mod-ubus` / `ucode-mod-uci` 由 `luci-base` 传递依赖；不得在 Makefile 里重新引入 `netcat`/busybox `nc` 依赖。
+- 触及该文件必须过静态门禁，并在设备上执行 `ucode -c -s /usr/share/rpcd/ucode/mt5700.uc`（若设备 ucode 不支持 `-c`，至少 `ucode -s` 跑一次语法加载）。
+
 ### 系统库（非 Cargo 依赖）
 
 - **当前不依赖任何 C 库。** UCI 由 `src/rust/src/system/uci.rs` 用纯 Rust 实现（语法、导出、增量文件、匿名段命名均对齐 libuci 的 `file.c` / `delta.c` / `list.c`），不链接 `libuci`，也不需要 `libclang`、CMake 或 SDK staging。
