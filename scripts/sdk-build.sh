@@ -294,8 +294,18 @@ echo "==> 【构建执行 2/5】放入软件包源码到 buildroot"
 # 并把 mt5700d 二进制装进同一个包，不再有独立的 mt5700d 包。
 rm -rf package/luci-app-mt5700
 mkdir -p package/luci-app-mt5700
-cp -r "$WORK_DIR"/Makefile "$WORK_DIR"/htdocs "$WORK_DIR"/po "$WORK_DIR"/root "$WORK_DIR"/src package/luci-app-mt5700/
-# 确保 init.d / uci-defaults / hotplug / libexec 可执行（cp -r 在部分环境可能丢 +x）
+# 用 tar 管道拷贝并排除 src/rust/target：本地/CNB 工作区里那份 cargo 产物常是
+# 数 GB、十几万文件，cp -r 进来后 buildroot 的 package hash（find|xargs|mkhash）
+# 会卡在百万级文件上，表现为 make 长时间无输出而非报错。CI 全新 clone 没这个目录，
+# 一旦有人在挂载工作区里跑过 cargo 就会踩到，必须显式排除。
+tar -C "$WORK_DIR" -cf - \
+	--exclude='src/rust/target' --exclude='src/rust/target/*' \
+	Makefile htdocs po root src | tar -C package/luci-app-mt5700 -xf -
+if [ -d package/luci-app-mt5700/src/rust/target ]; then
+	echo "ERROR: 拷贝未排除 src/rust/target（会拖垮 buildroot 的包 hash）"
+	exit 1
+fi
+# 确保 init.d / uci-defaults / hotplug / libexec 可执行（拷贝可能丢 +x）
 chmod 0755 package/luci-app-mt5700/root/etc/init.d/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/uci-defaults/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/iface/99-mt5700d

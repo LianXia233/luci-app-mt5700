@@ -85,7 +85,12 @@ endif
 #
 # 注意：不能用 FROM_APK——OpenWrt 构建体系（含 24.10 分支与 feeds）里不存在这个
 # 变量，写它等于恒取 opkg 分支，隔离形同虚设。
-CARGO_TARGET_DIR := $(CURDIR)/target/$(if $(CONFIG_USE_APK),apk,opkg)
+# 落点放在 src/ 的**同级** target/，而不是 src/rust/target（cargo 默认）：
+# 构建时本文件在 $(PKG_BUILD_DIR)/src 下执行，同级即 $(PKG_BUILD_DIR)/target，
+# 任何「整份拷贝 src/」的动作（OpenWrt Build/Prepare、scripts/sdk-build.sh）
+# 都不会把它带进包源码树。此前它落在 src/ 内部，SDK 拷包后 buildroot 要对
+# 十几万个目标文件算包 hash，make 会长时间静默挂住而不是报错。
+CARGO_TARGET_DIR := $(CURDIR)/../target/$(if $(CONFIG_USE_APK),apk,opkg)
 BIN := $(CARGO_TARGET_DIR)/$(RUST_TARGET)/release/mt5700d
 
 .PHONY: all compile clean install
@@ -97,7 +102,7 @@ compile:
 	cd $(RUST_DIR) && \
 		CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" \
 		MT5700_VERSION="$(MT5700_VERSION)" \
-		cargo build $(CARGO_BUILD_STD_FLAGS) --release --target $(RUST_TARGET)
+		cargo build --locked $(CARGO_BUILD_STD_FLAGS) --release --target $(RUST_TARGET)
 	test -x "$(BIN)" || { echo "ERROR: cargo 未产出 $(BIN)"; exit 1; }
 	@echo "==> [mt5700] 后端二进制就绪: $(BIN)"
 
