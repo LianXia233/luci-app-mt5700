@@ -172,7 +172,7 @@ mascot.png                  b3b74e811f954d7126c161944348af6653a05136c3bb3f701802
 ### 6.2 Node.js 测试工具
 
 - `tests/mock-modem/package.json` 是独立测试工具的包清单，其自身声明许可证为 `ISC`。
-- 锁文件将 `ws` 固定为 `8.21.3`，其锁定元数据声明许可证为 `MIT`；该许可证属于 `ws` 本身，不能由测试工具的 `ISC` 声明代替。上游版权声明与许可证全文见 [`ws@8.21.3/LICENSE`](https://github.com/websockets/ws/blob/8.21.3/LICENSE)。
+- 锁文件将 `ws` 固定为 `8.23.0`，其锁定元数据声明许可证为 `MIT`；该许可证属于 `ws` 本身，不能由测试工具的 `ISC` 声明代替。上游版权声明与许可证全文见 [`ws@8.23.0/LICENSE`](https://github.com/websockets/ws/blob/8.23.0/LICENSE)。
 - npm tarball 使用官方 `registry.npmjs.org` 地址，并保留锁文件中的完整性校验值。
 - `tests/mock-modem/` 不属于 Rust 后端的 Cargo 依赖图，也不应据此改变主项目的 `GPL-3.0-only` 声明。
 
