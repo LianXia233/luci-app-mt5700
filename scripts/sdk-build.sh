@@ -123,7 +123,14 @@ SDK_DIR=""
 
 if phase_run build; then
   echo "==> 【构建执行 1/5】定位 OpenWrt SDK"
-  if [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
+  # 本地（无 /builder）预解压 SDK 时用 MT5700_SDK_DIR 指过去；CI 容器仍走 /builder，
+  # 不受影响。路径必须同时有 feeds.conf.default 与 Makefile，避免指到半份目录。
+  if [ -n "${MT5700_SDK_DIR:-}" ]; then
+    [ -f "$MT5700_SDK_DIR/feeds.conf.default" ] && [ -f "$MT5700_SDK_DIR/Makefile" ] \
+      || { echo "ERROR: MT5700_SDK_DIR=$MT5700_SDK_DIR 不是有效 SDK 根目录"; exit 1; }
+    SDK_DIR="$MT5700_SDK_DIR"
+    echo "==> 使用外部指定 SDK: $SDK_DIR"
+  elif [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
     # 官方 openwrt/sdk 镜像把 SDK 直接解压在 /builder
     SDK_DIR=/builder
     echo "==> 使用镜像自带 SDK: $SDK_DIR"
