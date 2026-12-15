@@ -1,6 +1,6 @@
 # luci-app-mt5700 Shell 依赖审计与迁移报告
 
-> 范围：`feat/rust-native-migration` 分支，基线 `69398b3`（迁移前）→ 当前 `HEAD`。
+> 范围：`feat/rust-native-migration` 分支，基线 `69398b3`（迁移前）→ 代码基线 `c06132a`（2026-12-15）。
 > 配套：`docs/rust-native-migration-audit.md`（逐调用点审计）、`.trae/specs/rust-native-migration/tasks.md`（任务队列）、`docs/rust-native-migration-scan.txt`（可复现扫描输出）。
 > 生成方式：`scripts/audit-shell-deps.sh`；本报告所有数字均来自该脚本输出或命令回显，未手工修饰。
 
@@ -11,7 +11,7 @@
 3. **UCI 与 ubus 都是纯 Rust 实现**，不链接 `libuci`/`libubus`，因此包 `Depends` 里没有任何新增 C 库；运行时只声明系统既有组件（`ubus`/`netifd`/`firewall4`/`ucode-mod-ubus`/`ucode-mod-uci`）。
 4. **生产路径的外部命令只剩 1 个 `modprobe`**（内核模块加载没有等价用户态写接口），另有 2 处 `ip` 调用位于 `#[cfg(test)]` 内，仅测试对照用。
 5. **构建与打包已验证**：aarch64 `aarch64_cortex-a53` SDK 交叉编译 rc=0，产出 2.68 MB IPK，包内 `usr/bin/mt5700d` 为 aarch64 静态 ELF；2026-12-15 另以 `zigbuild` 构建 `x86_64-unknown-linux-musl` release 并在 WSL 启动冒烟通过（rc=0，无 ubusd 时后台重试不崩溃、无 TCP 监听）。
-6. **未完成**：2026-12-15 已获授权只读采集实机基线（见 §11）：设备为 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / **apk-tools 3.0.5**，当前仍运行迁移前旧版 `luci-app-mt5700-2.1.3-r1`；真机安装/启停/USB 拔插等写操作回归（Task 19）因无写入授权仍 `blocked`，25.12/ImmortalWRT APK 产物与 CI 远端结果尚未核对。
+6. **未完成**：2026-12-15 已获授权只读采集实机基线（见 §11）：设备为 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / **apk-tools 3.0.5**，当前仍运行迁移前旧版 `luci-app-mt5700-2.1.3-r1`；真机安装/启停/USB 拔插等写操作回归（Task 19）因无写入授权仍 `blocked`；25.12/ImmortalWRT APK 产物尚未构建验证。CI 远端门禁已核对：`checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success，Gitleaks 通过（见 §7、§11.3）。
 
 ## 2. Shell 依赖对比
 
@@ -116,6 +116,7 @@ Rust 后端约 39.5k 行；`cargo test` 共 608 项：Linux 606 passed / 0 faile
 | mock e2e | **41/41**（修复 mock 模组 Ctrl+Z 即时提交夹具缺陷后恢复全过，见 §8/§11） |
 | SDK 交叉编译 | 24.10.8 aarch64 IPK rc=0；2026-12-15 `zigbuild` x86_64-musl release rc=0，WSL 启动冒烟通过 |
 | 实机只读基线 | 已采集（见 §11）；写操作/安装回归未执行 |
+| CI 远端 | `checks.yml` run `49493140523`（commit `ddd4718`）4 个 job 全部 success（Rust 单测、静态检查与 Node 测试、mock 端到端、许可证审计）；Gitleaks 通过 |
 
 ## 8. 未完成项与风险
 

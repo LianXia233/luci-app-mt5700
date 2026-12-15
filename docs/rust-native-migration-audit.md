@@ -1003,3 +1003,5 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 **实机只读基线**：Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / apk-tools 3.0.5；已装旧版 `luci-app-mt5700-2.1.3-r1`（1657 行 init.d、1518 行 ucode、无 `mt5700d` ubus 对象），进程 VmRSS 2916 kB；配置与仓库默认一致；ucode `ubus`/`uci` 模块经只读 `ucode -e` 实测可用；`/dev/serial/by-id` 命名符合新规则。写入/安装回归未获授权，Task 19 保持 blocked。
 
 **验证**：Windows `cargo test --locked` 535 passed/2 ignored + clippy 零告警；Linux WSL Rust 1.98.0 `cargo test --locked` 605 passed/1 root-only fail（`nobody` 单独通过，合计 606 passed/2 ignored）+ clippy 零告警；`zigbuild` x86_64-musl release rc=0 + WSL 启动冒烟；Node 36 测试全绿、static-check 5 项全过；mock e2e **41/41**（修复 mock 模组 Ctrl+Z 即时提交夹具后全过）；实机只读采集成功；CI 远端 `checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success，Gitleaks 通过。**未验证**：APK 产物、真机安装/升级/卸载、真实 ubusd/fw4/netifd 集成。
+
+**文档同步（2026-12-15）**：CHANGELOG 的未发布表补齐 Task 1–8 基础阶段条目（原生 system 骨架、纯 Rust UCI、ubus 客户端/服务端与 `mt5700d` 对象、rtnetlink 网络栈）；README 排错 FAQ 去除已失效的 `nc`/socket 排查步骤，改为检查 ubus 对象 `mt5700d`；报告 §1/§7 与 tasks.md（Task 17/18 及状态汇总）同步 mock e2e 41/41 与 CI run 49493140523 全绿结论。

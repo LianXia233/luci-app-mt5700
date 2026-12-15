@@ -270,7 +270,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：CI 全部门禁通过（cargo test/clippy、shellcheck、node、cargo-deny、e2e）。证据：CI 输出。
   - rule：无未登记的新依赖；无未说明的功能删除。证据：审查。
 - **依赖**：贯穿各任务，每阶段同步。
-- **完成情况**：已完成（代码/本地门禁，2026-12-10；CI 远端结果待 Task 18/19 推送后确认）。`REQUIRED_EXECUTABLES` 无已删脚本（`tests/mock-modem/mock-uci` 仍实际存在）；`script-mode-test`/`static-check` 随薄壳与 hotplug 更新；新增 `tests/ucode-rpc-transport-test.js`（ubus 传输/禁 `fs.popen`/`sh -c`/UCI cursor/lsdir）与 `tests/package-hooks-test.js`（四钩子生命周期）；`netrate-interface-test` 改用 uci cursor 桩、`hfreq` 改断 ubus 透传；`AGENTS.md` 新增 rpcd ucode 插件约束（ubus 对象 `mt5700d`、禁止 nc/popen、设备 `ucode -c -s` 复核）。本地：36 个 Node 测试全绿、static-check 5 项、`sh -n` 四钩子、Rust 606 基线、clippy `-D warnings` 零告警；无新增 Cargo 依赖，无需更新 `deny.toml`/`THIRD-PARTY-NOTICES`。**未验证**：CI 的 shellcheck/cargo-deny/e2e job 远端结果，归 Task 18 推送后查看。2026-12-15：同步 RPC ubus-only 测试契约、APK 钩子、e2e 端口开关与跨平台 cfg；Windows/Linux 本地门禁复跑通过，CI Checks 仅在 main/PR 触发，需手动 `workflow_dispatch` 或 PR 后核对远端。
+- **完成情况**：已完成（代码/本地门禁，2026-12-10；CI 远端门禁已于 2026-12-15 核对全绿）。`REQUIRED_EXECUTABLES` 无已删脚本（`tests/mock-modem/mock-uci` 仍实际存在）；`script-mode-test`/`static-check` 随薄壳与 hotplug 更新；新增 `tests/ucode-rpc-transport-test.js`（ubus 传输/禁 `fs.popen`/`sh -c`/UCI cursor/lsdir）与 `tests/package-hooks-test.js`（四钩子生命周期）；`netrate-interface-test` 改用 uci cursor 桩、`hfreq` 改断 ubus 透传；`AGENTS.md` 新增 rpcd ucode 插件约束（ubus 对象 `mt5700d`、禁止 nc/popen、设备 `ucode -c -s` 复核）。本地：36 个 Node 测试全绿、static-check 5 项、`sh -n` 四钩子、Rust 606 基线、clippy `-D warnings` 零告警；无新增 Cargo 依赖，无需更新 `deny.toml`/`THIRD-PARTY-NOTICES`。CI 远端已核对：`checks.yml` 的静态检查/shellcheck、Rust 单测/clippy、mock e2e、cargo-deny 许可证审计 4 个 job 全部 success，Gitleaks 通过。2026-12-15：同步 RPC ubus-only 测试契约、APK 钩子、e2e 端口开关与跨平台 cfg；Windows/Linux 本地门禁复跑通过；手动 `workflow_dispatch` 运行 `checks.yml`（run 49493140523，commit ddd4718）4 个 job 全部 success（Rust 单测、静态检查与 Node 测试、mock 端到端、许可证审计），Gitleaks 通过。
 
 ## Task 18: OpenWrt SDK 交叉编译与 APK/IPK 打包
 
@@ -287,7 +287,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - 运行依赖：`control` 的 `Depends` 由 `libc` 变为 `libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`，全部是系统既有组件，未新增任何链接库依赖（UCI/ubus 仍为纯 Rust）。
   - 构建脚本修正：`sdk-build.sh` 拷包时排除 `src/rust/target`（此前会把数 GB cargo 产物带进 buildroot，包 hash 长时间挂死）；产物定位限定 `*/usr/bin/mt5700d`（同名 UCI 配置 `etc/config/mt5700d` 会先被命中，ELF 架构闸门误判）；新增 `MT5700_SDK_DIR` 供本地用预解压 SDK。`src/Makefile` 的 `CARGO_TARGET_DIR` 移到 `src/` 同级、`cargo build` 加 `--locked`。
   - 明确不声明 `+kmod-usb-serial*`：`+kmod-*` 会触发 SDK 编译整棵内核模块树（实测拉起 `kmod-crypto-hw-safexcel` 等），停在「声明组件」而不扩大构建面。
-  - **未验证**：APK（25.12 apk-tools 容器）格式产物、CI 四个矩阵 job 远端结果、真机安装与服务启动 —— 归 Task 19 及 CI 推送后核对。
+  - **未验证**：APK（25.12 apk-tools 容器）格式产物、`build-openwrt.yml` 的 apk/ipk 架构矩阵远端构建、真机安装与服务启动 —— 归 Task 19 及发布流程核对；`checks.yml` 校验工作流已全绿（run 49493140523，commit ddd4718）。
 
 ## Task 19: 实机回归验证
 
@@ -336,7 +336,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
 | 15 ucode 重写 | in_progress（代码/等价环境验证完成；2026-12-15 去 TCP/端口预检，ubus/模组端到端随 Task 19） | high | 7,1 |
 | 16 包钩子 | in_progress（代码/等价环境验证完成；2026-12-15 兼容 apk 无参数卸载，真实安装顺序随 Task 19） | medium | 13,14 |
-| 17 测试/门禁同步 | in_progress（本地双端门禁复跑通过；CI 远端待手动触发/PR 核对） | high | 贯穿 |
+| 17 测试/门禁同步 | in_progress（本地双端门禁与 CI 远端 Checks run 49493140523 全绿；实机回归随 Task 19） | high | 贯穿 |
 | 18 交叉编译打包 | completed（构建面：aarch64 IPK rc=0；APK/真机随 Task 19） | high | 2–16 |
 | 19 实机回归 | blocked（已采集 2026-12-15 只读基线；仍需授权设备写入/APK） | high | 18 |
 | 20 最终审计报告 | completed（`docs/rust-native-migration-report.md` + 扫描证据） | high | 1–19 |

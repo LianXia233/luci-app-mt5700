@@ -569,7 +569,7 @@ for f in tests/*-test.js; do node "$f" || exit 1; done
 # 2. Rust 后端编译、单元测试与 Clippy（生产段与测试段都必须 0 告警）
 (cd src/rust && cargo test --locked && cargo clippy --all-targets -- -D warnings)
 
-# 3. 模组与 RPC 全链路端到端模拟测试 (mock-modem + 真实后端 + RPC 通信)
+# 3. 模组与 RPC 全链路端到端模拟测试 (mock-modem + 真实后端 + 测试回环 RPC，生产 RPC 走 ubus)
 sh tests/mock-modem/run-e2e.sh
 ```
 
@@ -584,7 +584,7 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 
 请按以下顺序排查：
 1. 检查后端服务是否正常运行：`service mt5700d status` 或 `ubus call service list '{"name":"mt5700d"}'`；
-2. 检查系统中是否有 busybox 的 `nc` 命令：`which nc`（部分精简固件可能裁剪了 `nc` applet，导致 ucode 无法通过 socket 连接 Rust 后端）；
+2. 检查后端 ubus 对象是否已注册：`ubus list | grep mt5700d`，并可直接验证 `ubus call mt5700d at '{"cmd":"ATI"}'`（RPC 走 rpcd 进程内 ubus 直调，不再依赖 `nc` 或 TCP 端口；对象缺失时查 `logread -e mt5700d` 确认后端是否已连上 ubusd）；
 3. 检查串口是否被其他进程（如 QModem、minicom、chat 等）独占抢占；
 4. 确认系统是否存在 `rpcd-mod-ucode` 插件（OpenWrt 23.05+ 默认提供）。
 
