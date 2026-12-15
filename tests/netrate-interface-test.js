@@ -23,6 +23,12 @@ const end = source.indexOf('/*\n * 取模组与路由器之间的 USB 链路速�
 assert(start >= 0 && end > start, '无法抽取流量统计接口选择函数');
 const selectionSource = source.slice(start, end);
 
+/* detectUsbNetdev 位于 readCounter 之前，单独抽取做真实实现回归。 */
+const usbStart = source.indexOf('function detectUsbNetdev(');
+const usbEnd = source.indexOf('/* 读取单个字节计数器', usbStart);
+assert(usbStart >= 0 && usbEnd > usbStart, '无法抽取 detectUsbNetdev');
+const usbDetectSource = source.slice(usbStart, usbEnd);
+
 /* netrateCall 现已移到 rpcCall 之后（ucode 不做函数声明提升）。 */
 const nrStart = source.indexOf('function netrateCall(');
 const nrEnd = source.indexOf('\nreturn {', nrStart);
@@ -299,5 +305,36 @@ netdev.netrate('');
 assert.strictEqual(netdev.calls.length, 0, 'netdev 来源不应触碰后端/AT 通道');
 console.log('PASS 物理网卡来源零 AT 通道代价');
 
+/* 三、detectUsbNetdev 真实实现回归：
+ * 实机 sysfs 的 device 链接是相对路径（eth2 -> ../../../2-1:2.0），不含
+ * "usb"，旧实现据此判定会返回 null、把流量误算到平台 WAN 口 eth1；
+ * 必须读 device/subsystem 指向 bus/usb。 */
+function runUsbDetect(links, names) {
+	const context = {
+		length: function (v) { return v.length; },
+		substr: function (v, start, len) { return String(v).substr(start, len); },
+		index: function (v, needle) { return String(v).indexOf(needle); },
+		fs: {
+			lsdir: function (p) { return p === '/sys/class/net' ? names : null; },
+			readlink: function (p) {
+				if (!(p in links)) throw new Error('ENOENT: ' + p);
+				return links[p];
+			}
+		}
+	};
+	vm.createContext(context);
+	vm.runInContext(usbDetectSource + '\nthis.detect = detectUsbNetdev;', context);
+	return context.detect();
+}
+assert.strictEqual(runUsbDetect({
+	'/sys/class/net/eth1/device/subsystem': '../../../../bus/platform',
+	'/sys/class/net/eth2/device/subsystem': '../../../../../../../bus/usb'
+}, ['lo', 'br-lan', 'eth0', 'eth1', 'eth2']), 'eth2',
+	'实机 sysfs 下应按 subsystem=usb 识别 USB 模组网卡（device 相对链接不含 usb）');
+assert.strictEqual(runUsbDetect({
+	'/sys/class/net/eth1/device/subsystem': '../../../../bus/platform'
+}, ['lo', 'br-lan', 'eth1']), null, '只有平台网卡时必须返回 null');
+console.log('PASS detectUsbNetdev 按 device/subsystem 识别 USB 网卡（实机相对链接）');
+
 console.log('netrate / WAN interface selection: ' +
-	(detectCases.length + 6) + ' checks passed');
+	(detectCases.length + 7) + ' checks passed');

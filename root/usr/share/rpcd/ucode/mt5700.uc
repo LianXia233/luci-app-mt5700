@@ -368,8 +368,13 @@ function backendDownRemain() {
  */
 /*
  * 在 /sys/class/net 里找第一个挂在 USB 总线上的网卡。
- * 直接枚举目录并 readlink `device`，不再起 sh 子进程；
- * readlink 结果里含 "usb" 即认为该网卡属于 USB 模组。
+ * 直接枚举目录并 readlink，不再起 sh 子进程。
+ *
+ * 不能拿 `/sys/class/net/<name>/device` 的 readlink 结果找 "usb"：sysfs 里
+ * 该链接指向的是相对路径（实机 eth2 -> ../../../2-1:2.0），不含 "usb" 字样，
+ * 只有旧实现 `readlink -f` 展开成绝对路径后才出现 /usb2/。改为读
+ * `device/subsystem`：USB 网卡指向 `.../bus/usb`，平台网卡指向
+ * `.../bus/platform`，与链接相对/绝对形式无关。
  */
 function detectUsbNetdev() {
 	let list;
@@ -381,17 +386,18 @@ function detectUsbNetdev() {
 	if (list == null) {
 		return null;
 	}
-	for (let name in list) {
+	for (let i = 0; i < length(list); i++) {
+		let name = list[i];
 		if (name == null || name == '' || name == 'lo' || substr(name, 0, 3) == 'br-') {
 			continue;
 		}
-		let target;
+		let bus;
 		try {
-			target = fs.readlink('/sys/class/net/' + name + '/device');
+			bus = fs.readlink('/sys/class/net/' + name + '/device/subsystem');
 		} catch (e) {
 			continue;
 		}
-		if (target != null && index(target, 'usb') >= 0) {
+		if (bus != null && index(bus, 'usb') >= 0) {
 			return name;
 		}
 	}
