@@ -1005,3 +1005,15 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 **验证**：Windows `cargo test --locked` 535 passed/2 ignored + clippy 零告警；Linux WSL Rust 1.98.0 `cargo test --locked` 605 passed/1 root-only fail（`nobody` 单独通过，合计 606 passed/2 ignored）+ clippy 零告警；`zigbuild` x86_64-musl release rc=0 + WSL 启动冒烟；Node 36 测试全绿、static-check 5 项全过；mock e2e **41/41**（修复 mock 模组 Ctrl+Z 即时提交夹具后全过）；实机只读采集成功；CI 远端 `checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success，Gitleaks 通过。**未验证**：APK 产物、真机安装/升级/卸载、真实 ubusd/fw4/netifd 集成。
 
 **文档同步（2026-12-15）**：CHANGELOG 的未发布表补齐 Task 1–8 基础阶段条目（原生 system 骨架、纯 Rust UCI、ubus 客户端/服务端与 `mt5700d` 对象、rtnetlink 网络栈）；README 排错 FAQ 去除已失效的 `nc`/socket 排查步骤，改为检查 ubus 对象 `mt5700d`；报告 §1/§7 与 tasks.md（Task 17/18 及状态汇总）同步 mock e2e 41/41 与 CI run 49493140523 全绿结论。
+
+### 14.22 2026-12-15 实机部署（Task 19 首轮）
+
+**授权与产物**：获写入授权后，通过分支 CI `build-openwrt.yml` preview 通道产出 `aarch64_cortex-a53` APK（最终 `preview-9b97a12`，commit `9b97a12`），SHA256 与 Release `SHA256SUMS` 一致；备份旧配置与程序到设备 `/root/mt5700-preinstall-20261215/` 后安装。
+
+**实机验证结论**：安装/升级重装/卸载/重装、服务启停、`mt5700d` ubus 对象注册、无 8765 监听、`at`/`batch`/`sms`/`usage`/`netrate`/`logs`/`usb`/`task_list`/`events` 经 rpcd 与直调、`websocket_auth_key` 鉴权（拒绝/注入/携带）、USB 与网口 hotplug 过滤、CLI 四个动作、旧配置与防火墙规则保留、`migrate-state=version=2`、旧脚本与 `at-webserver` 清理、卸载保留配置、重装恢复、IPv4 连通均通过；进程约 2.9 MB / 10 线程。明细见 `docs/rust-native-migration-report.md` §11.4。
+
+**实机发现并修复**：
+1. `mt5700.uc::detectUsbNetdev` 用 `readlink('/sys/class/net/<n>/device')` 查找 "usb"，而实机 sysfs 返回相对链接 `../../../2-1:2.0`，导致识别失败、`detectWanDevice` 回落到平台 WAN 口 `eth1`（`netrate` 读 0 字节）。改为读取 `device/subsystem` 是否指向 `bus/usb`，循环改下标访问，并在 `tests/netrate-interface-test.js` 增加真实实现回归（相对链接 + 平台网卡场景），提交 `d1895d3`。
+2. 卸载 apk 后 rpcd 仍缓存 `mt5700` ucode 对象；`Makefile` 的 `postrm` 在 `remove` 与 apk 空参数分支补 `/etc/init.d/rpcd reload`，`package-hooks-test` 增加断言，提交 `9b97a12`。
+
+**剩余未验证**：物理 USB 拔插（远程不可执行）、≥24h 长跑稳定性观察；Task 19 保持 `in_progress`。

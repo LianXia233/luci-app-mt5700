@@ -11,7 +11,7 @@
 3. **UCI 与 ubus 都是纯 Rust 实现**，不链接 `libuci`/`libubus`，因此包 `Depends` 里没有任何新增 C 库；运行时只声明系统既有组件（`ubus`/`netifd`/`firewall4`/`ucode-mod-ubus`/`ucode-mod-uci`）。
 4. **生产路径的外部命令只剩 1 个 `modprobe`**（内核模块加载没有等价用户态写接口），另有 2 处 `ip` 调用位于 `#[cfg(test)]` 内，仅测试对照用。
 5. **构建与打包已验证**：aarch64 `aarch64_cortex-a53` SDK 交叉编译 rc=0，产出 2.68 MB IPK，包内 `usr/bin/mt5700d` 为 aarch64 静态 ELF；2026-12-15 另以 `zigbuild` 构建 `x86_64-unknown-linux-musl` release 并在 WSL 启动冒烟通过（rc=0，无 ubusd 时后台重试不崩溃、无 TCP 监听）。
-6. **未完成**：2026-12-15 已获授权只读采集实机基线（见 §11）：设备为 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / **apk-tools 3.0.5**，当前仍运行迁移前旧版 `luci-app-mt5700-2.1.3-r1`；真机安装/启停/USB 拔插等写操作回归（Task 19）因无写入授权仍 `blocked`；25.12/ImmortalWRT APK 产物尚未构建验证。CI 远端门禁已核对：`checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success，Gitleaks 通过（见 §7、§11.3）。
+6. **未完成**：2026-12-15 已获授权只读采集实机基线（见 §11）：设备为 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / **apk-tools 3.0.5**，当前仍运行迁移前旧版 `luci-app-mt5700-2.1.3-r1`；2026-12-15 已获写入授权并完成首轮实机部署与回归（Task 19 转 `in_progress`，见 §11.4）：分支 CI 产出 `aarch64_cortex-a53` APK（preview `preview-9b97a12`），实机安装/升级/卸载/重装与 RPC、鉴权、hotplug、迁移验证通过，另发现并修复 `netrate` USB 网卡识别与卸载后 rpcd 缓存两处问题；剩余物理 USB 拔插与 24h 长跑。CI 远端门禁：`checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success、`build-openwrt.yml` 两次 preview 构建（6 组合矩阵 + 发布）success，Gitleaks 通过。
 
 ## 2. Shell 依赖对比
 
@@ -116,12 +116,13 @@ Rust 后端约 39.5k 行；`cargo test` 共 608 项：Linux 606 passed / 0 faile
 | mock e2e | **41/41**（修复 mock 模组 Ctrl+Z 即时提交夹具缺陷后恢复全过，见 §8/§11） |
 | SDK 交叉编译 | 24.10.8 aarch64 IPK rc=0；2026-12-15 `zigbuild` x86_64-musl release rc=0，WSL 启动冒烟通过 |
 | 实机只读基线 | 已采集（见 §11）；写操作/安装回归未执行 |
-| CI 远端 | `checks.yml` run `49493140523`（commit `ddd4718`）4 个 job 全部 success（Rust 单测、静态检查与 Node 测试、mock 端到端、许可证审计）；Gitleaks 通过 |
+| CI 远端 | `checks.yml` run `49493140523`（commit `ddd4718`）4 个 job 全部 success；`build-openwrt.yml` preview 构建（`preview-603d10a` / `preview-d1895d3` / `preview-9b97a12`）6 组合矩阵 + 发布全部 success；Gitleaks 通过 |
+| 实机部署回归 | 2026-12-15 已安装 CI 产物（`preview-9b97a12`，`aarch64_cortex-a53` APK），安装/升级/卸载/重装、ubus RPC、鉴权、hotplug 过滤、CLI 动作、迁移与防火墙保留通过；物理拔插与 24h 长跑未完成（见 §11.4） |
 
 ## 8. 未完成项与风险
 
-1. **Task 19 写入/安装类实机回归仍 `blocked`**：已获授权只读采集基线（§11），但未授权在设备写入/安装；当前只有旧版包在跑，新二进制/新 ucode 的安装、启停、USB 拔插、fw4/netifd、升级与卸载回归尚未执行。
-2. **设备包管理器是 apk，现有 IPK 不能直接安装**：实机为 ImmortalWRT SNAPSHOT（apk-tools 3.0.5）。Task 18 只本地验证了 24.10.8 的 IPK；25.12/ImmortalWRT 的 APK 产物与四矩阵 CI 尚未核对，需先构建并验证 APK 再谈实机部署。另：分支 `PKG_VERSION/RELEASE` 仍为 `2.1.3-r1`，与设备旧包同版本号，实机验证需注意同版本替换/强制重装语义。
+1. **Task 19 实机回归进行中（`in_progress`）**：2026-12-15 获写入授权后已部署 CI 产物并完成首轮回归（§11.4），发现并修复 `netrate` USB 网卡识别与卸载后 rpcd 缓存两处回归；仍缺物理 USB 拔插（远程无法插拔）与 ≥24h 长跑稳定性观察，未把 Task 19 记为 completed。
+2. **设备包管理器是 apk，APK 已由分支 CI 产出并实测**：实机为 ImmortalWRT SNAPSHOT（apk-tools 3.0.5），`build-openwrt.yml` preview 通道产出 6 组合（apk/ipk × x86_64 / aarch64_cortex-a53 / aarch64_generic）并发布预发布 tag；实机以 `--allow-untrusted --force-reinstall` 安装 `aarch64_cortex-a53` APK 成功。分支 `PKG_VERSION/RELEASE` 仍为 `2.1.3-r1`（与旧包同版本），后续升级需带 `--force-reinstall` 或提升 `PKG_RELEASE`；正式发布前应提升版本号。
 3. **CI 远端结果已核对（2026-12-15）**：手动 `workflow_dispatch` 运行 `checks.yml`（run `49493140523`，commit `ddd4718`）4 个 job 全部 success：Rust 单元测试、静态检查与单元测试、mock 模组端到端、第三方依赖许可证审计；推送触发的 Gitleaks 通过。注意 `checks.yml` 的 push 触发仅限 `main`，特性分支后续每次推送仍需手动 dispatch 或开 PR 才会跑完整门禁。
 4. **`tests/dual-ui-mode-test.js` 既有缺陷**：白名单段 `execSync` 未定义，异常被 `catch` 吞掉后 `changed=[]`，非 UI-only 分支假通过。非本次迁移引入，未修（修好后会因本分支的 Rust/init.d/hotplug 改动而失败，需要按分支用途重设白名单）。
 5. **mock e2e 的 `+CMGS` 时序夹具缺陷已修复**：根因是 mock 模组只按 `\r` 切行，而后端对以 `Ctrl+Z`(0x1A) 结尾的两段式 PDU 按 AT 约定不追加 CR，导致 PDU 滞留缓冲直到下一条命令的 CR 才一起送出；mock 现于输入态收到 0x1A 时即时回执，本地复跑 **41/41**（此前 38~39/41 的短信时序失败均由此而来）。真实 AT 通道与短信事务仍需 Task 19 覆盖；e2e 通过 `MT5700_TEST_RPC_PORT` 测试开关走回环 TCP，未覆盖 ubus 传输层本身（ubus 传输由单测与 Task 7 的 WSL 真实 ubusd 端到端覆盖）。
@@ -130,7 +131,7 @@ Rust 后端约 39.5k 行；`cargo test` 共 608 项：Linux 606 passed / 0 faile
 
 ## 9. 实机验收清单（Task 19 待执行）
 
-已采集只读基线（§11）后，在获得写入授权的设备上按序执行，每步留日志：
+2026-12-15 已获写入授权并执行首轮部署验证（结果见 §11.4）；下列清单保留作后续复验基线：
 
 1. 先产出适配设备的 APK（25.12/ImmortalWRT SNAPSHOT，`aarch64_cortex-a53`）。安装：`apk add --allow-untrusted ./<arch>-luci-app-mt5700-*.apk ./<arch>-luci-i18n-mt5700-*.apk`（若同版本号被跳过，使用 `--force-reinstall` 或先提升 `PKG_RELEASE`），确认 `Depends`（`libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`）可解析、无 `uninstallable arch`；opkg 系统用对应 IPK。
 2. `uci show mt5700d`、`/etc/init.d/mt5700d enable && start`，确认 procd 实例起来、`ubus list | grep mt5700d` 有对象、无 127.0.0.1:8765 监听。
@@ -178,6 +179,8 @@ MT5700_SDK_DIR=/path/to/openwrt-sdk-aarch64 \
 | 中 | 设备使用 apk-tools 3.0.5，`pre-deinstall`/`post-deinstall` 不传 `$1`，`prerm`/`postrm` 的 `$1=remove` 分支在 apk 下永不命中 | 钩子新增空参数分支且仅当 `command -v apk` 时生效（opkg 语义不变），`package-hooks-test` 补断言；设备 apk 实际由 `default_prerm` 先停服/disable，本分支做幂等兜底 |
 | 高 | mock e2e 两个短信用例超时（两段式第二步、`sms send`）：mock 只按 `\r` 切分命令，后端对以 Ctrl+Z 结尾的 PDU 不补 CR，提交滞留在缓冲区直到下一条命令的 CR 才被一起送出 | mock 在 `awaitingPdu` 输入态收到 `0x1A` 时立即截取 PDU 提交并回 `+CMGS: 1\r\nOK\r\n`，不依赖后续 CR；e2e 恢复 41/41 |
 | 低 | `system/route.rs` 在 musl target 使用 `libc::time_t` 触发 deprecation 警告 | 改为 `as _`，Linux musl release/clippy 零告警 |
+| 高 | 实机部署后 `netrate` 返回 `eth1`（0 字节）而非模组网口 `eth2`：`detectUsbNetdev` 检查 `readlink('/sys/class/net/<n>/device')` 是否含 "usb"，但实机 sysfs 返回相对链接 `../../../2-1:2.0` 不含 "usb" | 改为读 `device/subsystem` 判断 `bus/usb`，循环改下标访问并补真实实现单测（`d1895d3`） |
+| 低 | 卸载 apk 后 rpcd 仍缓存 `mt5700` ucode 对象，`ubus list` 残留 | `postrm` 的 remove/apk 分支补 `/etc/init.d/rpcd reload` 并加测试断言（`9b97a12`） |
 
 ### 11.2 实机只读基线（仅只读命令）
 
@@ -202,3 +205,31 @@ MT5700_SDK_DIR=/path/to/openwrt-sdk-aarch64 \
 - mock e2e：修复 mock 模组两段式 PDU 提交夹具后，`MT5700_E2E_RPC_PORT=18768 bash tests/mock-modem/run-e2e.sh` **41/41 通过**（两段式第二步、`sms send` 两项恢复）；后端日志确认仅测试回环端口监听、生产路径无 TCP。
 - CI 远端：`checks.yml` 手动 dispatch（run `49493140523`，commit `ddd4718`）4 个 job 全部 success；Gitleaks 推送扫描通过。
 - 未执行：真机安装/写入类回归（无授权）、APK 产物构建。
+
+### 11.4 实机部署与 Task 19 首轮回归（2026-12-15，已获写入授权）
+
+- **安装包来源**：分支 CI `build-openwrt.yml` preview 通道（`workflow_dispatch`），最终 tag `preview-9b97a12`（commit `9b97a12`），`aarch64_cortex-a53-luci-app-mt5700-2.1.3-r1.apk`（2,845,543 字节）与 i18n APK；SHA256 与 Release `SHA256SUMS` 一致。
+- **实机信息**：Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / aarch64_cortex-a53 / apk-tools 3.0.5（不记录 IMEI、iSerial 等标识）。
+- **备份**：`/root/mt5700-preinstall-20261215/`（旧版 `/etc/config/mt5700d` 与旧程序 tar 包），卸载/重装后配置 md5 保持一致。
+- **实机回归结果**：
+
+| 项 | 结果 |
+| --- | --- |
+| 安装 / 升级重装 | `apk add --allow-untrusted --force-reinstall` 成功，`pre-upgrade`/`post-upgrade` 钩子正常，服务重启成功 |
+| 服务与进程 | `service mt5700d status` 为 running；pid 稳定，VmRSS 约 2.9 MB、10 线程 |
+| RPC 传输 | `ubus list` 同时出现 `mt5700`（rpcd ucode）与 `mt5700d`（后端）；`netstat` 无 `127.0.0.1:8765` 监听；`ubus -v list mt5700d` 列出 18 个方法 |
+| RPC 功能（经 rpcd 与直调） | `at`（`AT+CGMM`/`ATI`）、`batch`、`sms list`、`usage`、`netrate`（返回 `eth2` 真实计数器）、`logs`、`usb`、`task_list`、`events` 全部成功 |
+| CLI 动作 | `--on-uplink`、`--reload-config`、`--sync-serial-by-id`（4 个 by-id 链接，删除 0/告警 0）、init.d `ensure_interfaces`/`sync_serial_by_id` 均 rc=0 |
+| 认证密钥 | 临时设置 `websocket_auth_key` 后：无密钥直调 `mt5700d.at` 返回「认证失败」，经 rpcd（ucode 注入密钥）成功，CLI `--on-uplink` 成功；随后恢复空密钥并重启 |
+| USB hotplug 过滤 | `ACTION=remove`/`bind` 立即返回（0.00s）；`ACTION=add` 记录日志后等待 10s 拉起；`--hotplug-iface` 对 `ifdown` 立即忽略、`ifup` 识别 eth2（有地址跳过） |
+| 网络与连通性 | `MT5700M` up、默认路由 `dev eth2`、DNS 生效、设备侧 ping 223.5.5.5 0% 丢包；重启服务后网络不断 |
+| 防火墙 | `uci show firewall` 无 `at_rpc_wan_allow`；nft 保留 `at_module_wan_block` 等既有规则，未新增 RPC 放行规则 |
+| 迁移与清理 | `/etc/mt5700d/migrate-state` 为 `version=2`；`init.d` 168 行、ucode 1233 行；旧 `on-uplink.sh`/`migrate-legacy.sh` 与 `at-webserver` 进程均不存在 |
+| 卸载 | `apk del` 后服务停止、进程消失、`/etc/rc.d/*mt5700*` 清除、配置 md5 不变（修复 ② 后 `mt5700` ubus 对象在 rpcd reload 后注销） |
+| 重装 | 重新 `apk add` 后服务恢复、ubus 对象注册、`netrate` 返回 `eth2`、配置保持 |
+| 前端资产 | `/www/luci-static/resources/mt5700d/config-connection.js` 已无 `websocket_port` 字段；ACL 文件含 `mt5700d` |
+
+- **实机发现并修复**：
+  1. `mt5700.uc::detectUsbNetdev` 对实机 sysfs 相对 `device` 链接误判，导致 `netrate` 落到平台 WAN 口 `eth1`；改为按 `device/subsystem` 是否指向 `bus/usb` 判定（`d1895d3`），新增单测覆盖相对链接场景。
+  2. 卸载后 rpcd 仍缓存 `mt5700` ucode 对象；`postrm` 在 remove 与 apk 空参数分支补 `/etc/init.d/rpcd reload`（`9b97a12`）。
+- **未完成**：物理 USB 线拔插（远程无法插拔）、≥24h 长跑稳定性观察（Task 19 保持 `in_progress`）。
