@@ -260,7 +260,7 @@ impl Category {
             "main" | "logger" | "logcat" | "ringlog" | "state" | "state_cfg" => Category::Runtime,
             "config" => Category::Config,
             "async_runtime" => Category::Task,
-            "rpcserver" => Category::Rpc,
+            "rpcserver" | "ws_rpc" => Category::Rpc,
             "serial_linux" | "serialdetect" | "transport" => Category::Serial,
             "atclient" | "at_queue" => Category::At,
             "urc" => Category::Urc,
@@ -354,7 +354,7 @@ mod tests {
         let declared = [
             "async_runtime", "at_queue", "atclient", "config", "logger", "localtime", "logcat",
             "monthly", "nettime", "notify", "pdu", "qqbind", "qqpush", "ringlog", "rpcserver",
-            "schedconfig", "schedule", "serial_linux", "serialdetect", "signalgrade",
+            "ws_rpc", "schedconfig", "schedule", "serial_linux", "serialdetect", "signalgrade",
             "signalwatch", "sms", "sms_store", "state", "state_cfg", "transport", "urc", "usage",
         ];
         for m in declared {

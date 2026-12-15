@@ -16,8 +16,15 @@ libc = "0.2"
 async-trait = "0.1"
 # QQ 机器人 openid 自动绑定：后端直连官方 WebSocket 网关抓取事件
 # （rustls 栈与 ureq 共用，避免引入 openssl）
-tokio-tungstenite = { version = "0.24", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# 外部 RPC 服务：axum + 明文 WebSocket（ws://），供外部服务/插件接入状态同步与 RPC。
+# 仅使用 pure-Rust ws 实现（axum 的 ws 特性会带入 tokio-tungstenite），不引入 TLS 服务端。
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+# 结构化日志桥接：ws_rpc 使用 tracing 事件，经自定义 Layer 写入项目统一 logger。
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 # QQ 扫码绑定：解密官方回传的 AppSecret（AES-256-GCM，纯 Rust 实现，
 # 不引入 C/openssl，交叉编译到 Cortex-A53 时与 rustls 栈互不影响）
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }

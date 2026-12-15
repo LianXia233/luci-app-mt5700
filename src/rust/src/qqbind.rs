@@ -115,7 +115,7 @@ pub async fn run_bind(
             msg = rx.next() => {
                 match msg {
                     Some(Ok(Message::Text(t))) => {
-                        let v: serde_json::Value = serde_json::from_str(&t)
+                        let v: serde_json::Value = serde_json::from_str(t.as_str())
                             .map_err(|e| format!("帧解析失败: {e}"))?;
                         if v.get("op").and_then(|x| x.as_u64()) == Some(10) {
                             break v;
@@ -141,7 +141,7 @@ pub async fn run_bind(
             "shard": [0, 1],
         }
     });
-    tx.send(Message::Text(identify.to_string()))
+    tx.send(Message::Text(identify.to_string().into()))
         .await
         .map_err(|e| format!("发送 Identify 失败: {e}"))?;
     log_info!("QQ 绑定: 已上线监听（心跳 {}s），请给机器人发一条消息", hb_ms / 1000);
@@ -157,7 +157,7 @@ pub async fn run_bind(
             _ = tokio::time::sleep_until(last_hb + hb) => {
                 // 周期心跳（阻塞式读取会饿死心跳被网关踢线，这里按时间驱动）
                 let hb_frame = serde_json::json!({"op": 1, "d": last_seq});
-                if tx.send(Message::Text(hb_frame.to_string())).await.is_err() {
+                if tx.send(Message::Text(hb_frame.to_string().into())).await.is_err() {
                     return Err("发送心跳失败".into());
                 }
                 last_hb = tokio::time::Instant::now();
@@ -169,7 +169,7 @@ pub async fn run_bind(
                     None => return Err("网关连接已关闭".into()),
                 };
                 let frame: serde_json::Value = match msg {
-                    Message::Text(t) => match serde_json::from_str(&t) {
+                    Message::Text(t) => match serde_json::from_str(t.as_str()) {
                         Ok(v) => v,
                         Err(e) => { log_warn!("QQ 绑定: 忽略无法解析的帧: {e}"); continue; }
                     },

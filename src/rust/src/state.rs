@@ -227,6 +227,51 @@ impl StateCache {
         self.entries.write().await.clear();
     }
 
+    /// 激活一条白名单指令：不存在时插入空占位条目并刷新 `last_read`，由后台
+    /// 单任务按规则周期刷新（不在调用方上下文里下发 AT）。返回该指令是否在
+    /// 白名单内。供外部 WebSocket 订阅者在线时预热核心状态，避免订阅者把串口堵住。
+    pub async fn activate(&self, command: &str) -> bool {
+        let key = command.trim().to_uppercase();
+        let Some(rule) = self.rule(&key) else {
+            return false;
+        };
+        let mut entries = self.entries.write().await;
+        match entries.get_mut(&key) {
+            Some(entry) => {
+                entry.last_read = Instant::now();
+            }
+            None => {
+                // fetched_at 回拨到足够旧，下一轮后台循环立刻刷新；lines 为空时
+                // snapshot() 会跳过该条目，不会向外部暴露「空值」。
+                let stale = Instant::now()
+                    .checked_sub(rule.interval.saturating_mul(2))
+                    .unwrap_or_else(Instant::now);
+                entries.insert(
+                    key,
+                    Entry {
+                        lines: Vec::new(),
+                        fetched_at: stale,
+                        last_read: Instant::now(),
+                    },
+                );
+            }
+        }
+        true
+    }
+
+    /// 当前缓存的全量只读快照：`command（大写） -> 应答文本（行间 \r\n）`。
+    ///
+    /// 只读取已有缓存、不触发任何 AT；供外部 WebSocket 状态同步（Snapshot / Delta）
+    /// 使用。空条目（模组未应答）不进入快照，避免状态里出现无意义的空字符串。
+    pub async fn snapshot(&self) -> std::collections::BTreeMap<String, String> {
+        let entries = self.entries.read().await;
+        entries
+            .iter()
+            .filter(|(_, e)| !e.lines.is_empty())
+            .map(|(k, e)| (k.clone(), e.lines.join("\r\n")))
+            .collect()
+    }
+
     /// 后台刷新单任务：按各指令刷新周期预热「最近仍被读取」的指令。
     /// 整进程仅一个任务；页面离开后指令因 `last_read` 过期而自动停止刷新。
     pub async fn run(self: Arc<Self>, mut ctx: watch::Receiver<bool>) {
@@ -380,5 +425,42 @@ mod tests {
             .insert("AT^HCSQ?".into(), Entry { lines: vec![], fetched_at: Instant::now(), last_read: Instant::now() });
         cache.clear().await;
         assert!(cache.entries.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn activate_only_whitelisted_commands_and_marks_active() {
+        let (tx, _rx) = tokio::sync::mpsc::channel::<Unsolicited>(8);
+        let client = AtClient::new(config::default_config().at, tx);
+        let (_ctx_tx, ctx) = watch::channel(false);
+        let cache = StateCache::new(client, ctx);
+        assert!(cache.activate("at^hcsq?").await);
+        assert!(cache.entries.read().await.contains_key("AT^HCSQ?"));
+        assert!(cache.snapshot().await.is_empty(), "空占位条目不应进入状态快照");
+        assert!(!cache.activate("AT+CPMS?").await, "非白名单指令不得被激活");
+        assert!(!cache.entries.read().await.contains_key("AT+CPMS?"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_captures_cached_values_without_empty_entries() {
+        let (tx, _rx) = tokio::sync::mpsc::channel::<Unsolicited>(8);
+        let client = AtClient::new(config::default_config().at, tx);
+        let (_ctx_tx, ctx) = watch::channel(false);
+        let cache = StateCache::new(client, ctx);
+        cache.entries.write().await.insert(
+            "AT^HCSQ?".to_string(),
+            Entry {
+                lines: vec!["\"NR\",77,236,31".to_string(), "OK".to_string()],
+                fetched_at: Instant::now(),
+                last_read: Instant::now(),
+            },
+        );
+        cache.entries.write().await.insert(
+            "AT+CSQ?".to_string(),
+            Entry { lines: vec![], fetched_at: Instant::now(), last_read: Instant::now() },
+        );
+        let snap = cache.snapshot().await;
+        assert_eq!(snap.len(), 1, "空条目不应进入状态快照");
+        assert_eq!(snap.get("AT^HCSQ?").map(String::as_str), Some("\"NR\",77,236,31\r\nOK"));
+        assert!(!snap.contains_key("AT+CSQ?"));
     }
 }

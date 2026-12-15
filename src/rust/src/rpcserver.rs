@@ -373,10 +373,10 @@ impl RpcServer {
         self.handle_method(req).await
     }
 
-    /// 处理一条 ubus 调用：认证 + 分发，返回业务 `result` 或结构化错误。
+    /// 处理一条 ubus / WebSocket RPC 调用：认证 + 分发，返回业务 `result` 或结构化错误。
     ///
-    /// ubus 没有 JSON-RPC id，因此不复用外层 `{"id":...}` 信封。
-    #[cfg(target_os = "linux")]
+    /// ubus 没有 JSON-RPC id，因此不复用外层 `{"id":...}` 信封。WebSocket 外部服务
+    /// 同样复用这套分发，保证两条通道的方法语义、参数与错误码完全一致。
     pub async fn dispatch_call(
         &self,
         method: &str,
@@ -399,6 +399,50 @@ impl RpcServer {
             });
         }
         Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+    }
+
+    /// WebSocket 通道专用分发：连接握手已校验认证令牌，这里把当前认证密钥补进
+    /// params，复用 [`Self::dispatch_call`] 的既有认证与业务逻辑（不改变 ubus 语义）。
+    pub async fn dispatch_ws_call(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcCallError> {
+        if !params.is_object() {
+            params = serde_json::json!({});
+        }
+        if !self.auth_key.is_empty() && params.get("auth_key").is_none() {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("auth_key".to_string(), serde_json::Value::String(self.auth_key.clone()));
+            }
+        }
+        self.dispatch_call(method, params).await
+    }
+
+    /// 外部 WebSocket 状态同步读取：AT 通道连接状态。
+    pub fn at_connected(&self) -> bool {
+        self.client.connected()
+    }
+
+    /// 外部 WebSocket 状态同步读取：缓存状态键值快照（不触发新的 AT）。
+    pub async fn cache_values(&self) -> std::collections::BTreeMap<String, String> {
+        self.cache.snapshot().await
+    }
+
+    /// 仅在外部客户端在线时激活核心状态缓存，由后台缓存任务按规则周期刷新，
+    /// 避免在 WS/采集上下文中直接阻塞串口，也避免无消费者时白白下发 AT。
+    pub async fn warm_cache_value(&self, cmd: &str) {
+        let _ = self.cache.activate(cmd).await;
+    }
+
+    /// 外部 WebSocket 状态同步读取：使用量摘要原始快照。
+    pub async fn usage_snapshot(&self) -> crate::usage::UsageSnapshot {
+        self.usage.snapshot().await
+    }
+
+    /// 外部 WebSocket 状态同步读取：事件总线当前序号。
+    pub fn event_seq(&self) -> u64 {
+        self.hub.bus.seq.load(Ordering::Relaxed)
     }
 
     async fn handle_method(&self, req: &RpcRequest) -> serde_json::Value {

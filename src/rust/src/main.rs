@@ -52,6 +52,7 @@ mod transport;
 mod uplink;
 mod urc;
 mod usage;
+mod ws_rpc;
 
 use crate::config::Config;
 use crate::notify::Notifier;
@@ -94,6 +95,8 @@ async fn main() {
     if verbose {
         crate::logger::set_level(crate::logger::Level::Debug);
     }
+    // 外部 WebSocket RPC 的 tracing 事件桥接到项目统一 logger（幂等）。
+    crate::ws_rpc::init_tracing();
 
     if let Err(e) = run(verbose).await {
         log_error!("服务退出: {}", e);
@@ -263,6 +266,29 @@ async fn run(verbose: bool) -> Result<(), String> {
     // 上报分发：Broadcast 走事件总线，前端轮询 events(since) 拉取。
     let hub = rpc.hub();
     let broadcaster: Broadcaster = Arc::new(move |v: serde_json::Value| hub.broadcast(&v));
+
+    // 外部 WebSocket RPC（独立于 LuCI 的 ubus 通道，默认关闭）：启动失败只记日志，
+    // 不影响 LuCI 与原有业务；配置变更（ws_rpc_*）由服务重载/重启时重新绑定。
+    let mut ws_service = None;
+    if cfg.websocket.enabled {
+        let handler: Arc<dyn crate::ws_rpc::WsRpcHandler> = rpc.clone();
+        match crate::ws_rpc::WsRpcServer::start(handler, cfg.websocket.clone(), ctx_rx.clone()).await {
+            Ok(service) => {
+                log_debug!(
+                    Cat::Rpc,
+                    "外部 WebSocket RPC 已就绪：ws://{}{}",
+                    service.local_addr(),
+                    crate::ws_rpc::WS_PATH
+                );
+                ws_service = Some(service);
+            }
+            Err(e) => {
+                log_error!(Cat::Rpc, "外部 WebSocket RPC 启动失败（不影响 LuCI）：{}", e);
+            }
+        }
+    } else {
+        log_info!(Cat::Rpc, "外部 WebSocket RPC 未启用（ws_rpc_enabled=0）");
+    }
 
     log_info!(Cat::Rpc, "启动完成，LuCI RPC 走 ubus 对象 mt5700d（经 rpcd/ucode 代理）");
     if !verbose {
@@ -466,6 +492,9 @@ async fn run(verbose: bool) -> Result<(), String> {
         if let Some(handle) = serve_handle {
             let _ = handle.await;
         }
+        if let Some(service) = ws_service.take() {
+            service.shutdown().await;
+        }
     })
     .await;
 
@@ -571,6 +600,21 @@ fn log_config(cfg: &Config) {
     log_info!(Cat::Rpc,
         "LuCI RPC: ubus 对象 mt5700d（经 rpcd/ucode 代理），认证密钥: {}",
         if cfg.websocket.auth_key.is_empty() { "未设置" } else { "已设置" }
+    );
+    log_info!(Cat::Rpc,
+        "外部 WebSocket RPC: {}",
+        if cfg.websocket.enabled {
+            format!(
+                "启用（ws://{}:{}{}，监听范围 {}，认证令牌 {}）",
+                cfg.websocket.scope.bind_addr(),
+                cfg.websocket.port,
+                crate::ws_rpc::WS_PATH,
+                cfg.websocket.scope.as_str(),
+                if cfg.websocket.auth_key.is_empty() { "未设置" } else { "已设置" }
+            )
+        } else {
+            "关闭（ws_rpc_enabled=0）".to_string()
+        }
     );
 
     log_info!(Cat::Notify,

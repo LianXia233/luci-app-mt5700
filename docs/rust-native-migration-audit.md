@@ -1017,3 +1017,19 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 2. 卸载 apk 后 rpcd 仍缓存 `mt5700` ucode 对象；`Makefile` 的 `postrm` 在 `remove` 与 apk 空参数分支补 `/etc/init.d/rpcd reload`，`package-hooks-test` 增加断言，提交 `9b97a12`。
 
 **剩余未验证**：物理 USB 拔插（远程不可执行）、≥24h 长跑稳定性观察；Task 19 保持 `in_progress`。
+
+### 14.23 2026-12-15 外部 WebSocket RPC 服务（新增功能）
+
+**需求**：恢复并完善配置页「调制解调器连接」下的 RPC 服务监听能力，采用 `axum` + 明文 `ws://` + 轻量二进制状态同步帧（`Snapshot`/`Delta`/`rev`），面向外部服务与插件，默认关闭、默认端口 `6767`、默认本机监听，且不影响现有 LuCI/ubus。
+
+**实现**：
+
+1. **配置模型**（`config.rs`）：`WebSocketConfig` 新增 `enabled`/`port`/`scope`；UCI 新键 `ws_rpc_enabled`（默认 `0`）、`ws_rpc_port`（默认 `6767`，非法值告警回落）、`ws_rpc_scope`（`local` 默认 / `lan`，未知值回落 `local`）；历史 `websocket_port/bind/allow_wan` 继续忽略。`websocket_auth_key` 复用为外部握手令牌。
+2. **配置页**（`config-connection.js`）与默认配置（`root/etc/config/mt5700d`）：总开关默认关闭，开启后显示「本机（127.0.0.1）/ 局域网（0.0.0.0）」与端口输入（1~65535 校验），读写上述 UCI 键；保存后经既有抽屉/`uciSave` 与 `reloadService` 重启进程生效。
+3. **WS 服务**（`ws_rpc.rs`）：`axum 0.8` `ws` 特性 + `tokio` + `futures-util` + `bytes`；固定头 10 字节（`msg_type`/`flags`/`rev` 大端）+ JSON 载荷；`StateSync` 以 `tokio::sync::RwLock` 维护全量状态/`rev`，`broadcast` 扇出预编码 `Bytes` 增量帧；连接级有界 `mpsc`（64）`try_send` 背压，满/`Lagged` 时丢弃并补发 `FLAG_RESYNC` 快照；连接限制 32、消息 256 KiB、并发请求 16、写超时 10s、请求超时 120s；握手鉴权支持 `?token=` 与 `Authorization: Bearer`（401 拒绝）；`ping`/`state`/`resync` 之外复用 `RpcServer::dispatch_ws_call` 统一分发；`/healthz` 返回协议版本与 `rev`。
+4. **状态采集**：每 1s 读取 `connected`/缓存值/用量摘要/事件序号，仅变化时推进 `rev` 并广播；无客户端时不额外激活 AT，有客户端时仅 `StateCache::activate` 核心白名单键，由既有后台缓存任务按周期刷新。
+5. **生命周期**（`main.rs`）：`ws_rpc_enabled=1` 时启动，绑定失败只记 error 不影响主服务；退出走 `with_graceful_shutdown`，SIGTERM 后端口关闭。`tracing` 事件由自定义 `tracing_subscriber` Layer 转发项目 logger（分类 `rpc`）。
+6. **文档与测试**：新增 `docs/ws-rpc-api.md`（配置、帧格式、方法表、错误码、客户端示例、背压/重同步规则）；新增 `tests/ws-rpc-config-test.js`；`ws_rpc.rs` 内置 14 项单测（含真实 axum WebSocket 握手/Snapshot/Delta/RPC/resync/端口冲突与鉴权）。
+7. **依赖**：`axum 0.8.9`、`bytes 1.x`、`tracing 0.1.x`、`tracing-subscriber 0.3.x`，并将 `tokio-tungstenite` 0.24 升至 0.29 与 axum 对齐；均为纯 Rust、许可证落在现有白名单（已记入 `THIRD-PARTY-NOTICES.md`）。
+
+**验证**：Windows `cargo test --locked` 551 passed/2 ignored、Linux（WSL Rust 1.98）621 passed（1 项既有 root 权限测试在 root 环境不适用）+ 双端 clippy 零告警；WSL 真实后端启动冒烟（无令牌 401、Bearer 握手、Snapshot 首帧、ping/state、畸形帧 `-32600`、`/healthz`、SIGTERM 停止且端口关闭）通过；Node 37 项测试全绿、static-check 5 项全过、mock e2e 41/41；`cargo-deny` licenses/sources/bans 通过；`cargo zigbuild` x86_64-musl release 构建通过（3.89 MB，较原 3.48 MB 增加约 0.42 MB）。

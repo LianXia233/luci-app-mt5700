@@ -7,7 +7,7 @@
 ## 1. 结论
 
 1. **设备端业务 Shell 已清空到只剩 procd 与包管理器要求的骨架**：`root/` 下 6 个脚本、1946 行 → 4 个脚本、267 行（降 86%），其中真正的业务逻辑为 0 行。
-2. **rpcd 前端不再 fork 任何外部进程**：`fs.popen` 13 → 0，`/bin/sh -c` 2 → 0，`nc` 通道与 `/tmp/mt5700-rpc-*` 临时文件全部删除；RPC 唯一传输为进程内 `ubus` 模块直调后端对象 `mt5700d`。2026-12-15 已删除生产 TCP 监听（原 8765）、ucode `/proc/net/tcp` 端口预检及 `websocket_port/bind/allow_wan` 业务语义（仅 e2e 通过显式 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。
+2. **rpcd 前端不再 fork 任何外部进程**：`fs.popen` 13 → 0，`/bin/sh -c` 2 → 0，`nc` 通道与 `/tmp/mt5700-rpc-*` 临时文件全部删除；RPC 唯一传输为进程内 `ubus` 模块直调后端对象 `mt5700d`。2026-12-15 已删除生产 TCP 监听（原 8765）、ucode `/proc/net/tcp` 端口预检及 `websocket_port/bind/allow_wan` 业务语义（仅 e2e 通过显式 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。同日另新增**独立、默认关闭**的外部 WebSocket RPC 服务（UCI `ws_rpc_enabled/ws_rpc_port/ws_rpc_scope`，默认 `127.0.0.1:6767`，`axum` + 二进制状态同步帧 + 统一 RPC 方法，详见 `docs/ws-rpc-api.md`），与 LuCI 的 rpcd/ubus 传输互不影响。
 3. **UCI 与 ubus 都是纯 Rust 实现**，不链接 `libuci`/`libubus`，因此包 `Depends` 里没有任何新增 C 库；运行时只声明系统既有组件（`ubus`/`netifd`/`firewall4`/`ucode-mod-ubus`/`ucode-mod-uci`）。
 4. **生产路径的外部命令只剩 1 个 `modprobe`**（内核模块加载没有等价用户态写接口），另有 2 处 `ip` 调用位于 `#[cfg(test)]` 内，仅测试对照用。
 5. **构建与打包已验证**：aarch64 `aarch64_cortex-a53` SDK 交叉编译 rc=0，产出 2.68 MB IPK，包内 `usr/bin/mt5700d` 为 aarch64 静态 ELF；2026-12-15 另以 `zigbuild` 构建 `x86_64-unknown-linux-musl` release 并在 WSL 启动冒烟通过（rc=0，无 ubusd 时后台重试不崩溃、无 TCP 监听）。

@@ -56,6 +56,7 @@
 | 💬 **现代聊天式短信中心** | 完整 PDU / Text 短信收发与长短信自动合并分段，呈现**双向 IM 聊天时间轴**；支持本地 ChaCha20 加密归档，模组闪存与路由存储无缝融合成单条时间轴。 |
 | 🌐 **全自动拨号与全链路自愈** | USB NDIS / 转网口模式切换，承载网络链路状态守护与自动对账；缺失接口与防火墙 NAT 区域自动补齐，具备指数退避重拨与开机自启自愈。 |
 | 🔔 **多通道多格式告警推送** | 支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**，具备富文本 Markdown 表格卡片、内嵌跳转键盘与底部菜单，内置信号突变与定时巡检防刷屏节流保护。 |
+| 🔌 **外部 WebSocket RPC（可选）** | 独立于 LuCI 内部 ubus 通道的外部接入服务（默认关闭）：配置页一键启用，默认仅监听 `127.0.0.1:6767`（可切换本机 / 局域网与自定义端口），提供 `axum` + 明文 WebSocket + 二进制状态同步帧（`Snapshot` / `Delta` / `rev`）与统一 RPC 方法分发；详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。 |
 
 ---
 
@@ -327,7 +328,7 @@ flowchart TB
 
 1. **表现层 (LuCI WebUI)**：基于原生 ES6 与 LuCI 组件开发，纯 DOM / 矢量 SVG 驱动，不依赖重型框架；通过 `rpc.js` 统一封装 JSON-RPC 调用与 `events(since)` 事件轮询。
 2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。经 ucode 进程内 `ubus` 模块直调后端对象 `mt5700d`（不再 fork `nc`、不再写临时文件、不依赖 TCP 端口预检），保留 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
-3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（实机 VmRSS 约 2.9 MB），在 ubus 上注册对象 `mt5700d` 承接 LuCI RPC（不再监听 TCP 端口，仅测试可通过 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
+3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（实机 VmRSS 约 2.9 MB），在 ubus 上注册对象 `mt5700d` 承接 LuCI RPC（LuCI 内部不再监听 TCP 端口；仅测试可通过 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。另提供默认关闭的**外部 WebSocket RPC** 服务（`ws_rpc_enabled`，默认 `127.0.0.1:6767`，独立于 ubus，供外部服务/插件接入，接口见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)）。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
 4. **模组控制层 (AT 事务独占持锁)**：所有 AT 交互统一经过 `PriLock` 优先级队列调度，独占持有模组 PCUI 串口，彻底杜绝多进程抢占 TTY 引起的数据截断与指令挂死。
 
 #### AT 事务优先级调度等级 (PriLock)
@@ -518,6 +519,12 @@ config mt5700d 'config'
     option manage_interface '1'               # 接口纳管：1=缺失时自动建接口与绑定防火墙，0=纯手动
     option cellscan_timeout '180'             # 扫频超时保护阈值(秒)
 
+    # --- 外部 WebSocket RPC（默认关闭，供外部服务 / 插件接入）---
+    option websocket_auth_key ''              # RPC 认证令牌（ubus 注入 + 外部 WS 握手共用；留空不校验）
+    option ws_rpc_enabled '0'                 # 外部 WebSocket RPC 总开关：1=启用，0=关闭（默认）
+    option ws_rpc_port '6767'                 # 监听端口（1~65535，默认 6767）
+    option ws_rpc_scope 'local'               # 监听范围：local=本机 127.0.0.1（默认）/ lan=局域网 0.0.0.0
+
     # --- 远程事件通知配置 ---
     option notify_enabled '1'                 # 事件通知总开关
     option notify_timer_interval '10'         # 定时状态报告推送周期(分钟，默认 10)
@@ -575,6 +582,8 @@ sh tests/mock-modem/run-e2e.sh
 
 CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell 语法/shellcheck（error 级）→ `cargo test` → `cargo clippy -D warnings` → mock 模组 e2e。
 
+外部 WebSocket RPC 的配置/协议/文档契约由 `tests/ws-rpc-config-test.js` 与 `src/rust/src/ws_rpc.rs` 的单元测试、真实 axum WebSocket 集成测试共同覆盖；接口与帧格式详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
+
 ---
 
 ## ❓ 常见问题排错 (FAQ)
@@ -600,7 +609,18 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 </details>
 
 <details>
-<summary><b>3. 为什么与 QModem 互不兼容？</b></summary>
+<summary><b>3. 外部 WebSocket RPC 无法连接/被拒绝？</b></summary>
+
+1. 确认配置已启用并提交：`uci show mt5700d | grep ws_rpc`，`ws_rpc_enabled='1'`；保存后重启服务 `service mt5700d restart`；
+2. 检查监听是否建立：`netstat -lnt 2>/dev/null | grep -E ':(6767)\b'`；`local` 只监听 `127.0.0.1`，跨设备访问需把 `ws_rpc_scope` 改为 `lan`（并确认防火墙放行该 TCP 端口）；
+3. 若返回 401：确认握手携带 `?token=<websocket_auth_key>` 或 `Authorization: Bearer <websocket_auth_key>`；`lan` 监听时强烈建议设置认证密钥；
+4. 查看后端日志：`logread -e mt5700d | tail`，端口占用/权限不足会在启动时记录 `外部 WebSocket RPC 启动失败`，但不影响 LuCI 正常使用；
+5. 协议、帧格式与客户端示例见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
+
+</details>
+
+<details>
+<summary><b>4. 为什么与 QModem 互不兼容？</b></summary>
 
 MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件均需要独占该串口下发业务控制指令。若两者同时常驻，会造成指令交叉穿插、回执匹配错位（如将短消息应答当成拨号应答）甚至引起模组通信通道死锁。使用本插件无需配合 QModem。
 
