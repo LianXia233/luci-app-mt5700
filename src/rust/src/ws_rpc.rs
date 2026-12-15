@@ -18,8 +18,9 @@
 //! - 连接级背压：每个连接有容量固定的 `mpsc` 出站队列；`broadcast` 转发走
 //!   `try_send`，队列满或广播滞后（`Lagged`）时丢弃 Delta 并标记重同步，
 //!   随后补发带 `FLAG_RESYNC` 的 Snapshot。写出带超时，避免慢客户端无限堆积。
-//! - 认证：沿用 UCI `websocket_auth_key`；握手支持 `?token=` 或
-//!   `Authorization: Bearer`，留空则不校验。
+//! - 认证：使用外部 WebSocket 独立的 UCI `websocket_auth_key`（不与后端 ubus
+//!   对象认证 `ubus_auth_key` 共用）；握手支持 `?token=` 或
+//!   `Authorization: Bearer`；留空（默认）表示不校验，`lan` 监听启动时告警。
 //!
 //! # 帧格式（固定头 + 载荷）
 //!
@@ -481,7 +482,7 @@ impl DeltaGate {
 /// WebSocket 服务依赖的业务后端接口（生产由 [`crate::rpcserver::RpcServer`] 实现）。
 #[async_trait]
 pub trait WsRpcHandler: Send + Sync {
-    /// 调用统一 RPC 方法（与 ubus 通道共用同一分发）。
+    /// 调用统一 RPC 方法（复用同一业务分发，但不经过 ubus auth_key 校验）。
     async fn ws_call(
         &self,
         method: &str,
@@ -951,7 +952,7 @@ impl WsRpcServer {
             tracing::warn!(
                 target: "mt5700d::ws_rpc",
                 port = cfg.port,
-                "外部 WebSocket RPC 监听局域网（0.0.0.0）但 websocket_auth_key 为空，任何局域网主机均可访问"
+                "外部 WebSocket RPC 监听局域网（0.0.0.0）但 websocket_auth_key 为空（未配置时不校验），任何局域网主机均可访问"
             );
         }
 
@@ -1513,6 +1514,22 @@ mod tests {
             tokio::net::TcpStream::connect(addr).await.is_err(),
             "shutdown 后不应再接受连接"
         );
+    }
+
+    #[tokio::test]
+    async fn ws_server_empty_auth_key_allows_anonymous_connection() {
+        let mock = MockHandler::new();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = WsRpcServer::start(mock.clone(), test_cfg(0, ""), shutdown_rx)
+            .await
+            .expect("服务应绑定成功");
+        let addr = server.local_addr();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
+            .await
+            .expect("websocket_auth_key 为空时应允许匿名连接");
+        let snapshot = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(snapshot.msg_type, MSG_SNAPSHOT);
+        server.shutdown().await;
     }
 
     #[tokio::test]

@@ -30,10 +30,12 @@ for (const forbidden of ['fs.popen(', '/bin/sh -c', 'findNcBin(', 'findTimeoutBi
 
 assert(/ubusInvoke\('batch'/.test(src), 'batch 必须走 ubus 的 batch 方法');
 assert(/args\['auth_key'\] = authKey/.test(src), '必须继续注入 auth_key');
+assert(/cursor\.get\('mt5700d', 'config', 'ubus_auth_key'\)/.test(src), 'ubus 认证必须读取独立的 ubus_auth_key');
+assert(!/cursor\.get\('mt5700d', 'config', 'websocket_auth_key'\)/.test(src), 'ucode 不得复用外部 WebSocket 的 websocket_auth_key');
 assert(/uci\.cursor\(\)\.get_all/.test(src), 'UCI 读取必须走 cursor.get_all');
 assert(/fs\.lsdir\('/.test(src), 'sysfs 枚举必须走 fs.lsdir');
 assert(!/uciValueTokens|uciShowText|networkDevices\(netText\)/.test(src), '不得恢复 uci show 文本解析');
 
 assert(!/noReplyReply\([^)]/.test(src), 'noReplyReply 不得再携带 TCP 端口参数');
 
-console.log('ucode RPC transport: 11 项静态契约通过');
+console.log('ucode RPC transport: 13 项静态契约通过');

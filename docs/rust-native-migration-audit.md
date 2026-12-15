@@ -1033,3 +1033,17 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 7. **依赖**：`axum 0.8.9`、`bytes 1.x`、`tracing 0.1.x`、`tracing-subscriber 0.3.x`，并将 `tokio-tungstenite` 0.24 升至 0.29 与 axum 对齐；均为纯 Rust、许可证落在现有白名单（已记入 `THIRD-PARTY-NOTICES.md`）。
 
 **验证**：Windows `cargo test --locked` 551 passed/2 ignored、Linux（WSL Rust 1.98）621 passed（1 项既有 root 权限测试在 root 环境不适用）+ 双端 clippy 零告警；WSL 真实后端启动冒烟（无令牌 401、Bearer 握手、Snapshot 首帧、ping/state、畸形帧 `-32600`、`/healthz`、SIGTERM 停止且端口关闭）通过；Node 37 项测试全绿、static-check 5 项全过、mock e2e 41/41；`cargo-deny` licenses/sources/bans 通过；`cargo zigbuild` x86_64-musl release 构建通过（3.89 MB，较原 3.48 MB 增加约 0.42 MB）。
+
+### 14.24 2026-12-15 RPC 认证解耦：独立 websocket_auth_key
+
+**需求**：`websocket_auth_key` 不再与后端 ubus 对象认证复用；在 LuCI 中新增独立 `websocket_auth_key` 配置项（默认空字符串，支持手动输入与随机生成），同步配置读取/保存/界面展示与 WebSocket 认证校验逻辑，未配置时行为明确。
+
+**实现**：
+
+1. **配置模型**（`config.rs`、`root/etc/config/mt5700d`）：`Config` 新增 `ubus_auth_key`（UCI `ubus_auth_key`，默认空字符串）；`WebSocketConfig.auth_key` 只从 `websocket_auth_key` 读取（默认空字符串）；两者互不回退、互不复用。默认配置新增 `option ubus_auth_key ''`，`websocket_auth_key` 保持默认空字符串。
+2. **认证链路**：`mt5700.uc::readRpcConfig` 读取 `ubus_auth_key` 注入 ubus 调用；`main.rs` 用 `cfg.ubus_auth_key` 构造 `RpcServer`（`authorize` 仅约束 ubus/回环测试通道）；`poststart::query_has6` 直连 ubus 也读取 `ubus_auth_key`；`RpcServer::dispatch_ws_call` 改为直接调用 `handle_method` 并剥离 `params.auth_key`，不再注入或校验 ubus auth_key，外部 WS 认证完全由握手阶段的 `websocket_auth_key` 决定。
+3. **配置页**（`config-connection.js`）：RPC 服务下拆分为「LuCI 内部认证密钥」（`ubus_auth_key`）与独立「WebSocket 认证密钥」（`websocket_auth_key`）；后者默认空字符串、支持手动输入，并提供「随机生成」按钮（`crypto.getRandomValues` 24 字节 → base64url 32 字符，按钮点击回填并触发表单脏标记）；`snap`/`load`/`save` 同步读写两键并 trim 持久化。
+4. **行为约定**：`websocket_auth_key` 非空时握手必须携带 `?token=` 或 `Authorization: Bearer`（错误/缺失返回 401）；为空（默认）时不校验外部连接、所有客户端放行，仅在 `ws_rpc_scope=lan` 且令牌为空时于启动日志输出 warn。日志仅标明“未设置/已设置”，不输出令牌内容。
+5. **测试与文档**：`ws_rpc.rs` 新增空令牌匿名连接集成测试；`tests/ws-rpc-config-test.js` 增补独立键读取/默认值/随机生成/WS 剥离 `auth_key`/ucode 只读 `ubus_auth_key` 断言；`tests/ucode-rpc-transport-test.js` 增补 ucode 认证键断言；`tests/mock-modem/mock-uci` 为两键配置不同值（loopback e2e 仍以 `test-key-123` 通过，证明仅使用 `ubus_auth_key`）；同步 `docs/ws-rpc-api.md`、README、AGENTS 与历史记录说明。
+
+**验证**：Windows `cargo test --locked` 552 passed/2 ignored（新增 `ws_server_empty_auth_key_allows_anonymous_connection`）、Linux（WSL Rust 1.98）622 passed（另 1 项既有 root 权限测试在 root 环境不适用）+ 双端 clippy 零告警；mock e2e 41/41（`mock-uci` 设 `websocket_auth_key='ws-test-key-456'`、`ubus_auth_key='test-key-123'`，loopback 请求仅带 `test-key-123` 仍通过）；Node 37 项测试全绿、static-check 5 项全过；`cargo zigbuild` x86_64-musl release 通过（3.90 MB）。

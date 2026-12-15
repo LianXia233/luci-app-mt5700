@@ -18,11 +18,14 @@
 | `ws_rpc_enabled` | `0` / `1` | `0` | 外部 WebSocket RPC 总开关；默认关闭 |
 | `ws_rpc_port` | 整数 `1~65535` | `6767` | 监听端口；可自定义，非法值记录告警并回落 `6767` |
 | `ws_rpc_scope` | `local` / `lan` | `local` | 监听范围：`local` 仅绑定 `127.0.0.1`；`lan` 绑定 `0.0.0.0` |
-| `websocket_auth_key` | 字符串 | 空 | 认证令牌；与后端 ubus 对象认证共用。留空表示不校验外部连接（局域网监听时强烈建议设置） |
+| `websocket_auth_key` | 字符串 | 空字符串 | 外部 WebSocket 握手认证令牌；仅用于 `ws://`，与后端 ubus 对象认证配置（`ubus_auth_key`）完全独立。留空表示不校验外部连接（局域网监听时强烈建议设置）；可在 LuCI 手动输入或点击「随机生成」 |
+
+> **认证解耦**：后端 ubus 对象（rpcd ucode 与 CLI 直调）使用独立 UCI 键 `ubus_auth_key`（由 ucode 注入），默认同样为空字符串（表示不校验额外密钥）。`websocket_auth_key` 只从同名键读取，不会回退读取 `ubus_auth_key`，也不会被 ubus 通道使用；修改任一密钥互不影响。
 
 兼容说明：
 
 - 历史键 `websocket_port` / `websocket_bind` / `websocket_allow_wan` 仍然被忽略，不再具有业务语义；新功能只认 `ws_rpc_*`。
+- LuCI 配置页「**RPC 服务**」中，「LuCI 内部认证密钥」写入 `ubus_auth_key`，「WebSocket 认证密钥」写入 `websocket_auth_key`；后者除手动输入外提供「**随机生成**」按钮（`crypto.getRandomValues` 24 字节 → 32 字符 base64url），保存时去除首尾空白并持久化到 UCI。
 - 配置值持久化在 UCI；LuCI 保存后经 `uci save + apply` 触发服务重载，进程按新配置重新绑定（旧监听随旧进程退出关闭）。
 - 直接手工修改 UCI 后，请执行 `service mt5700d reload`（或 `/etc/init.d/mt5700d reload` / `restart`）使监听配置重新生效；仅执行 `mt5700d --reload-config` 不会重绑监听端口（该命令只重算 DNS）。
 
@@ -37,7 +40,7 @@
 
 - 协议为**明文 WebSocket（`ws://`）**，不提供服务端 TLS；请仅在本机或可信局域网启用，不要把端口映射到公网。
 - 默认 `local` 仅监听 `127.0.0.1`，不经过路由器防火墙；`lan` 监听 `0.0.0.0`，能否从局域网访问还取决于 OpenWrt 防火墙区域策略。
-- 设置 `websocket_auth_key` 后，握手必须携带令牌（见 §3.1）；令牌为空且监听 `lan` 时，启动日志会输出 `warn` 告警。
+- 设置 `websocket_auth_key` 后，握手必须携带令牌（见 §3.1）；未配置（默认空字符串）时不校验令牌、所有客户端均可连接，仅在监听 `lan` 时于启动日志输出 `warn` 告警。该令牌与 ubus 内部认证 `ubus_auth_key` 完全独立。
 - 令牌比较使用常数时间实现；日志不会输出令牌内容或带 `token` 的完整 URL。
 
 ---
@@ -80,13 +83,15 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 1. 查询参数：`ws://host:port/ws?token=<urlencode(auth_key)>`
 2. HTTP 头（非浏览器客户端推荐）：`Authorization: Bearer <auth_key>`
 
-令牌缺失或错误时，握手直接返回 HTTP `401 Unauthorized`，不会升级为 WebSocket。令牌为空时所有连接均放行。
+令牌缺失或错误时，握手直接返回 HTTP `401 Unauthorized`，不会升级为 WebSocket。令牌为空字符串时所有连接均放行（未配置时的明确行为）。
+
+鉴权只读取 `websocket_auth_key`：不会读取或回退到 ubus 内部认证密钥 `ubus_auth_key`；即使配置了 `ubus_auth_key`，未设置 `websocket_auth_key` 时外部连接仍无需令牌（反之亦然）。
 
 > 查询参数可能出现在反向代理/抓包日志中；能设置请求头的客户端优先使用 `Authorization`。
 
 ### 3.2 与 RPC 方法的关系
 
-WebSocket 连接完成握手鉴权后，调用 RPC 方法时**无需再在 `params` 中携带 `auth_key`**；服务端会在分发前把当前配置的密钥注入参数，复用与 ubus 相同的认证与业务逻辑。调用方若自行传入 `auth_key` 也不会改变鉴权结果。
+WebSocket 连接完成握手鉴权后，调用 RPC 方法时**无需在 `params` 中携带 `auth_key`**；服务端直接执行与 ubus 相同的业务分发，但**不经过** ubus 对象的 `ubus_auth_key` 校验，因此外部 WebSocket 认证与 ubus 内部认证完全解耦。调用方即使传入 `auth_key` 字段也会在分发前被剥离，不会改变鉴权结果。
 
 ---
 

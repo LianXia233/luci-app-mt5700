@@ -246,7 +246,7 @@ async fn run(verbose: bool) -> Result<(), String> {
     sms.set_notifier(notifier.clone());
     let mut rpc = RpcServer::new(
         client.clone(),
-        cfg.websocket.auth_key.clone(),
+        cfg.ubus_auth_key.clone(),
         scheduler.clone(),
         ctx_rx.clone(),
         cache.clone(),
@@ -598,8 +598,8 @@ fn log_config(cfg: &Config) {
     }
 
     log_info!(Cat::Rpc,
-        "LuCI RPC: ubus 对象 mt5700d（经 rpcd/ucode 代理），认证密钥: {}",
-        if cfg.websocket.auth_key.is_empty() { "未设置" } else { "已设置" }
+        "LuCI RPC: ubus 对象 mt5700d（经 rpcd/ucode 代理），ubus 认证密钥（ubus_auth_key）: {}",
+        if cfg.ubus_auth_key.is_empty() { "未设置（不校验）" } else { "已设置" }
     );
     log_info!(Cat::Rpc,
         "外部 WebSocket RPC: {}",
@@ -610,7 +610,7 @@ fn log_config(cfg: &Config) {
                 cfg.websocket.port,
                 crate::ws_rpc::WS_PATH,
                 cfg.websocket.scope.as_str(),
-                if cfg.websocket.auth_key.is_empty() { "未设置" } else { "已设置" }
+                if cfg.websocket.auth_key.is_empty() { "未设置（不校验连接）" } else { "已设置" }
             )
         } else {
             "关闭（ws_rpc_enabled=0）".to_string()

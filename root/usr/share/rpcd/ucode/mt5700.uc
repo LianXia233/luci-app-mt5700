@@ -20,8 +20,9 @@ let rpcFallbackSeq = 0;
 function readRpcConfig() {
 	const cursor = uci.cursor();
 	/* RPC 已改走进程内 ubus（对象 mt5700d），不再读取/探测 TCP 端口；
-	 * auth_key 仍由 UCI 注入后端对象作为额外认证层。 */
-	const authKey = cursor.get('mt5700d', 'config', 'websocket_auth_key') || '';
+	 * 后端 ubus 对象认证使用独立的 ubus_auth_key，与外部 WebSocket 的
+	 * websocket_auth_key 解耦（互不读取、互不复用）。 */
+	const authKey = cursor.get('mt5700d', 'config', 'ubus_auth_key') || '';
 	return { authKey: authKey };
 }
 
@@ -797,7 +798,7 @@ function noReplyReply() {
  *
  * 传输层由 ucode `ubus` 模块直接完成，不再 fork nc/sh、不再写 /tmp
  * 请求文件，也不再需要 8KB 行上限预检（ubus blob 上限 256KB 由后端
- * 自行校验）。auth_key 仍按原约定塞进参数，后端校验逻辑不变。
+ * 自行校验）。auth_key 使用独立的 ubus_auth_key，后端校验逻辑不变。
  *
  * 返回后端业务结果对象；连接失败/对象未注册时返回 null，由调用方
  * 统一转成 no-reply 错误并打开熔断。

@@ -398,13 +398,13 @@ fn query_has6() -> Option<bool> {
 			return None;
 		}
 	};
-	// 后端 ubus 对象与 rpcd 共用 websocket_auth_key 认证：CLI 子进程直连
-	// mt5700d 时必须同样带上，否则用户配置了密钥后 on_uplink/reload-config
-	// 会一直拿不到 AT 应答，IPv6 DNS 永远停在「无法判定」。
+	// CLI 子进程直连后端 ubus 对象，使用独立的 ubus 内部认证密钥 ubus_auth_key
+	//（与外部 WebSocket 的 websocket_auth_key 无关）；配置了密钥却不带时
+	// on_uplink/reload-config 会一直拿不到 AT 应答，IPv6 DNS 永远停在「无法判定」。
 	let auth_key = Uci::new()
 		.ok()
 		.and_then(|mut uci| {
-			uci.get("mt5700d.config.websocket_auth_key")
+			uci.get("mt5700d.config.ubus_auth_key")
 				.ok()
 				.flatten()
 				.and_then(|v| v.as_single().map(str::to_string))

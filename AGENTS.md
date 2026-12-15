@@ -265,9 +265,9 @@ cd src/rust && cargo test
 
 ### rpcd ucode 插件（`root/usr/share/rpcd/ucode/mt5700.uc`）
 
-- 只允许 `require('fs')`、`require('uci')`、`require('ubus')`。RPC 必须经进程内 `ubus.call('mt5700d', method, args)`，禁止 `fs.popen`/`/bin/sh -c`/`nc`/`timeout`/`/tmp` 请求文件等外部进程桥；`auth_key` 由 ucode 从 `mt5700d.config.websocket_auth_key` 注入。
+- 只允许 `require('fs')`、`require('uci')`、`require('ubus')`。RPC 必须经进程内 `ubus.call('mt5700d', method, args)`，禁止 `fs.popen`/`/bin/sh -c`/`nc`/`timeout`/`/tmp` 请求文件等外部进程桥；`auth_key` 由 ucode 从 `mt5700d.config.ubus_auth_key` 注入（仅用于后端 ubus 对象认证）。
 - **LuCI / rpcd 的唯一 RPC 传输是 ubus 对象 `mt5700d`**：不得恢复 8765 监听、`/proc/net/tcp` 端口预检或 `websocket_port`/`websocket_bind`/`websocket_allow_wan` 历史业务语义；旧 UCI 键只做无害兼容读取。`MT5700_TEST_RPC_PORT` 仅限 mock-modem e2e 测试开关，生产脚本/配置不得设置。
-- **外部 WebSocket RPC 是独立附加服务（默认关闭）**：仅由 `ws_rpc_enabled` / `ws_rpc_port`（默认 `6767`）/ `ws_rpc_scope`（`local` 默认 / `lan`）控制，实现位于 `src/rust/src/ws_rpc.rs`，握手鉴权复用 `websocket_auth_key`。必须保持默认关闭、默认仅监听 `127.0.0.1`，且绑定/运行错误只记日志、不得影响 ubus 与 LuCI。二进制帧固定头（`msg_type` / `flags` / `rev`，10 字节大端）与 `Snapshot` / `Delta` / `Request` / `Response` 语义、有界队列背压与重同步行为属于对外协议，修改必须同步 `docs/ws-rpc-api.md`、`tests/ws-rpc-config-test.js` 与相关 Rust 测试；`ws_rpc` 不得复用 rpcd ucode 的 `nc`/临时文件桥。
+- **外部 WebSocket RPC 是独立附加服务（默认关闭）**：仅由 `ws_rpc_enabled` / `ws_rpc_port`（默认 `6767`）/ `ws_rpc_scope`（`local` 默认 / `lan`）控制，实现位于 `src/rust/src/ws_rpc.rs`，握手鉴权使用独立的 `websocket_auth_key`（与 ubus 认证 `ubus_auth_key` 解耦，默认空字符串表示不校验）；`dispatch_ws_call` 不得经过 ubus `auth_key` 校验，且须剥离调用方传入的 `auth_key`。必须保持默认关闭、默认仅监听 `127.0.0.1`，且绑定/运行错误只记日志、不得影响 ubus 与 LuCI。二进制帧固定头（`msg_type` / `flags` / `rev`，10 字节大端）与 `Snapshot` / `Delta` / `Request` / `Response` 语义、有界队列背压与重同步行为属于对外协议，修改必须同步 `docs/ws-rpc-api.md`、`tests/ws-rpc-config-test.js` 与相关 Rust 测试；`ws_rpc` 不得复用 rpcd ucode 的 `nc`/临时文件桥。
 - UCI 读取走 `uci.cursor()`（`get`/`get_all`），sysfs 枚举走 `fs.lsdir`/`fs.readlink`/`fs.readfile`；不要恢复 `uci show` 文本解析或 shell 枚举。
 - `ucode-mod-ubus` / `ucode-mod-uci` 由 `luci-base` 传递依赖；不得在 Makefile 里重新引入 `netcat`/busybox `nc` 依赖。
 - 触及该文件必须过静态门禁，并在设备上执行 `ucode -c -s /usr/share/rpcd/ucode/mt5700.uc`（若设备 ucode 不支持 `-c`，至少 `ucode -s` 跑一次语法加载）。

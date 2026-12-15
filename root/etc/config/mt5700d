@@ -51,13 +51,16 @@ option dns_v6_2 '2400:3200::1'
 option dns_exclusive '1'
 	# LuCI 内部 RPC 走 rpcd 进程内 ubus（后端对象 mt5700d），不监听 TCP；
 	# 以下历史键 websocket_port/websocket_allow_wan/websocket_bind 在新版被忽略。
-	# auth_key 由 ucode 注入 ubus 调用，同时作为下方外部 WebSocket RPC 的握手令牌。
-	option websocket_auth_key ''            # RPC 访问密钥（留空则不验证；LuCI 登录态由 rpcd 会话保证）
+	# ubus_auth_key：后端 ubus 对象（rpcd ucode / CLI 直调）的独立认证密钥，
+	# 由 ucode 自动注入；默认空字符串表示不校验额外密钥。与外部 WebSocket 认证无关。
+	option ubus_auth_key ''
+	# websocket_auth_key：外部 WebSocket RPC 的握手令牌（仅 ws:// 使用），
+	# 默认空字符串表示不校验外部连接；与 ubus_auth_key 独立，可在配置页手动输入或随机生成。
+	option websocket_auth_key ''
 	option cellscan_timeout '180'           # 一次 ^CELLSCAN 全网扫频允许运行的秒数（下限 10）
 	# 外部 WebSocket RPC 服务（独立于 LuCI 的 ubus 通道，供外部服务与插件接入）。
 	# 默认关闭；启用后默认仅监听本机 127.0.0.1:6767（ws://127.0.0.1:6767/ws）。
 	# ws_rpc_scope：local=仅本机 / lan=局域网（0.0.0.0，受防火墙约束）。
-	# 认证令牌复用 websocket_auth_key；留空时外部连接无需令牌，lan 监听时强烈建议设置。
 	option ws_rpc_enabled '0'               # 外部 WebSocket RPC 总开关（0=关闭，1=启用）
 	option ws_rpc_port '6767'               # 监听端口（1~65535，默认 6767）
 	option ws_rpc_scope 'local'             # 监听范围：local=本机（127.0.0.1）/ lan=局域网（0.0.0.0）

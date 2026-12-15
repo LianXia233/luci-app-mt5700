@@ -21,8 +21,8 @@
  *   Rust 侧的 AT 执行结果（timeout = 模组静默或排队预算耗尽；缺省 = 模组回了 ERROR）
  * - subscribe/unsubscribe：事件轮询拉取增量（RPC 为请求-响应模型）。订阅者收到的事件类型：
  *   urc_data（由 raw_data 文本解析而来）/ new_sms / incoming_call / pdcp_data / memory_full / cellscan
- * - 认证：LuCI 登录态由 rpcd 会话/ACL 保证；UCI websocket_auth_key 由 ucode 代理附加，
- *   页面无需输入密钥（密钥配置保持向后兼容）
+ * - 认证：LuCI 登录态由 rpcd 会话/ACL 保证；UCI ubus_auth_key 由 ucode 代理附加，
+ *   页面无需输入密钥（与外部 WebSocket 的 websocket_auth_key 相互独立）
  */
 
 // rpcd 对象 mt5700 的方法声明（与 root/usr/share/rpcd/ucode/mt5700.uc 对应）

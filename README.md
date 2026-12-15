@@ -519,8 +519,11 @@ config mt5700d 'config'
     option manage_interface '1'               # 接口纳管：1=缺失时自动建接口与绑定防火墙，0=纯手动
     option cellscan_timeout '180'             # 扫频超时保护阈值(秒)
 
+    # --- RPC 认证密钥（外部 WebSocket 与 LuCI 内部 ubus 相互独立）---
+    option ubus_auth_key ''                   # LuCI 内部 ubus 额外认证密钥（rpcd ucode 注入；留空不校验）
+    option websocket_auth_key ''              # 外部 WebSocket 握手令牌（仅 ws://；留空不校验，配置页可随机生成）
+
     # --- 外部 WebSocket RPC（默认关闭，供外部服务 / 插件接入）---
-    option websocket_auth_key ''              # RPC 认证令牌（ubus 注入 + 外部 WS 握手共用；留空不校验）
     option ws_rpc_enabled '0'                 # 外部 WebSocket RPC 总开关：1=启用，0=关闭（默认）
     option ws_rpc_port '6767'                 # 监听端口（1~65535，默认 6767）
     option ws_rpc_scope 'local'               # 监听范围：local=本机 127.0.0.1（默认）/ lan=局域网 0.0.0.0
@@ -613,7 +616,7 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 
 1. 确认配置已启用并提交：`uci show mt5700d | grep ws_rpc`，`ws_rpc_enabled='1'`；保存后重启服务 `service mt5700d restart`；
 2. 检查监听是否建立：`netstat -lnt 2>/dev/null | grep -E ':(6767)\b'`；`local` 只监听 `127.0.0.1`，跨设备访问需把 `ws_rpc_scope` 改为 `lan`（并确认防火墙放行该 TCP 端口）；
-3. 若返回 401：确认握手携带 `?token=<websocket_auth_key>` 或 `Authorization: Bearer <websocket_auth_key>`；`lan` 监听时强烈建议设置认证密钥；
+3. 若返回 401：说明已配置 `websocket_auth_key`，请确认握手携带 `?token=<websocket_auth_key>` 或 `Authorization: Bearer <websocket_auth_key>`（该令牌与 LuCI 内部 `ubus_auth_key` 独立，可在配置页手动输入或「随机生成」）；留空则不校验外部连接，`lan` 监听时强烈建议设置；
 4. 查看后端日志：`logread -e mt5700d | tail`，端口占用/权限不足会在启动时记录 `外部 WebSocket RPC 启动失败`，但不影响 LuCI 正常使用；
 5. 协议、帧格式与客户端示例见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
 

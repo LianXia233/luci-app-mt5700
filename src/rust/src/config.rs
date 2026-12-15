@@ -529,8 +529,9 @@ pub struct WebSocketConfig {
     pub port: u16,
     /// 监听范围（UCI `ws_rpc_scope`：local / lan）。
     pub scope: WsRpcScope,
-    /// 认证令牌：沿用历史键 `websocket_auth_key`，同时用于后端 ubus 对象
-    /// 额外认证与外部 WebSocket 握手鉴权（留空表示不校验）。
+    /// 外部 WebSocket 握手认证令牌（UCI `websocket_auth_key`，默认空字符串）。
+    /// 仅用于 `ws://` 连接鉴权，与后端 ubus 对象的 `ubus_auth_key` 完全独立；
+    /// 留空表示不校验外部连接（`lan` 监听时启动日志会告警）。
     pub auth_key: String,
     /// 一次 ^CELLSCAN 允许跑多久；读 UCI cellscan_timeout，下限 10s，默认 180s
     pub scan_timeout: Duration,
@@ -584,6 +585,12 @@ pub struct Config {
     /// （短信/来电/信号推送的留痕），这个装全部业务类运行痕迹
     /// （AT 收发、拨号对账、接口拉起…）。分开放是因为两者的读者与清理时机都不同。
     pub log: LogConfig,
+    /// LuCI 内部 ubus RPC 的额外认证密钥（UCI `ubus_auth_key`，默认空字符串）。
+    ///
+    /// 由 rpcd ucode 从同一 UCI 键读取并注入 `mt5700d` ubus 调用参数；
+    /// 与外部 WebSocket RPC 的 `websocket_auth_key` 完全独立（互不复用、互不回退）。
+    /// 留空表示不校验额外密钥；ubusd 访问权限与 rpcd 会话/ACL 仍然生效。
+    pub ubus_auth_key: String,
     pub websocket: WebSocketConfig,
     pub schedule: ScheduleConfig,
     /// 使用量统计的自动清零日：**每月几号**（默认 1 号，范围 1~31）。
@@ -673,6 +680,7 @@ pub fn default_config() -> Config {
             plugin_file: String::new(),
             plugin_file_max_bytes: crate::logger::DEFAULT_PLUGIN_LOG_BYTES,
         },
+        ubus_auth_key: String::new(),
         websocket: WebSocketConfig {
             enabled: false,
             port: DEFAULT_WS_RPC_PORT,
@@ -973,7 +981,9 @@ pub async fn load_config() -> Config {
 
     // LuCI 内部 RPC 走 rpcd 进程内 ubus（对象 mt5700d）：不再解析/监听历史
     // websocket_port / bind / allow_wan；旧配置里的这些键被忽略并保持无害。
-    // auth_key 同时作为后端 ubus 对象与外部 WebSocket RPC 的认证令牌。
+    // ubus_auth_key 是后端 ubus 对象（rpcd ucode / CLI 直调）的独立认证密钥；
+    // websocket_auth_key 仅作为外部 WebSocket RPC 的握手令牌，两者互不复用。
+    cfg.ubus_auth_key = values.str("ubus_auth_key", "");
     cfg.websocket.auth_key = values.str("websocket_auth_key", "");
     // 外部 WebSocket RPC 服务（独立于 ubus，供外部服务/插件接入）：
     // 默认关闭，默认端口 6767，默认仅本机监听；非法端口回落默认并告警。
@@ -1532,6 +1542,8 @@ mod tests {
         assert_eq!(cfg.websocket.scope, WsRpcScope::Local);
         assert_eq!(cfg.websocket.scope.bind_addr(), "127.0.0.1");
         assert_eq!(WsRpcScope::Lan.bind_addr(), "0.0.0.0");
+        assert!(cfg.ubus_auth_key.is_empty(), "ubus 认证密钥默认应为空字符串");
+        assert!(cfg.websocket.auth_key.is_empty(), "WebSocket 认证令牌默认应为空字符串");
     }
 
     #[test]

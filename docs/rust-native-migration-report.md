@@ -135,7 +135,7 @@ Rust 后端约 39.5k 行；`cargo test` 共 608 项：Linux 606 passed / 0 faile
 
 1. 先产出适配设备的 APK（25.12/ImmortalWRT SNAPSHOT，`aarch64_cortex-a53`）。安装：`apk add --allow-untrusted ./<arch>-luci-app-mt5700-*.apk ./<arch>-luci-i18n-mt5700-*.apk`（若同版本号被跳过，使用 `--force-reinstall` 或先提升 `PKG_RELEASE`），确认 `Depends`（`libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`）可解析、无 `uninstallable arch`；opkg 系统用对应 IPK。
 2. `uci show mt5700d`、`/etc/init.d/mt5700d enable && start`，确认 procd 实例起来、`ubus list | grep mt5700d` 有对象、无 127.0.0.1:8765 监听。
-3. `ubus call mt5700d at '{"cmd":"ATI"}'` 与前端页面各调一次，确认 RPC 走 ubus 不再是 TCP/nc；再验证配置 `websocket_auth_key` 后 CLI `--on-uplink` 与前端仍正常。
+3. `ubus call mt5700d at '{"cmd":"ATI"}'` 与前端页面各调一次，确认 RPC 走 ubus 不再是 TCP/nc；再验证配置 `ubus_auth_key` 后 CLI `--on-uplink` 与前端仍正常（外部 WebSocket 令牌使用独立的 `websocket_auth_key`）。
 4. USB 拔插三次，确认 `--hotplug-usb` 只在 `ACTION=add` 触发、`new_id` 绑定、`/dev/ttyUSB*` 与 by-id 链接稳定。
 5. 自动拨号 → `ifstatus` 拿到 v4/v6 → 断网恢复 → 默认路由与 DNS 变化符合预期；改 DNS 后 `reload_service` 能更新 resolv.conf。
 6. `fw4` 规则存在且 `ubus call firewall reload` 成功；旧规则 `at_webserver_wan_*` 与历史 `at_rpc_wan_allow` 已被清理，且不再生成 RPC 端口放行规则。
@@ -174,7 +174,7 @@ MT5700_SDK_DIR=/path/to/openwrt-sdk-aarch64 \
 | 阻塞 | 非 Unix `FileLock` 占位实现不创建增量文件，`Uci::commit` 在无 delta 时 `truncate_in_place` 报 NotFound（Windows `default_options_block_module_and_do_not_allow_rpc` 暴露） | 非 Unix 锁在 `create=true` 时按 Unix 语义创建增量文件 |
 | 高 | spec 开放问题 5 未关闭：生产仍监听 TCP 8765，ucode 仍读 `websocket_port` 并做 `/proc/net/tcp` 预检；端口换绑/非回环监听时会误报「后端未运行」，且防火墙仍生成 `at_rpc_wan_allow` | 移除生产 TCP 监听与 `websocket_port/bind/allow_wan` 业务语义（旧 UCI 键忽略、配置解析保留 `auth_key`/`cellscan_timeout`）；ucode 删除 `tcpHasListen`/`toHexUpper`/端口预检，仅保留 15s 熔断；防火墙不再生成 `at_rpc_wan_allow` 并继续清理历史规则；前端配置页移除失效字段；e2e 改由显式 `MT5700_TEST_RPC_PORT` 启用固定回环测试传输 |
 | 中 | USB hotplug 丢失原 `ACTION=add` 过滤，`remove/bind/unbind` 也会等 10 秒并触发 on_uplink | `poststart::hotplug_usb` 增加 `usb_hotplug_matches(action, product)`（允许空 ACTION 供手动执行）并补单测 |
-| 中 | 配置 `websocket_auth_key` 后，CLI `--on-uplink`/`--reload-config`/`--hotplug-iface` 直连 `mt5700d.at` 未带密钥，IPv6 判定永远失败 | `poststart::query_has6` 从 UCI 读取 `websocket_auth_key` 并随 `at` 参数传入 |
+| 中 | 配置 ubus 认证密钥后，CLI `--on-uplink`/`--reload-config`/`--hotplug-iface` 直连 `mt5700d.at` 未带密钥，IPv6 判定永远失败 | `poststart::query_has6` 从 UCI 读取 ubus 认证密钥并随 `at` 参数传入（原为共用的 `websocket_auth_key`，2026-12-15 已解耦为 `ubus_auth_key`，见审计 §14.24） |
 | 中 | `--reload-config` 未复刻旧 `apply_dns_restart`：DNS 改动后已取址接口不 ifup，resolv.conf 可能不更新 | DNS 改动/清除列表去重后，对有地址接口调用 `ops.up`，失败记日志 |
 | 中 | 设备使用 apk-tools 3.0.5，`pre-deinstall`/`post-deinstall` 不传 `$1`，`prerm`/`postrm` 的 `$1=remove` 分支在 apk 下永不命中 | 钩子新增空参数分支且仅当 `command -v apk` 时生效（opkg 语义不变），`package-hooks-test` 补断言；设备 apk 实际由 `default_prerm` 先停服/disable，本分支做幂等兜底 |
 | 高 | mock e2e 两个短信用例超时（两段式第二步、`sms send`）：mock 只按 `\r` 切分命令，后端对以 Ctrl+Z 结尾的 PDU 不补 CR，提交滞留在缓冲区直到下一条命令的 CR 才被一起送出 | mock 在 `awaitingPdu` 输入态收到 `0x1A` 时立即截取 PDU 提交并回 `+CMGS: 1\r\nOK\r\n`，不依赖后续 CR；e2e 恢复 41/41 |
@@ -220,7 +220,7 @@ MT5700_SDK_DIR=/path/to/openwrt-sdk-aarch64 \
 | RPC 传输 | `ubus list` 同时出现 `mt5700`（rpcd ucode）与 `mt5700d`（后端）；`netstat` 无 `127.0.0.1:8765` 监听；`ubus -v list mt5700d` 列出 18 个方法 |
 | RPC 功能（经 rpcd 与直调） | `at`（`AT+CGMM`/`ATI`）、`batch`、`sms list`、`usage`、`netrate`（返回 `eth2` 真实计数器）、`logs`、`usb`、`task_list`、`events` 全部成功 |
 | CLI 动作 | `--on-uplink`、`--reload-config`、`--sync-serial-by-id`（4 个 by-id 链接，删除 0/告警 0）、init.d `ensure_interfaces`/`sync_serial_by_id` 均 rc=0 |
-| 认证密钥 | 临时设置 `websocket_auth_key` 后：无密钥直调 `mt5700d.at` 返回「认证失败」，经 rpcd（ucode 注入密钥）成功，CLI `--on-uplink` 成功；随后恢复空密钥并重启 |
+| 认证密钥 | 临时设置 ubus 认证密钥后：无密钥直调 `mt5700d.at` 返回「认证失败」，经 rpcd（ucode 注入密钥）成功，CLI `--on-uplink` 成功；随后恢复空密钥并重启（当时 ubus 与 WS 共用 `websocket_auth_key`，现已解耦为 `ubus_auth_key` / `websocket_auth_key`，见审计 §14.24） |
 | USB hotplug 过滤 | `ACTION=remove`/`bind` 立即返回（0.00s）；`ACTION=add` 记录日志后等待 10s 拉起；`--hotplug-iface` 对 `ifdown` 立即忽略、`ifup` 识别 eth2（有地址跳过） |
 | 网络与连通性 | `MT5700M` up、默认路由 `dev eth2`、DNS 生效、设备侧 ping 223.5.5.5 0% 丢包；重启服务后网络不断 |
 | 防火墙 | `uci show firewall` 无 `at_rpc_wan_allow`；nft 保留 `at_module_wan_block` 等既有规则，未新增 RPC 放行规则 |

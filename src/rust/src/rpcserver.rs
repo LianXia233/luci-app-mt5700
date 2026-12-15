@@ -14,6 +14,9 @@
 //!   应答: {"id":1,"result":{"success":true,"data":"..."}}
 //!   错误: {"id":1,"error":{"code":-1,"message":"..."}}
 //!
+//! `auth_key` 仅用于 ubus / 回环测试传输的 `ubus_auth_key` 校验；外部 WebSocket
+//! 通道在握手阶段使用独立的 `websocket_auth_key`，分发时不经过这里的认证。
+//!
 //! 另支持方法：logs / task_status / task_cancel / task_list。
 //! 事件不主动推送：前端通过 events(since) 拉取增量（LuCI RPC 为请求-响应模型）。
 
@@ -167,6 +170,21 @@ pub struct RpcCallError {
     pub message: String,
 }
 
+/// 将 JSON-RPC 风格的应答信封折叠为业务结果或结构化错误。
+fn response_into_result(response: serde_json::Value) -> Result<serde_json::Value, RpcCallError> {
+    if let Some(error) = response.get("error") {
+        return Err(RpcCallError {
+            code: error.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
+            message: error
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("RPC 错误")
+                .to_string(),
+        });
+    }
+    Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+}
+
 /// IMEI 写入被拒时统一返回的业务失败对象。
 ///
 /// 单条 `at` 与批量 `batch` 必须给前端完全相同的字段（`cause` / `code` /
@@ -183,6 +201,8 @@ fn imei_reject_result(err: &RpcCallError) -> serde_json::Value {
 
 pub struct RpcServer {
     client: Arc<AtClient>,
+    /// ubus / 回环测试传输的认证密钥（UCI `ubus_auth_key`）。
+    /// 外部 WebSocket 不使用该字段（握手使用独立的 `websocket_auth_key`）。
     auth_key: String,
     sched: Arc<Scheduler>,
     hub: Hub,
@@ -373,10 +393,12 @@ impl RpcServer {
         self.handle_method(req).await
     }
 
-    /// 处理一条 ubus / WebSocket RPC 调用：认证 + 分发，返回业务 `result` 或结构化错误。
+    /// 处理一条 ubus RPC 调用：认证 + 分发，返回业务 `result` 或结构化错误。
     ///
-    /// ubus 没有 JSON-RPC id，因此不复用外层 `{"id":...}` 信封。WebSocket 外部服务
-    /// 同样复用这套分发，保证两条通道的方法语义、参数与错误码完全一致。
+    /// ubus 没有 JSON-RPC id，因此不复用外层 `{"id":...}` 信封。
+    /// 仅 Linux 生产路径（`ubus_rpc`）使用；外部 WebSocket 走 [`Self::dispatch_ws_call`]，
+    /// 不经过这里的 `auth_key` 校验。
+    #[cfg(target_os = "linux")]
     pub async fn dispatch_call(
         &self,
         method: &str,
@@ -388,21 +410,12 @@ impl RpcServer {
             params,
         };
         let response = self.authorize(&req).await;
-        if let Some(error) = response.get("error") {
-            return Err(RpcCallError {
-                code: error.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
-                message: error
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("RPC 错误")
-                    .to_string(),
-            });
-        }
-        Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+        response_into_result(response)
     }
 
-    /// WebSocket 通道专用分发：连接握手已校验认证令牌，这里把当前认证密钥补进
-    /// params，复用 [`Self::dispatch_call`] 的既有认证与业务逻辑（不改变 ubus 语义）。
+    /// WebSocket 通道专用分发：握手已按独立的 `websocket_auth_key` 校验，
+    /// 这里直接执行业务分发，不再经过 ubus 对象的 `auth_key`（`ubus_auth_key`）
+    /// 校验，确保外部 WebSocket 认证与 ubus 内部认证完全解耦。
     pub async fn dispatch_ws_call(
         &self,
         method: &str,
@@ -411,12 +424,17 @@ impl RpcServer {
         if !params.is_object() {
             params = serde_json::json!({});
         }
-        if !self.auth_key.is_empty() && params.get("auth_key").is_none() {
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert("auth_key".to_string(), serde_json::Value::String(self.auth_key.clone()));
-            }
+        // `auth_key` 是 ubus 内部认证参数，不属于外部 WebSocket 协议；即使传入也剥离。
+        if let Some(obj) = params.as_object_mut() {
+            obj.remove("auth_key");
         }
-        self.dispatch_call(method, params).await
+        let req = RpcRequest {
+            id: serde_json::Value::Null,
+            method: method.to_string(),
+            params,
+        };
+        let response = self.handle_method(&req).await;
+        response_into_result(response)
     }
 
     /// 外部 WebSocket 状态同步读取：AT 通道连接状态。
