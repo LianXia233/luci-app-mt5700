@@ -188,11 +188,13 @@ define Package/luci-app-mt5700/postrm
 		remove)
 			/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
 			rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+			/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 			;;
 		"")
 			if command -v apk >/dev/null 2>&1; then
 				/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
 				rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+				/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 			fi
 			;;
 	esac

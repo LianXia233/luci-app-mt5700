@@ -61,6 +61,7 @@ assert(/mt5700d disable/.test(postrm), 'postrm remove 必须 disable');
 assert(/rm -f \/etc\/rc\.d\/S99mt5700d/.test(postrm), 'postrm 必须清理 S99 rc.d 链接');
 assert(!/rm .*\/etc\/config\/mt5700d/.test(postrm), 'postrm 不得删除用户配置');
 assert(!/rm .*\/etc\/mt5700d\/migrate-state/.test(postrm), 'postrm 不得删除迁移标记');
+assert(/rpcd reload/.test(postrm), 'postrm 卸载后必须 reload rpcd，注销缓存的 mt5700 ucode 对象');
 
 /* 4. 兼容性：postinst 的 restart 失败仍要回到 start，避免升级后服务停着。 */
 assert(/restart[^\n]*\|\|[^\n]*start/.test(postinst), 'postinst restart 失败必须回退 start');
