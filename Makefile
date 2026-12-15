@@ -161,9 +161,17 @@ endef
 define Package/luci-app-mt5700/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
+	# opkg 按 $1=remove/upgrade 区分；apk 的 pre-deinstall 不传参数，且升级走
+	# pre-upgrade（不执行本脚本）。空参数仅在 apk 环境下按 remove 处理，
+	# opkg 若传入空参数保持原行为（不动服务），避免升级路径误停。
 	case "$$1" in
 		remove)
 			/etc/init.d/mt5700d stop >/dev/null 2>&1 || true
+			;;
+		"")
+			if command -v apk >/dev/null 2>&1; then
+				/etc/init.d/mt5700d stop >/dev/null 2>&1 || true
+			fi
 			;;
 	esac
 }
@@ -180,6 +188,12 @@ define Package/luci-app-mt5700/postrm
 		remove)
 			/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
 			rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+			;;
+		"")
+			if command -v apk >/dev/null 2>&1; then
+				/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
+				rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+			fi
 			;;
 	esac
 }

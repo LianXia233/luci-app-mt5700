@@ -301,7 +301,7 @@ fn query_socket() -> Result<Socket, RouteError> {
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     socket.bind_auto()?;
     let timeout = libc::timeval {
-        tv_sec: QUERY_TIMEOUT.as_secs() as libc::time_t,
+        tv_sec: QUERY_TIMEOUT.as_secs() as _,
         tv_usec: 0,
     };
     let rc = unsafe {

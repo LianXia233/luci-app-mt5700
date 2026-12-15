@@ -19,10 +19,14 @@
 //! rule 会被漏掉（具名 `lan` zone 甚至会触发重复建区）。这里按段类型遍历，
 //! 同时覆盖具名与匿名段；对标准 OpenWrt 配置行为完全一致。
 
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use crate::log_info;
+#[cfg(target_os = "linux")]
 use crate::log_warn;
+#[cfg(target_os = "linux")]
 use crate::system::ubus::UbusClient;
 use crate::system::uci::{Package, Section, Uci};
 
@@ -44,7 +48,6 @@ pub const DEFAULT_IFACE_6G: &str = "MT5700Mv6";
 
 const DEFAULT_MODULE_HOST: &str = "192.168.8.1";
 const DEFAULT_MODULE_PORT: &str = "20249";
-const DEFAULT_RPC_PORT: &str = "8765";
 
 /// `apply_firewall_rules` 读取的配置项。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +60,6 @@ pub struct RuleOptions {
 	pub module_host: String,
 	/// `network_port`：模组管理端口。
 	pub module_port: String,
-	/// `websocket_allow_wan`：是否放行内网访问 RPC 端口。
-	pub rpc_allow_wan: bool,
-	/// `websocket_port`：RPC 端口。
-	pub rpc_port: String,
 }
 
 impl Default for RuleOptions {
@@ -70,8 +69,6 @@ impl Default for RuleOptions {
 			restrict_module: false,
 			module_host: DEFAULT_MODULE_HOST.to_string(),
 			module_port: DEFAULT_MODULE_PORT.to_string(),
-			rpc_allow_wan: false,
-			rpc_port: DEFAULT_RPC_PORT.to_string(),
 		}
 	}
 }
@@ -88,8 +85,6 @@ pub fn load_rule_options(uci: &mut Uci) -> Result<RuleOptions, String> {
 		restrict_module: config_bool(section, "network_restrict_access", false),
 		module_host: config_str(section, "network_host", &defaults.module_host),
 		module_port: config_str(section, "network_port", &defaults.module_port),
-		rpc_allow_wan: config_bool(section, "websocket_allow_wan", false),
-		rpc_port: config_str(section, "websocket_port", &defaults.rpc_port),
 	})
 }
 
@@ -370,28 +365,13 @@ fn add_rule(uci: &mut Uci, fields: &[(&str, &str)]) -> Result<String, String> {
 
 /// 先清理旧规则，再按开关重建，最后 commit。
 ///
-/// 字段与创建顺序照抄 `apply_firewall_rules`：
-/// 1. `at_rpc_wan_allow`：只写 `src=lan`，不写 `dest/dest_ip`（fw4 会把它落到
-///    input 链，目标天然是路由器本机；`dest_ip` 只接受字面 IP/CIDR）；
-/// 2. `at_module_wan_allow` / `at_module_wan_block`：`src=wan, dest=*, dest_ip=管理口`；
-/// 3. `at_module_restrict`：`src=*, dest=*`，REJECT 覆盖所有区域的转发。
+/// 字段与创建顺序照抄 `apply_firewall_rules`（已随 RPC 改走 ubus 移除 TCP
+/// 端口的 `at_rpc_wan_allow` 放行规则，旧规则仍由 [`clean_rules`] 按名清理）：
+/// 1. `at_module_wan_allow` / `at_module_wan_block`：`src=wan, dest=*, dest_ip=管理口`；
+/// 2. `at_module_restrict`：`src=*, dest=*`，REJECT 覆盖所有区域的转发。
 pub fn apply_rules(uci: &mut Uci, options: &RuleOptions) -> Result<RulesReport, String> {
 	let removed = clean_rules(uci)?;
 	let mut added = Vec::new();
-
-	if options.rpc_allow_wan {
-		added.push(add_rule(
-			uci,
-			&[
-				("name", "at_rpc_wan_allow"),
-				("src", "lan"),
-				("dest_port", &options.rpc_port),
-				("proto", "tcp"),
-				("target", "ACCEPT"),
-				("enabled", "1"),
-			],
-		)?);
-	}
 
 	if options.module_allow_wan {
 		added.push(add_rule(
@@ -445,6 +425,7 @@ pub fn apply_rules(uci: &mut Uci, options: &RuleOptions) -> Result<RulesReport, 
 
 /// 调 fw4 的 `firewall.reload`。失败时返回带上下文的错误，调用方决定是否致命
 /// （脚本里 reload 失败只忽略）。
+#[cfg(target_os = "linux")]
 pub fn reload_via_ubus_with(
 	client: &mut UbusClient,
 	timeout: Duration,
@@ -456,6 +437,7 @@ pub fn reload_via_ubus_with(
 }
 
 /// 连接默认 ubusd 并 reload，超时 10 秒（对齐 `timeout 10 /etc/init.d/firewall reload`）。
+#[cfg(target_os = "linux")]
 pub fn reload_via_ubus() -> Result<(), String> {
 	let mut client =
 		UbusClient::connect().map_err(|e| format!("连接 ubusd 失败: {e}"))?;
@@ -466,6 +448,7 @@ pub fn reload_via_ubus() -> Result<(), String> {
 ///
 /// 这是 `post_start` 里 `ensure_firewall_zone` + `apply_firewall_rules` 的等价组合。
 /// 任何一步的 UCI 错误都向上返回；reload 失败不致命，记入 `reload_error` 并打警告。
+#[cfg(target_os = "linux")]
 pub fn apply_startup(iface4: &str, iface6: &str) -> Result<StartupReport, String> {
 	let mut uci = Uci::new()?;
 	let options = load_rule_options(&mut uci)?;
@@ -505,6 +488,7 @@ pub fn apply_startup(iface4: &str, iface6: &str) -> Result<StartupReport, String
 }
 
 /// 停止流程：清理本插件规则并 reload。
+#[cfg(target_os = "linux")]
 pub fn cleanup_and_reload() -> Result<usize, String> {
 	let mut uci = Uci::new()?;
 	let removed = clean_rules(&mut uci)?;
@@ -702,6 +686,9 @@ config zone 'wan'
 config rule 'stale'
 \toption name 'at_module_wan_block'
 \toption src 'wan'
+\nconfig rule 'stale_rpc'
+\toption name 'at_rpc_wan_allow'
+\toption src 'lan'
 \nconfig rule 'keep'
 \toption name 'someone_else'
 ";
@@ -719,17 +706,16 @@ config mt5700d 'config'
 		let options = load_rule_options(&mut uci).unwrap();
 		assert!(options.module_allow_wan);
 		assert!(options.restrict_module);
-		assert!(options.rpc_allow_wan);
 		assert_eq!(options.module_host, "192.168.9.9");
 		assert_eq!(options.module_port, "20888");
-		assert_eq!(options.rpc_port, "9999");
 
 		let report = apply_rules(&mut uci, &options).unwrap();
-		assert_eq!(report.removed, 1);
+		assert_eq!(report.removed, 2, "历史规则（含旧 RPC 放行规则）都应清掉");
+		// TCP RPC 监听已移除：即使旧配置仍留着 websocket_allow_wan=1，
+		// 也不得再生成 at_rpc_wan_allow 放行规则（历史规则会被 clean_rules 清掉）。
 		assert_eq!(
 			report.added,
 			vec![
-				"at_rpc_wan_allow".to_string(),
 				"at_module_wan_allow".to_string(),
 				"at_module_restrict".to_string()
 			]
@@ -738,15 +724,7 @@ config mt5700d 'config'
 		let pkg = uci.show("firewall").unwrap();
 		assert!(rule(&pkg, "at_module_wan_block").is_none());
 		assert!(rule(&pkg, "someone_else").is_some(), "非本插件规则不得误删");
-
-		let rpc = rule(&pkg, "at_rpc_wan_allow").expect("rpc 规则");
-		assert_eq!(rpc.get_str("src"), Some("lan"));
-		assert_eq!(rpc.get_str("dest_port"), Some("9999"));
-		assert_eq!(rpc.get_str("proto"), Some("tcp"));
-		assert_eq!(rpc.get_str("target"), Some("ACCEPT"));
-		assert_eq!(rpc.get_str("enabled"), Some("1"));
-		assert_eq!(rpc.get_str("dest"), None, "RPC 规则不写 dest");
-		assert_eq!(rpc.get_str("dest_ip"), None, "RPC 规则不写 dest_ip");
+		assert!(rule(&pkg, "at_rpc_wan_allow").is_none(), "不得再创建 RPC 放行规则");
 
 		let allow = rule(&pkg, "at_module_wan_allow").expect("放行规则");
 		assert_eq!(allow.get_str("src"), Some("wan"));
@@ -806,6 +784,7 @@ config mt5700d 'config'
 		config_bool(&section, "flag", false)
 	}
 
+	#[cfg(target_os = "linux")]
 	#[test]
 	fn reload_calls_firewall_object_method() {
 		use ::ubus::{BlobAttrId, BlobBuilder, BlobTag, UbusCmdType, UbusMsgHeader, UbusMsgVersion};

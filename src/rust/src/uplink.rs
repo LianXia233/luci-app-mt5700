@@ -229,13 +229,19 @@ fn has_address<O: IfaceOps + ?Sized>(ops: &mut O, iface: &str) -> bool {
 	}
 }
 
-/// 供调用方在区域有改动时触发 fw4 reload。
+/// 供调用方在区域有改动时触发 fw4 reload（fw4 经 ubus，仅 Linux 可用）。
+#[cfg(target_os = "linux")]
 pub fn reload_if_changed(report: &UplinkReport) -> Result<(), String> {
 	if report.zone_changed {
 		crate::system::firewall::reload_via_ubus()
 	} else {
 		Ok(())
 	}
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn reload_if_changed(_report: &UplinkReport) -> Result<(), String> {
+	Err("防火墙 reload 依赖 ubus，仅 Linux 可用".to_string())
 }
 
 #[cfg(test)]

@@ -239,7 +239,7 @@ flowchart TB
     subgraph OS ["⚡ 中介与代理层 · OpenWrt rpcd / ucode"]
         direction TB
         RPCD["<b>系统 RPC 守护 (rpcd)</b><br/>Session 鉴权 · ACL 权限控制"]
-        Ucode["<b>ucode 业务代理 (mt5700.uc)</b><br/>端口监听预检 (/proc/net/tcp) · 熔断保护"]
+        Ucode["<b>ucode 业务代理 (mt5700.uc)</b><br/>进程内 ubus 直调 mt5700d · 熔断保护"]
         SysfsDirect["<b>零 AT 旁路读取 (sysfs)</b><br/>实时速率 (netrate) · USB 设备发现"]
         RPCD <--> Ucode
         Ucode -.->|"sysfs 直读 (零串口开销)"| SysfsDirect
@@ -247,7 +247,7 @@ flowchart TB
 
     subgraph CORE ["🦀 核心守护层 · Rust / Tokio 后端 (mt5700d)"]
         direction TB
-        RpcServer["<b>本地 RPC 服务 (127.0.0.1:8765)</b><br/>newline-JSON 内部通讯 · 任务分发与状态同步"]
+        RpcServer["<b>ubus RPC 对象 (mt5700d)</b><br/>进程内 ubus 通讯 · 任务分发与状态同步"]
 
         subgraph Modules ["业务引擎与状态机"]
             direction LR
@@ -292,7 +292,7 @@ flowchart TB
 
     %% 控制面与数据面跨层链路
     RPCClient -->|"① JSON-RPC 鉴权请求"| RPCD
-    Ucode -->|"② 本地 TCP Socket (nc 管道)"| RpcServer
+    Ucode -->|"② 进程内 ubus (对象 mt5700d)"| RpcServer
     PriLock <-->|"③ 独占调度 AT 事务"| ModemAT
     ModemAT -.->|"④ 异步 URC 上报"| URCHub
     Dialer -->|"⑤ 拨号就绪回调"| Hooks
@@ -326,8 +326,8 @@ flowchart TB
 ### ⚡ 核心设计原则与通信机制
 
 1. **表现层 (LuCI WebUI)**：基于原生 ES6 与 LuCI 组件开发，纯 DOM / 矢量 SVG 驱动，不依赖重型框架；通过 `rpc.js` 统一封装 JSON-RPC 调用与 `events(since)` 事件轮询。
-2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。内置 `/proc/net/tcp` 回环端口预检（零子进程、毫秒级快速失败）与 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
-3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（内存仅数十 KiB），监听 `127.0.0.1:8765` newline-JSON 协议。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
+2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。经 ucode 进程内 `ubus` 模块直调后端对象 `mt5700d`（不再 fork `nc`、不再写临时文件、不依赖 TCP 端口预检），保留 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
+3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（实机 VmRSS 约 2.9 MB），在 ubus 上注册对象 `mt5700d` 承接 LuCI RPC（不再监听 TCP 端口，仅测试可通过 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
 4. **模组控制层 (AT 事务独占持锁)**：所有 AT 交互统一经过 `PriLock` 优先级队列调度，独占持有模组 PCUI 串口，彻底杜绝多进程抢占 TTY 引起的数据截断与指令挂死。
 
 #### AT 事务优先级调度等级 (PriLock)

@@ -14,11 +14,14 @@
 //! `spawn_blocking` 内执行；单步失败只记日志，不阻断安装/开机。
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use crate::log_info;
 use crate::log_warn;
+#[cfg(target_os = "linux")]
 use crate::system::process;
+#[cfg(target_os = "linux")]
 use crate::system::ubus::UbusClient;
 use crate::system::uci::Uci;
 
@@ -238,6 +241,7 @@ fn migrate_firewall(uci: &mut Uci) -> Result<(), String> {
 
 /// 停旧服务并删文件；测试根只做文件删除，不碰宿主机 ubus/进程。
 fn cleanup_legacy_service(root: &Path) {
+	#[cfg(target_os = "linux")]
 	if root == Path::new("/") {
 		if let Ok(mut client) = UbusClient::connect() {
 			let _ = client.call("service", "delete", Some(r#"{"name":"at-webserver"}"#));

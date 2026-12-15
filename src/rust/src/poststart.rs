@@ -19,17 +19,22 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::dns::{self, Ipv6State};
+use crate::dns;
 use crate::log_info;
 use crate::log_warn;
-use crate::modemif::{self, IfaceOps, RetryPolicy, UbusIfaceOps};
+use crate::modemif::{self, IfaceOps, RetryPolicy};
+#[cfg(target_os = "linux")]
+use crate::modemif::UbusIfaceOps;
 use crate::system::firewall;
 #[cfg(test)]
 use crate::system::network;
+#[cfg(target_os = "linux")]
 use crate::system::process;
 use crate::system::serial;
+#[cfg(target_os = "linux")]
 use crate::system::ubus::UbusClient;
 use crate::system::uci::Uci;
+#[cfg(target_os = "linux")]
 use crate::system::usbserial;
 use crate::uplink::{self, UplinkLock};
 
@@ -46,6 +51,7 @@ impl IfaceOps for NullOps {
 	}
 }
 
+#[cfg(target_os = "linux")]
 fn connect_ops() -> Box<dyn IfaceOps> {
 	match UbusIfaceOps::connect() {
 		Ok(ops) => Box::new(ops),
@@ -56,14 +62,25 @@ fn connect_ops() -> Box<dyn IfaceOps> {
 	}
 }
 
-/// 启动后台初始化，对齐 `mt5700d_post_start`。
-pub fn post_start() -> Result<(), String> {
-	let mut uci = Uci::new()?;
-	let conn_type = uci
-		.get("mt5700d.config.connection_type")?
-		.and_then(|v| v.as_single().map(str::to_string))
-		.unwrap_or_else(|| "SERIAL".to_string());
+#[cfg(not(target_os = "linux"))]
+fn connect_ops() -> Box<dyn IfaceOps> {
+	Box::new(NullOps)
+}
 
+/// 调用 fw4 reload；非 Linux 无 ubus，返回明确错误（不静默假装成功）。
+#[cfg(target_os = "linux")]
+fn reload_firewall() -> Result<(), String> {
+	firewall::reload_via_ubus()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reload_firewall() -> Result<(), String> {
+	Err("防火墙 reload 依赖 ubus，仅 Linux 可用".to_string())
+}
+
+/// 串口模式启动时按需绑定 MT5700 USB 串口（仅 Linux 有 sysfs/usbserial 驱动）。
+#[cfg(target_os = "linux")]
+fn bind_serial_if_needed(conn_type: &str) {
 	if conn_type == "SERIAL" && !usbserial::tty_present(Path::new("/")) {
 		match usbserial::bind_modem_serial() {
 			Ok(report) => log_info!(
@@ -79,6 +96,20 @@ pub fn post_start() -> Result<(), String> {
 			Err(err) => log_warn!("串口驱动绑定失败（继续使用已有节点）：{err}"),
 		}
 	}
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bind_serial_if_needed(_conn_type: &str) {}
+
+/// 启动后台初始化，对齐 `mt5700d_post_start`。
+pub fn post_start() -> Result<(), String> {
+	let mut uci = Uci::new()?;
+	let conn_type = uci
+		.get("mt5700d.config.connection_type")?
+		.and_then(|v| v.as_single().map(str::to_string))
+		.unwrap_or_else(|| "SERIAL".to_string());
+
+	bind_serial_if_needed(&conn_type);
 
 	match serial::sync_by_id() {
 		Ok(report) => log_info!(
@@ -115,7 +146,7 @@ pub fn post_start() -> Result<(), String> {
 		rules.removed,
 		rules.added.join("/")
 	);
-	if let Err(err) = firewall::reload_via_ubus() {
+	if let Err(err) = reload_firewall() {
 		log_warn!("防火墙规则已落盘，但 reload 失败：{err}");
 	}
 	Ok(())
@@ -127,7 +158,7 @@ pub fn ensure_interfaces() -> Result<(), String> {
 	let settings = modemif::load_settings(&mut uci)?;
 	let report = modemif::ensure_interfaces_only(&mut uci, &settings)?;
 	if report.zone.as_ref().is_some_and(|zone| zone.changed) {
-		firewall::reload_via_ubus().map_err(|e| format!("接口已登记但防火墙 reload 失败: {e}"))?;
+		reload_firewall().map_err(|e| format!("接口已登记但防火墙 reload 失败: {e}"))?;
 	}
 	Ok(())
 }
@@ -168,12 +199,17 @@ pub fn on_uplink_known(has6: Option<bool>) -> Result<(), String> {
 }
 
 /// USB hotplug：只负责「等枚举稳定后补一次拨号编排」，过滤在 Rust 做。
+///
+/// 必须同时过滤 `ACTION`：旧 Shell 胶水只处理 `add`，Rust 化时漏掉会让
+/// `remove` / `bind` / `unbind` 事件也白等 10 秒并触发一次无意义的 on_uplink。
+/// 手动直接执行（未设置 ACTION）仍放行，保持排障入口可用。
 pub fn hotplug_usb() -> Result<(), String> {
+	let action = std::env::var("ACTION").unwrap_or_default();
 	let product = std::env::var("PRODUCT").unwrap_or_default();
-	if !usb_product_matches(&product) {
+	if !usb_hotplug_matches(&action, &product) {
 		return Ok(());
 	}
-	log_info!("hotplug: 检测到 MT5700 USB 设备（PRODUCT={product}），10s 后拉起模组接口");
+	log_info!("hotplug: 检测到 MT5700 USB 设备（ACTION={action}, PRODUCT={product}），10s 后拉起模组接口");
 	// 同步等待枚举/驱动绑定/DHCP 客户端就绪；整段在 spawn_blocking 内。
 	std::thread::sleep(Duration::from_secs(10));
 	on_uplink(None)
@@ -210,13 +246,7 @@ pub fn hotplug_iface() -> Result<(), String> {
 	if interface.is_empty() {
 		return on_uplink(None);
 	}
-	let mut ops = match UbusIfaceOps::connect() {
-		Ok(ops) => ops,
-		Err(err) => {
-			log_warn!("{err}；hotplug 无法拉起 {interface}");
-			return Ok(());
-		}
-	};
+	let mut ops = connect_ops();
 	if ops.has_address(&interface).unwrap_or(false) {
 		return Ok(());
 	}
@@ -224,6 +254,10 @@ pub fn hotplug_iface() -> Result<(), String> {
 		log_warn!("hotplug 拉起 {interface} 失败：{err}");
 	}
 	Ok(())
+}
+
+fn usb_hotplug_matches(action: &str, product: &str) -> bool {
+	(action.is_empty() || action == "add") && usb_product_matches(product)
 }
 
 fn usb_product_matches(product: &str) -> bool {
@@ -248,6 +282,7 @@ fn hotplug_throttle(stamp: &Path, now: u64, gap: u64) -> bool {
 }
 
 /// 清理旧后端进程，对齐 `kill_prog_processes` 与旧 Python 后端残留。
+#[cfg(target_os = "linux")]
 pub fn kill_old() -> Result<(), String> {
 	let killed = process::kill_by_exe("/usr/bin/mt5700d", libc::SIGTERM)
 		.map_err(|e| format!("按 exe 清理 mt5700d 失败: {e}"))?;
@@ -255,6 +290,11 @@ pub fn kill_old() -> Result<(), String> {
 	if killed + legacy > 0 {
 		log_info!("已清理旧后端进程：mt5700d={killed}，at-server.py={legacy}");
 	}
+	Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn kill_old() -> Result<(), String> {
 	Ok(())
 }
 
@@ -271,6 +311,31 @@ pub fn reload_config() -> Result<(), String> {
 	let dns_report = dns::apply_default_dns(&mut uci, &dns_settings, &resolved, query_has6())?;
 	if dns_report.unknown_ipv6 {
 		log_info!("无法判定本次 IPv6，IPv6 DNS 保持原值");
+	}
+	// 与旧 apply_default_dns → apply_dns_restart 对齐：UCI 改动后 netifd 不会
+	// 自动把新 dns 写进 resolv.conf，已取到地址的接口需要再 ifup 一次才生效。
+	let mut restart: Vec<String> = Vec::new();
+	for iface in dns_report
+		.v4_changed
+		.iter()
+		.chain(dns_report.v6_changed.iter())
+		.chain(dns_report.v6_cleared.iter())
+	{
+		if !restart.contains(iface) {
+			restart.push(iface.clone());
+		}
+	}
+	if !restart.is_empty() {
+		let mut ops = connect_ops();
+		for iface in &restart {
+			if ops.has_address(iface).unwrap_or(false) {
+				if let Err(err) = ops.up(iface) {
+					log_warn!("重载后拉起 {iface} 应用新 DNS 失败：{err}");
+				} else {
+					log_info!("重载后已重启 {iface} 使默认 DNS 生效");
+				}
+			}
+		}
 	}
 	Ok(())
 }
@@ -299,7 +364,7 @@ pub fn sync_serial() -> Result<(), String> {
 pub fn stop_cleanup() -> Result<(), String> {
 	let mut uci = Uci::new()?;
 	let removed = firewall::clean_rules(&mut uci)?;
-	if let Err(err) = firewall::reload_via_ubus() {
+	if let Err(err) = reload_firewall() {
 		log_warn!("防火墙规则已清理，但 reload 失败：{err}");
 	}
 	log_info!("已清理 {removed} 条防火墙规则");
@@ -324,6 +389,7 @@ pub fn stop_cleanup() -> Result<(), String> {
 }
 
 /// 通过后端自己的 ubus `at` 方法判定本次是否有 IPv6；失败返回 `None`。
+#[cfg(target_os = "linux")]
 fn query_has6() -> Option<bool> {
 	let mut client = match UbusClient::connect() {
 		Ok(client) => client,
@@ -332,7 +398,19 @@ fn query_has6() -> Option<bool> {
 			return None;
 		}
 	};
-	let cgpaddr = match at_query(&mut client, "AT+CGPADDR") {
+	// 后端 ubus 对象与 rpcd 共用 websocket_auth_key 认证：CLI 子进程直连
+	// mt5700d 时必须同样带上，否则用户配置了密钥后 on_uplink/reload-config
+	// 会一直拿不到 AT 应答，IPv6 DNS 永远停在「无法判定」。
+	let auth_key = Uci::new()
+		.ok()
+		.and_then(|mut uci| {
+			uci.get("mt5700d.config.websocket_auth_key")
+				.ok()
+				.flatten()
+				.and_then(|v| v.as_single().map(str::to_string))
+		})
+		.unwrap_or_default();
+	let cgpaddr = match at_query(&mut client, "AT+CGPADDR", &auth_key) {
 		Ok(text) => text,
 		Err(err) => {
 			log_warn!("{err}，无法判定 IPv6");
@@ -340,16 +418,26 @@ fn query_has6() -> Option<bool> {
 		}
 	};
 	// 第二条查询失败时 parser 按「地址已确认即有 v6」处理。
-	let cgdcont = at_query(&mut client, "AT+CGDCONT?").ok();
+	let cgdcont = at_query(&mut client, "AT+CGDCONT?", &auth_key).ok();
 	match dns::dial_has_ipv6(&cgpaddr, cgdcont.as_deref()) {
-		Ipv6State::Yes => Some(true),
-		Ipv6State::No => Some(false),
-		Ipv6State::Unknown => None,
+		dns::Ipv6State::Yes => Some(true),
+		dns::Ipv6State::No => Some(false),
+		dns::Ipv6State::Unknown => None,
 	}
 }
 
-fn at_query(client: &mut UbusClient, cmd: &str) -> Result<String, String> {
-	let args = serde_json::json!({ "cmd": cmd }).to_string();
+#[cfg(not(target_os = "linux"))]
+fn query_has6() -> Option<bool> {
+	None
+}
+
+#[cfg(target_os = "linux")]
+fn at_query(client: &mut UbusClient, cmd: &str, auth_key: &str) -> Result<String, String> {
+	let mut args = serde_json::json!({ "cmd": cmd });
+	if !auth_key.is_empty() {
+		args["auth_key"] = serde_json::Value::String(auth_key.to_string());
+	}
+	let args = args.to_string();
 	let raw = client
 		.call_with_timeout("mt5700d", "at", Some(&args), Duration::from_secs(5))
 		.map_err(|e| format!("调用 mt5700d.at({cmd}) 失败: {e}"))?;
@@ -418,6 +506,15 @@ mod tests {
 		assert!(usb_product_matches("3466/3301/100"));
 		assert!(!usb_product_matches("3466/"));
 		assert!(!usb_product_matches("0e8d/3301/100"));
+	}
+
+	#[test]
+	fn usb_hotplug_requires_add_action() {
+		assert!(usb_hotplug_matches("add", "3466/3301/100"));
+		assert!(usb_hotplug_matches("", "3466/3301/100"), "手动执行允许无 ACTION");
+		assert!(!usb_hotplug_matches("remove", "3466/3301/100"));
+		assert!(!usb_hotplug_matches("bind", "3466/3301/100"));
+		assert!(!usb_hotplug_matches("add", "0e8d/3301/100"));
 	}
 
 	#[test]

@@ -190,7 +190,7 @@ node tests/dual-ui-mode-test.js
 
 ### 必须守住的不变量
 
-- **测试全绿**：改动 `src/rust/` 后在 `src/rust/` 下执行 `cargo test`，必须 0 失败（当前基线 377 项通过、2 项 ignored）。本 crate 是纯 bin target，`cargo test --lib` 会报 no library targets，不能用它替代全量 `cargo test`；新增逻辑要补单测，不得只靠手工验证。
+- **测试全绿**：改动 `src/rust/` 后在 `src/rust/` 下执行 `cargo test`，必须 0 失败（当前基线：Linux 606 项通过、2 项 ignored，总计 608；root 下 `atomic_write_preserves_target_on_permission_error` 需以非 root 复跑；Windows 535 项通过、2 项 ignored，Linux-only 模块按 `cfg` 不参与编译）。本 crate 是纯 bin target，`cargo test --lib` 会报 no library targets，不能用它替代全量 `cargo test`；新增逻辑要补单测，不得只靠手工验证。
 - **零告警**：`cargo clippy --all-targets -- -D warnings` 必须通过（生产段与测试段都是 0 warning）；CI 的 `rust-unit` job 已执行同一命令。确需压制某条告警，只允许针对具体规则、并在注释里写明理由；禁止用 `#![allow(...)]` 或整模块关闭告警。
 - **格式化**：仓库暂未启用 `cargo fmt --check` 门禁——现有代码的紧凑风格与 rustfmt 默认输出差异较大，直接接入会产生上万行纯格式 diff。新增/修改代码按周边风格书写；若决定启用，应先单独提交一次全量格式化，再接门禁。
 - **async 路径不得阻塞**：`async fn` 内禁止 `std::process::Command`、`std::fs::*`、`std::net::TcpStream`、`std::thread::sleep`、`ureq` 等同步/阻塞 API。确有无法异步化的同步依赖（例如 `uci` 命令行、`/sys` 读取、系统串口枚举）时，用 `tokio::task::spawn_blocking` 包住整段，并在注释里写「为什么必须同步」；不要为了「看起来异步」硬包一层却仍在原地轮询或自旋。
@@ -266,6 +266,7 @@ cd src/rust && cargo test
 ### rpcd ucode 插件（`root/usr/share/rpcd/ucode/mt5700.uc`）
 
 - 只允许 `require('fs')`、`require('uci')`、`require('ubus')`。RPC 必须经进程内 `ubus.call('mt5700d', method, args)`，禁止 `fs.popen`/`/bin/sh -c`/`nc`/`timeout`/`/tmp` 请求文件等外部进程桥；`auth_key` 由 ucode 从 `mt5700d.config.websocket_auth_key` 注入。
+- **唯一 RPC 传输是 ubus 对象 `mt5700d`**：不得恢复 TCP 监听（`127.0.0.1:8765`）、`/proc/net/tcp` 端口预检或 `websocket_port`/`websocket_bind`/`websocket_allow_wan` 业务语义；旧 UCI 键只做无害兼容读取。`MT5700_TEST_RPC_PORT` 仅限 mock-modem e2e 测试开关，生产脚本/配置不得设置。
 - UCI 读取走 `uci.cursor()`（`get`/`get_all`），sysfs 枚举走 `fs.lsdir`/`fs.readlink`/`fs.readfile`；不要恢复 `uci show` 文本解析或 shell 枚举。
 - `ucode-mod-ubus` / `ucode-mod-uci` 由 `luci-base` 传递依赖；不得在 Makefile 里重新引入 `netcat`/busybox `nc` 依赖。
 - 触及该文件必须过静态门禁，并在设备上执行 `ucode -c -s /usr/share/rpcd/ucode/mt5700.uc`（若设备 ucode 不支持 `-c`，至少 `ucode -s` 跑一次语法加载）。

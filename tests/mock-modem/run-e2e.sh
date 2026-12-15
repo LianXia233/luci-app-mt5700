@@ -1,7 +1,8 @@
 #!/bin/sh
 # run-e2e.sh — 本地/CI 端到端链路验证（无硬件环境）
 #
-# 链路：RPC 客户端(等价 rpcd ucode 插件) → Rust 后端(127.0.0.1:8765) → mock 模组(TCP 20249)
+# 链路：RPC 客户端(经 MT5700_TEST_RPC_PORT 启用的回环测试传输) → Rust 后端 → mock 模组(TCP 20249)
+# 生产 RPC 只走 ubus 对象 mt5700d；这里的 TCP 端口是测试专用开关，默认不监听。
 #
 # 前置：node 与 cargo 在 PATH 中；mock-modem 目录已 npm ci/install（ws 包）。
 #       Rust 后端缺失时会自动按 rust-toolchain.toml 编译 release（--locked）。
@@ -101,22 +102,23 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+RPC_PORT="${MT5700_E2E_RPC_PORT:-18765}"
 echo "==> 1/4 清理残留并启动 mock 模组 (TCP 20249)"
 kill_port 20249
-kill_port 8765
+kill_port "$RPC_PORT"
 sleep 0.3
 node mock-modem.js 20249 > "$MOCK_LOG" 2>&1 &
 MOCK_PID=$!
 wait_port 20249 || { echo "ERROR: mock 模组未在 20249 监听"; tail -20 "$MOCK_LOG" 2>/dev/null; exit 1; }
 
-echo "==> 2/4 启动 Rust 后端 (RPC 127.0.0.1:8765)"
-"$RUST_BIN" > "$RUST_LOG" 2>&1 &
+echo "==> 2/4 启动 Rust 后端 (测试回环 RPC 127.0.0.1:$RPC_PORT)"
+MT5700_TEST_RPC_PORT="$RPC_PORT" "$RUST_BIN" > "$RUST_LOG" 2>&1 &
 RUST_PID=$!
-wait_port 8765 || { echo "ERROR: Rust 后端未在 8765 监听"; tail -20 "$RUST_LOG" 2>/dev/null; exit 1; }
+wait_port "$RPC_PORT" || { echo "ERROR: Rust 后端未在 $RPC_PORT 监听"; tail -20 "$RUST_LOG" 2>/dev/null; exit 1; }
 
 echo "==> 3/4 运行 RPC 端到端测试"
 E2E_RC=0
-node e2e-test.js 8765 test-key-123 || E2E_RC=$?
+node e2e-test.js "$RPC_PORT" test-key-123 || E2E_RC=$?
 
 echo "==> 4/4 清理"
 cleanup

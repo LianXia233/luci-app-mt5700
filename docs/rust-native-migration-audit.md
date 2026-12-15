@@ -986,3 +986,19 @@ Rust 源码中已无任何 `uci` 外部命令调用（`grep '"uci"' src/rust/src
 - Rust 外部命令用 `Command::new("…")` 全仓统计，并标注是否位于 `#[cfg(test)]`。
 
 关键数字：设备端 1946 → 267 行；`fs.popen` 13 → 0；`/bin/sh -c` 2 → 0；`nc` fork 6 → 0；`/tmp/mt5700-rpc` 3 → 0；生产路径外部命令仅 `modprobe`（`ip` 的 2 处在 `#[cfg(test)]`）；Rust 39.5k 行 / 608 项测试（606 passed / 2 ignored）。
+
+
+### 14.21 2026-12-15 续推：RPC 单一 ubus、跨平台与实机只读基线
+
+**结论**：围绕「阻塞迁移的关键问题」完成一轮修复与验证，主要关闭了 Windows 编译失败、TCP/端口预检残留、热插拔 ACTION 过滤缺失、CLI 查询认证密钥缺失、reload DNS 不生效与 APK 无参数卸载钩子六个问题；实机只读基线同时确认设备为 apk 系统且仍运行旧版包。
+
+**关键变更**
+
+1. **RPC 去 TCP**：删除 `RpcServer::serve` 的生产调用与 `bind_is_loopback`；新增 `serve_test_loopback`，仅在 `MT5700_TEST_RPC_PORT` 显式设置时由 `main` 启用（固定 127.0.0.1）；`config.rs` 的 `WebSocketConfig` 移除 `port/allow_wan/bind`（旧键忽略）；`ucode` 侧 `rpcGate` 去掉 `/proc/net/tcp` 预检与 `websocket_port`，`noReplyReply` 不再携带端口；`system/firewall.rs` 不再生成 `at_rpc_wan_allow`（历史名仍清理）；前端 `config-connection.js` 去掉 RPC 端口/监听范围字段。
+2. **跨平台**：`system/mod.rs` 解除 `firewall` 的 Linux-only 门控，`firewall.rs` 仅将 ubus reload 相关函数与测试限 Linux；`modemif.rs` 仅 `UbusIfaceOps` 限 Linux；`migrate.rs` 的 ubus/进程清理限 Linux；`poststart.rs` 为 `connect_ops`/`reload_firewall`/`bind_serial_if_needed`/`query_has6`/`kill_old` 提供 `cfg` 分支，并将 hotplug_iface 改为经 `connect_ops`；`filesystem.rs` 非 Unix `FileLock` 在 `create=true` 时创建文件。
+3. **行为修正**：`hotplug_usb` 增加 `ACTION=add` 过滤；`query_has6` 读取 `websocket_auth_key` 注入 `mt5700d.at`；`reload_config` 对 DNS 改动且已有地址的接口执行 `ops.up`；`Makefile` 的 `prerm`/`postrm` 增加仅在 apk 下生效的空 `$1` 分支。
+4. **测试与夹具**：`ucode-rpc-transport-test` 增加禁止 `/proc/net/tcp`/`tcpHasListen`/`websocket_port`/`not-listening` 断言；`netrate-interface-test` 抽取锚点随删除 `toHexUpper` 注释同步；`run-e2e.sh`、`simulate-push.js`、`e2e-test.js` 改用 `MT5700_TEST_RPC_PORT`；`mock-uci` 删除 `websocket_port`；`package-hooks-test` 覆盖 apk 空参数分支。
+
+**实机只读基线**：Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / apk-tools 3.0.5；已装旧版 `luci-app-mt5700-2.1.3-r1`（1657 行 init.d、1518 行 ucode、无 `mt5700d` ubus 对象），进程 VmRSS 2916 kB；配置与仓库默认一致；ucode `ubus`/`uci` 模块经只读 `ucode -e` 实测可用；`/dev/serial/by-id` 命名符合新规则。写入/安装回归未获授权，Task 19 保持 blocked。
+
+**验证**：Windows `cargo test --locked` 535 passed/2 ignored + clippy 零告警；Linux WSL Rust 1.98.0 `cargo test --locked` 605 passed/1 root-only fail（`nobody` 单独通过，合计 606 passed/2 ignored）+ clippy 零告警；`zigbuild` x86_64-musl release rc=0 + WSL 启动冒烟；Node 36 测试全绿、static-check 5 项全过；mock e2e 39/41（2 项既有 `+CMGS` 夹具问题）；实机只读采集成功。**未验证**：APK 产物、真机安装/升级/卸载、真实 ubusd/fw4/netifd 集成与 CI 远端结果。

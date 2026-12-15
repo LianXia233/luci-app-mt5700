@@ -27,7 +27,6 @@ pub mod uevent;
 #[cfg(target_os = "linux")]
 pub mod ubus;
 
-#[cfg(target_os = "linux")]
 pub mod firewall;
 
 #[cfg(target_os = "linux")]

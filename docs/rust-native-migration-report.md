@@ -7,11 +7,11 @@
 ## 1. 结论
 
 1. **设备端业务 Shell 已清空到只剩 procd 与包管理器要求的骨架**：`root/` 下 6 个脚本、1946 行 → 4 个脚本、267 行（降 86%），其中真正的业务逻辑为 0 行。
-2. **rpcd 前端不再 fork 任何外部进程**：`fs.popen` 13 → 0，`/bin/sh -c` 2 → 0，`nc` 通道与 `/tmp/mt5700-rpc-*` 临时文件全部删除；RPC 改走进程内 `ubus` 模块直调后端对象 `mt5700d`。
+2. **rpcd 前端不再 fork 任何外部进程**：`fs.popen` 13 → 0，`/bin/sh -c` 2 → 0，`nc` 通道与 `/tmp/mt5700-rpc-*` 临时文件全部删除；RPC 唯一传输为进程内 `ubus` 模块直调后端对象 `mt5700d`。2026-12-15 已删除生产 TCP 监听（原 8765）、ucode `/proc/net/tcp` 端口预检及 `websocket_port/bind/allow_wan` 业务语义（仅 e2e 通过显式 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。
 3. **UCI 与 ubus 都是纯 Rust 实现**，不链接 `libuci`/`libubus`，因此包 `Depends` 里没有任何新增 C 库；运行时只声明系统既有组件（`ubus`/`netifd`/`firewall4`/`ucode-mod-ubus`/`ucode-mod-uci`）。
 4. **生产路径的外部命令只剩 1 个 `modprobe`**（内核模块加载没有等价用户态写接口），另有 2 处 `ip` 调用位于 `#[cfg(test)]` 内，仅测试对照用。
-5. **构建与打包已验证**：aarch64 `aarch64_cortex-a53` SDK 交叉编译 rc=0，产出 2.68 MB IPK，包内 `usr/bin/mt5700d` 为 aarch64 静态 ELF。
-6. **未完成**：真机安装/启停/USB 拔插等实机回归（Task 19）因无设备写权限、宿主无 qemu 而 `blocked`；25.12 APK 分支与 CI 四矩阵远端结果尚未核对。
+5. **构建与打包已验证**：aarch64 `aarch64_cortex-a53` SDK 交叉编译 rc=0，产出 2.68 MB IPK，包内 `usr/bin/mt5700d` 为 aarch64 静态 ELF；2026-12-15 另以 `zigbuild` 构建 `x86_64-unknown-linux-musl` release 并在 WSL 启动冒烟通过（rc=0，无 ubusd 时后台重试不崩溃、无 TCP 监听）。
+6. **未完成**：2026-12-15 已获授权只读采集实机基线（见 §11）：设备为 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / **apk-tools 3.0.5**，当前仍运行迁移前旧版 `luci-app-mt5700-2.1.3-r1`；真机安装/启停/USB 拔插等写操作回归（Task 19）因无写入授权仍 `blocked`，25.12/ImmortalWRT APK 产物与 CI 远端结果尚未核对。
 
 ## 2. Shell 依赖对比
 
@@ -48,7 +48,7 @@
 
 ## 3. 已迁移清单
 
-Rust 后端共 39.5k 行、610 个测试属性（`cargo test` 实跑 608 项：606 passed / 2 ignored / 0 failed）。
+Rust 后端约 39.5k 行；`cargo test` 共 608 项：Linux 606 passed / 0 failed / 2 ignored（root 下权限用例需以 `nobody` 复跑，本次已单独通过），Windows 535 passed / 0 failed / 2 ignored（Linux-only 模块按 `cfg` 不参与宿主编译）。跨平台编译已在 2026-12-15 修复。
 
 | 能力 | 实现位置 | 关键接口 |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ Rust 后端共 39.5k 行、610 个测试属性（`cargo test` 实跑 608 项：6
 | 防火墙 | `system/firewall.rs`（938 行 / 9 测试） | zone 登记、规则重建、`ubus call firewall reload` |
 | USB/串口 | `system/uevent.rs`（530 行 / 6 测试）、`system/usbserial.rs`（262 行 / 5 测试）、`serialwatch.rs` | `NETLINK_KOBJECT_UEVENT` + sysfs `new_id` |
 | 进程管理 | `system/process.rs`（181 行 / 6 测试） | `kill_by_exe`/`kill_by_name` |
-| 启动编排 | `poststart.rs`（451 行 / 7 测试） | `--post-start`/`--ensure-interfaces`/hotplug/on-uplink/on-downlink |
+| 启动编排 | `poststart.rs`（约 520 行 / 8 测试） | `--post-start`/`--ensure-interfaces`/hotplug（含 USB `ACTION=add` 过滤）/on-uplink/on-downlink/`--reload-config`（DNS 变更后 ifup） |
 | 旧数据迁移 | `migrate.rs`（436 行 / 10 测试） | 配置搬迁、防火墙旧规则按名删除、`--init-defaults` |
 | 拨号编排 | `uplink.rs`（435 行 / 8 测试） | 目录锁 + `on_uplink`/`on_downlink` |
 
@@ -105,35 +105,40 @@ Rust 后端共 39.5k 行、610 个测试属性（`cargo test` 实跑 608 项：6
 
 ## 7. 测试与门禁
 
-| 门禁 | 结果 |
+| 门禁 | 结果（2026-12-15 复跑） |
 | --- | --- |
-| `cargo test --locked` | 608 项：**606 passed / 0 failed / 2 ignored**（22.45s） |
-| `cargo clippy -- -D warnings` | 零告警（Task 17 复核；Task 18 未改 Rust 代码） |
+| `cargo test --locked`（Linux / WSL Rust 1.98.0） | 608 项：**606 passed / 0 failed / 2 ignored**（root 下权限用例单独以 `nobody` 通过） |
+| `cargo test --locked`（Windows） | **535 passed / 0 failed / 2 ignored**（修复平台 `cfg` 后恢复编译与测试） |
+| `cargo clippy --all-targets -- -D warnings` | Windows 与 Linux 双端零告警 |
 | Node 测试 | 36 个 `tests/*-test.js` 全绿 |
-| `tests/static-check.js` | 5 项全过（JS 语法 81 文件、JSON 4 文件、LF/BOM 410 文件、菜单路由 12 条、执行位 11 文件） |
-| mock e2e | 38/41；固定 3 个失败为短信 `+CMGS` 时序用例（非本次迁移引入，见 §8） |
-| SDK 交叉编译 | rc=0，IPK 产出并通过 ELF 架构与「包内含后端」双闸门 |
+| `tests/static-check.js` | 5 项全过（JS 语法、JSON、LF/BOM、菜单路由、执行位） |
+| 设备脚本 `sh -n` | init.d / uci-defaults / hotplug / sdk-build / audit / e2e / iface 测试脚本全过 |
+| mock e2e | 39/41；剩余 2 项为既有 `+CMGS` 时序夹具问题（见 §8） |
+| SDK 交叉编译 | 24.10.8 aarch64 IPK rc=0；2026-12-15 `zigbuild` x86_64-musl release rc=0，WSL 启动冒烟通过 |
+| 实机只读基线 | 已采集（见 §11）；写操作/安装回归未执行 |
 
 ## 8. 未完成项与风险
 
-1. **Task 19 实机回归 `blocked`**：需要授权测试设备（当前只有只读权限），宿主也装不到 `qemu-user`（apt 源无 `qemu-user`/`qemu-user-static`，无 binfmt），无法在 x86 上跑 aarch64 二进制。验收清单见 `.trae/specs/rust-native-migration/tasks.md` Task 19 与 §9。
-2. **APK（25.12）分支未验证**：本地只跑了 24.10.8 opkg SDK；apk 产物格式、`apk --print-arch` 与包名规则需在 25.12 容器里复核。
-3. **CI 远端结果未核对**：Task 17/18 推送后未查看 GitHub Actions 的 shellcheck / cargo-deny / e2e / 四矩阵 job。
-4. **`tests/dual-ui-mode-test.js` 既有缺陷**：白名单段 `execSync` 未定义，异常被 `catch` 吞掉后 `changed=[]`，非 UI-only 分支假通过。非本次迁移引入，未修（修好后会因 `src/rust/`、init.d、hotplug 改动而失败，需要按分支用途重设白名单）。
-5. **mock e2e 的 3 个短信用例**：`+CMGS` 时序在模拟器里不稳定，属夹具问题；真实 AT 通道需 Task 19 覆盖。
+1. **Task 19 写入/安装类实机回归仍 `blocked`**：已获授权只读采集基线（§11），但未授权在设备写入/安装；当前只有旧版包在跑，新二进制/新 ucode 的安装、启停、USB 拔插、fw4/netifd、升级与卸载回归尚未执行。
+2. **设备包管理器是 apk，现有 IPK 不能直接安装**：实机为 ImmortalWRT SNAPSHOT（apk-tools 3.0.5）。Task 18 只本地验证了 24.10.8 的 IPK；25.12/ImmortalWRT 的 APK 产物与四矩阵 CI 尚未核对，需先构建并验证 APK 再谈实机部署。另：分支 `PKG_VERSION/RELEASE` 仍为 `2.1.3-r1`，与设备旧包同版本号，实机验证需注意同版本替换/强制重装语义。
+3. **CI 远端结果未核对**：`checks.yml` 仅在 `main` push 与 PR 触发，feat 分支推送只跑 Gitleaks；需手动 `workflow_dispatch` 或开 PR 后核对 shellcheck / cargo-deny / e2e / Rust 双端 job。
+4. **`tests/dual-ui-mode-test.js` 既有缺陷**：白名单段 `execSync` 未定义，异常被 `catch` 吞掉后 `changed=[]`，非 UI-only 分支假通过。非本次迁移引入，未修（修好后会因本分支的 Rust/init.d/hotplug 改动而失败，需要按分支用途重设白名单）。
+5. **mock e2e 的 2 个短信用例**：`+CMGS` 时序在模拟器里不稳定，属夹具问题（本轮 39/41，之前 38/41，失败项均为短信时序）；真实 AT 通道与短信事务需 Task 19 覆盖。e2e 通过 `MT5700_TEST_RPC_PORT` 测试开关走回环 TCP，未覆盖 ubus 传输层本身（ubus 传输由单测与 Task 7 的 WSL 真实 ubusd 端到端覆盖）。
+6. **时区/热插拔/防火墙等真实系统集成未实测**：`fw4 firewall.reload`、netifd `up/has_address`、内核 uevent 订阅、`modprobe`/`new_id` 绑定只在等价/模拟环境验证过。
+7. **`tests/mock-modem/simulate-push.js` 夹具已过时**：它仍通过假 `uci` 可执行文件/文本注入配置，而后端早已改为纯 Rust 读取真实 UCI 目录（`MT5700_UCI_DIR`）；该脚本不在 CI 中，本轮仅同步了测试 RPC 端口开关，未完成 UCI 目录改造。
 
 ## 9. 实机验收清单（Task 19 待执行）
 
-在授权设备上按序执行，每步留日志：
+已采集只读基线（§11）后，在获得写入授权的设备上按序执行，每步留日志：
 
-1. `opkg install luci-app-mt5700_*.ipk`（或 `apk add --allow-untrusted`），确认 `Depends` 全部可解析、无 `uninstallable arch`。
-2. `uci show mt5700d`、`/etc/init.d/mt5700d enable && start`，确认 procd 实例起来、`ubus list | grep mt5700d` 有对象。
-3. `ubus call mt5700d at '{"cmd":"ATI"}'` 与前端页面各调一次，确认 RPC 走 ubus 不再是 TCP/nc。
-4. USB 拔插三次，确认 `--hotplug-usb` 触发的 `new_id` 绑定、`/dev/ttyUSB*` 与 by-id 链接稳定。
-5. 自动拨号 → `ifstatus` 拿到 v4/v6 → 断网恢复 → 默认路由与 DNS 变化符合预期。
-6. `fw4` 规则存在且 `ubus call firewall reload` 成功；旧规则 `at_webserver_wan_*` 已被清理。
+1. 先产出适配设备的 APK（25.12/ImmortalWRT SNAPSHOT，`aarch64_cortex-a53`）。安装：`apk add --allow-untrusted ./<arch>-luci-app-mt5700-*.apk ./<arch>-luci-i18n-mt5700-*.apk`（若同版本号被跳过，使用 `--force-reinstall` 或先提升 `PKG_RELEASE`），确认 `Depends`（`libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci`）可解析、无 `uninstallable arch`；opkg 系统用对应 IPK。
+2. `uci show mt5700d`、`/etc/init.d/mt5700d enable && start`，确认 procd 实例起来、`ubus list | grep mt5700d` 有对象、无 127.0.0.1:8765 监听。
+3. `ubus call mt5700d at '{"cmd":"ATI"}'` 与前端页面各调一次，确认 RPC 走 ubus 不再是 TCP/nc；再验证配置 `websocket_auth_key` 后 CLI `--on-uplink` 与前端仍正常。
+4. USB 拔插三次，确认 `--hotplug-usb` 只在 `ACTION=add` 触发、`new_id` 绑定、`/dev/ttyUSB*` 与 by-id 链接稳定。
+5. 自动拨号 → `ifstatus` 拿到 v4/v6 → 断网恢复 → 默认路由与 DNS 变化符合预期；改 DNS 后 `reload_service` 能更新 resolv.conf。
+6. `fw4` 规则存在且 `ubus call firewall reload` 成功；旧规则 `at_webserver_wan_*` 与历史 `at_rpc_wan_allow` 已被清理，且不再生成 RPC 端口放行规则。
 7. 旧版本升级：`/etc/config/at-webserver` 迁移到 `/etc/config/mt5700d`，`/etc/mt5700d/migrate-state` 为 `version=2`。
-8. `opkg remove` 后确认停服、`disable`、`/etc/rc.d/S99mt5700d` 与 `K10` 链接被清，`/etc/config/mt5700d` 保留。
+8. `apk del` / `opkg remove` 后确认停服、`disable`、`/etc/rc.d/S99mt5700d` 与 `K10` 链接被清，`/etc/config/mt5700d` 保留。
 9. 连续运行 ≥24h，检查 RSS、日志速率、无 panic/重启循环（rubric ≥1.5）。
 
 ## 10. 复现方式
@@ -155,3 +160,42 @@ MT5700_SDK_DIR=/path/to/openwrt-sdk-aarch64 \
   SDK_BUILD_PHASE=build OUT_DIR=./out \
   sh scripts/sdk-build.sh aarch64_cortex-a53 aarch64-unknown-linux-musl 24.10.8
 ```
+
+
+## 11. 2026-12-15 续推记录（审查发现、修复与实机只读基线）
+
+### 11.1 审查发现并修复的问题
+
+| 优先级 | 问题 | 修复 |
+| --- | --- | --- |
+| 阻塞 | Windows 宿主编译失败：`migrate`/`modemif`/`poststart`/`uplink` 无条件引用 Linux-only 模块，`system::firewall` 整模块被 `cfg(linux)` 门控 | `system::firewall` 改为跨平台纯 UCI 逻辑（仅 `reload_via_ubus*`/`apply_startup`/`cleanup_and_reload` 及 ubus reload 测试限 Linux）；`modemif::UbusIfaceOps`、`migrate` 的 ubus/进程清理、`poststart` 的 ubus/usbserial/process 调用按平台分支；非 Linux `reload_firewall`/`connect_ops`/`query_has6` 提供明确降级 |
+| 阻塞 | 非 Unix `FileLock` 占位实现不创建增量文件，`Uci::commit` 在无 delta 时 `truncate_in_place` 报 NotFound（Windows `default_options_block_module_and_do_not_allow_rpc` 暴露） | 非 Unix 锁在 `create=true` 时按 Unix 语义创建增量文件 |
+| 高 | spec 开放问题 5 未关闭：生产仍监听 TCP 8765，ucode 仍读 `websocket_port` 并做 `/proc/net/tcp` 预检；端口换绑/非回环监听时会误报「后端未运行」，且防火墙仍生成 `at_rpc_wan_allow` | 移除生产 TCP 监听与 `websocket_port/bind/allow_wan` 业务语义（旧 UCI 键忽略、配置解析保留 `auth_key`/`cellscan_timeout`）；ucode 删除 `tcpHasListen`/`toHexUpper`/端口预检，仅保留 15s 熔断；防火墙不再生成 `at_rpc_wan_allow` 并继续清理历史规则；前端配置页移除失效字段；e2e 改由显式 `MT5700_TEST_RPC_PORT` 启用固定回环测试传输 |
+| 中 | USB hotplug 丢失原 `ACTION=add` 过滤，`remove/bind/unbind` 也会等 10 秒并触发 on_uplink | `poststart::hotplug_usb` 增加 `usb_hotplug_matches(action, product)`（允许空 ACTION 供手动执行）并补单测 |
+| 中 | 配置 `websocket_auth_key` 后，CLI `--on-uplink`/`--reload-config`/`--hotplug-iface` 直连 `mt5700d.at` 未带密钥，IPv6 判定永远失败 | `poststart::query_has6` 从 UCI 读取 `websocket_auth_key` 并随 `at` 参数传入 |
+| 中 | `--reload-config` 未复刻旧 `apply_dns_restart`：DNS 改动后已取址接口不 ifup，resolv.conf 可能不更新 | DNS 改动/清除列表去重后，对有地址接口调用 `ops.up`，失败记日志 |
+| 中 | 设备使用 apk-tools 3.0.5，`pre-deinstall`/`post-deinstall` 不传 `$1`，`prerm`/`postrm` 的 `$1=remove` 分支在 apk 下永不命中 | 钩子新增空参数分支且仅当 `command -v apk` 时生效（opkg 语义不变），`package-hooks-test` 补断言；设备 apk 实际由 `default_prerm` 先停服/disable，本分支做幂等兜底 |
+| 低 | `system/route.rs` 在 musl target 使用 `libc::time_t` 触发 deprecation 警告 | 改为 `as _`，Linux musl release/clippy 零告警 |
+
+### 11.2 实机只读基线（仅只读命令）
+
+| 项 | 只读采集结果 |
+| --- | --- |
+| 系统 | ImmortalWRT SNAPSHOT `r0-5df3093`，Linux 6.18.60，aarch64_cortex-a53，board `hiveton,h5000m` |
+| 包管理器 | `apk-tools 3.0.5`（无 `opkg`）；已装 `luci-app-mt5700-2.1.3-r1`（Dec 6 构建，迁移前代码） |
+| 现网脚本 | `/etc/init.d/mt5700d` 1657 行、`mt5700.uc` 1518 行、旧 `on-uplink.sh`/`migrate-legacy.sh` 仍在；`/etc/uci-defaults` 为空（已执行） |
+| 服务进程 | `/usr/bin/mt5700d` pid 7426 运行中，7 线程，VmRSS 约 2916 kB；`service list` 显示 procd 实例正常、respawn_count=0 |
+| ubus | 只有 rpcd 的 `mt5700` 对象，无 `mt5700d`（符合旧版）；socket `/var/run/ubus/ubus.sock` |
+| 配置 | `/etc/config/mt5700d` 与仓库默认配置 `diff` 为空（含历史 `websocket_port '8765'` 等键） |
+| 网络 | `MT5700M`（eth2）已取得 IPv4 地址与默认路由，DNS 为 `119.29.29.29`/`223.5.5.5`；`MT5700Mv6`（@MT5700M）存在；WAN zone 成员含 MT5700M/MT5700Mv6/wan/wan6 |
+| 串口 | `/dev/ttyUSB0..3` 存在；`/dev/serial/by-id` 4 个链接：`usb-3466:3301-if12` 等（协议号 12/13/14/1c，iSerial 已脱敏），命名与新 `system/serial.rs` 规则一致 |
+| ucode 模块 | `/usr/lib/ucode/` 含 `ubus.so`/`uci.so`/`rtnl.so`/`uloop.so`；`ucode -e` 只读实测 `require('ubus').connect().call(...)` 返回对象、`require('uci').cursor().get_all('mt5700d')` 返回 `{config}` |
+
+### 11.3 本轮验证结果
+
+- Windows：`cargo test --locked` 535 passed / 0 failed / 2 ignored；`cargo clippy --locked --all-targets -- -D warnings` 零告警。
+- Linux（WSL Debian，Rust 1.98.0）：`cargo test --locked` 605 passed / 1 failed（root 下权限用例 `atomic_write_preserves_target_on_permission_error`，以 `nobody` 单独执行通过，合计 606 passed / 0 failed / 2 ignored）；`cargo clippy --locked --all-targets -- -D warnings` 零告警。
+- Linux 交叉构建：`cargo zigbuild --locked --release --target x86_64-unknown-linux-musl` rc=0；二进制在 WSL `--version` 输出 `mt5700d 2.1.3 (rustc stable)`，无 ubusd 启动 4 秒冒烟正常重试且无 TCP 监听，SIGTERM 正常退出。
+- Node：36 个 `tests/*-test.js` 全绿；`tests/static-check.js` 5 项全过；设备脚本与测试脚本 `sh -n` 全过。
+- mock e2e：`MT5700_E2E_RPC_PORT=18765 bash tests/mock-modem/run-e2e.sh` 39/41，失败 2 项为既有短信 `+CMGS` 时序夹具（两段式第二步、sms send），非本轮回归；后端日志确认仅测试回环端口监听、生产路径无 TCP。
+- 未执行：真机安装/写入类回归（无授权）、APK 产物构建、CI 远端 job。

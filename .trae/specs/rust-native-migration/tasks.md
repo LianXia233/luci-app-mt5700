@@ -6,6 +6,7 @@
 > 进度：Task 1 Spike、Task 2 system 骨架、Task 3 UCI 纯 Rust 实现、Task 4/5 UCI 调用点迁移与 e2e 适配、Task 6 ubus 原生绑定、Task 7 后端注册 ubus 对象已完成（见各任务「完成情况」与汇总表）；Task 8 代码与等价环境验证完成，OpenWrt 实机对照随 Task 19 关闭；Task 9 代码与等价环境验证完成（2026-12-10），实机对照随 Task 19；Task 10 代码与等价环境验证完成（2026-12-10），fw4 实机对照随 Task 19；Task 11 代码与等价环境验证完成（2026-12-10），init.d 薄壳/冷启动实机对照随 Task 19；Task 12 代码与等价环境验证完成（2026-12-10），拔插/接口事件实机回归随 Task 19；Task 13 代码与等价环境验证完成（2026-12-10），旧版升级/回滚实机对照随 Task 19；Task 14 代码与等价环境验证完成（2026-12-10），全新安装/overlay 实机对照随 Task 19；Task 15 代码与等价环境验证完成（2026-12-10），ubus/模组端到端随 Task 19；Task 16 代码与等价环境验证完成（2026-12-10），真实安装顺序随 Task 19；Task 17 代码与本地门禁完成（2026-12-10），CI 远端结果随 Task 18/19；Task 18 构建面完成（2026-12-11，24.10.8/filogic 实跑 rc=0，aarch64 IPK 与 Depends 校验通过），APK 分支与真机安装随 Task 19。
 > 逐调用点行号明细见审计附录 `_audit_rust_ucode.md`，实施时以此为准核对。
 > 2026-12-04 对分支做了全量审查并修复（UCI 权限保留/flock/CRLF/空值语义、ubus blob 深度上限与 INT64 参数、路由残包与无 OIF 事件、rpcd ACL 登记 `mt5700d` 等），详见审计 §14.7；Task 9 起可直接复用修复后的接口。
+> 2026-12-15 续推（基于只读实机基线审查）：完成四类阻塞/缺陷修复——RPC 单一 ubus 传输（移除生产 TCP 监听、ucode 端口预检与 `websocket_port/bind/allow_wan` 业务语义、`at_rpc_wan_allow` 规则；e2e 改用 `MT5700_TEST_RPC_PORT` 测试开关）、Windows 跨平台编译恢复（Linux-only 模块按 `cfg` 收口、`system::firewall` 纯 UCI 逻辑跨平台、非 Unix 文件锁 create 语义）、行为兼容修复（USB hotplug `ACTION=add` 过滤、CLI AT 查询携带 `websocket_auth_key`、`--reload-config` DNS 变更后 ifup、包钩子兼容 apk 无参数卸载脚本）、文档/测试同步。验证：Windows 535 passed/2 ignored、Linux（WSL Rust 1.98.0）606 passed/2 ignored、双端 clippy 零告警、zigbuild x86_64-musl release 通过、Node 36 测试与 static-check 5 项全绿、mock e2e 39/41（2 项既有短信时序夹具问题）。实机只读基线：ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 / Hiveton H5000M / apk-tools 3.0.5，当前安装仍是旧版 luci-app-mt5700 2.1.3-r1（1657 行 init.d、1518 行 ucode、无 `mt5700d` ubus 对象），服务进程 VmRSS 约 2.9 MB；`/etc/config/mt5700d` 与仓库默认一致；设备 ucode 的 `ubus` 模块调用与 `uci.cursor()` 读取已只读实测可用；`/dev/serial/by-id` 命名与新规则一致。写入/安装类回归未获授权，Task 19 保持 `blocked`；APK 产物与 CI 远端结果仍待验证，Task 15/16/17 保持 `in_progress`。
 > 2026-12-09 对 2026-12-08 修复轮（提交 `9e42af0`，已非强制推送到本分支）做第三轮复验：本机 Windows 门禁全绿（`cargo test --locked` 482/0/2、`clippy -D warnings` 零告警、node 42/42），硬指标 grep 与逐任务落点抽查均与本文档一致；Linux-only 的 ubus/rtnetlink 运行时、真实 ubusd 端到端与 OpenWrt 实机验证本次未复跑（覆盖边界见审计 §14.9）。**任务状态不变**（1–7 completed、8 in_progress、9–20 pending）。
 
 ## 依赖与阶段总览
@@ -246,7 +247,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：`mt5700.uc` 中 `fs.popen(nc`、`fs.popen(uci`、`/bin/sh -c` 业务出现次数为 0。证据：grep。
   - rule：全部 RPC 方法行为与重构前一致（前端回归 + mock-modem e2e）。证据：回归。
 - **依赖**：Task 7（后端 ubus 对象）、Task 1 确认 ucode 模块语法。
-- **完成情况**：已完成（2026-12-10，提交见分支日志）。`mt5700.uc` 单条/批量 RPC 均改 `ubus.call('mt5700d', …)`，删除 `fs.popen`、`findNcBin`/`findTimeoutBin`/`findBinary`、`/tmp` 请求文件与 8KB 行预检；UCI 读取改 `ucode-mod-uci` cursor（`zoneIfaces`/`networkDevices`/`usageSource`）；`detectUsbNetdev`/`usbCall` 改 `fs.lsdir`+`readlink`/`readfile`，不再拼 `/bin/sh -c`；保留 `/proc/net/tcp` 端口预检与 15s 熔断。`auth_key`/`_rid` 注入与 RPC 方法契约不变。验证：TR grep 三项均 0（`fs.popen` 总出现 0）、static-check 5 项、ucode 声明顺序 31 函数 0 前置引用、34 个 Node 测试全绿、`netrate-interface-test` 18 项、`hfreq-multicarrier-test` 86/86。**未验证**：目标固件 `ucode-mod-ubus`、rpcd 进程内 `require('ubus')`、冷启动窗口与真实模组端到端，归 Task 19。Task 15 保持 `in_progress`。
+- **完成情况**：已完成（2026-12-10，提交见分支日志）。`mt5700.uc` 单条/批量 RPC 均改 `ubus.call('mt5700d', …)`，删除 `fs.popen`、`findNcBin`/`findTimeoutBin`/`findBinary`、`/tmp` 请求文件与 8KB 行预检；UCI 读取改 `ucode-mod-uci` cursor（`zoneIfaces`/`networkDevices`/`usageSource`）；`detectUsbNetdev`/`usbCall` 改 `fs.lsdir`+`readlink`/`readfile`，不再拼 `/bin/sh -c`；保留 `/proc/net/tcp` 端口预检与 15s 熔断。`auth_key`/`_rid` 注入与 RPC 方法契约不变。验证：TR grep 三项均 0（`fs.popen` 总出现 0）、static-check 5 项、ucode 声明顺序 31 函数 0 前置引用、34 个 Node 测试全绿、`netrate-interface-test` 18 项、`hfreq-multicarrier-test` 86/86。**未验证**：目标固件 `ucode-mod-ubus`、rpcd 进程内 `require('ubus')`、冷启动窗口与真实模组端到端，归 Task 19。2026-12-15：已移除 `/proc/net/tcp` 端口预检与生产 TCP 监听，RPC 唯一传输为 ubus 对象 `mt5700d`；设备只读验证 `ubus`/`uci` 模块 API 可用，但新 ucode 插件在 rpcd 内的端到端仍需实机写入验证。Task 15 保持 `in_progress`。
 
 ## Task 16: 包管理器钩子调整
 
@@ -257,7 +258,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 - **TR**：
   - rule：全新安装/升级/卸载流程不破坏网络与现有配置。证据：安装回归（模拟/实机）。
 - **依赖**：Task 13, Task 14。
-- **完成情况**：已完成（2026-12-10）。preinst 保持「仅复制旧配置到 /etc/mt5700d-migrate」；postinst 在二进制就位后依次 `--migrate-legacy`、`--init-defaults`、合并 `.apk-new`/`.opkg-new`、enable、restart（失败回退 start）、直接 `mt5700d --ensure-interfaces`，最后清 LuCI 缓存并 reload rpcd；新增 prerm/postrm：仅在 `$1=remove` 时停服务/disable 并清 `S99/K10` rc.d 链接，升级路径不 stop/disarm，也不删除 `/etc/config`、迁移标记与日志。验证：`sh -n` 四个钩子全部通过；新增 `tests/package-hooks-test.js`（35 个 Node 测试全绿）；static-check 5 项；Rust 606 基线不变。**未验证**：真实 opkg/apk 升级/卸载顺序、`$1` 在 apk 下的传参、升级窗口断网时长，归 Task 19。Task 16 保持 `in_progress`。
+- **完成情况**：已完成（2026-12-10）。preinst 保持「仅复制旧配置到 /etc/mt5700d-migrate」；postinst 在二进制就位后依次 `--migrate-legacy`、`--init-defaults`、合并 `.apk-new`/`.opkg-new`、enable、restart（失败回退 start）、直接 `mt5700d --ensure-interfaces`，最后清 LuCI 缓存并 reload rpcd；新增 prerm/postrm：仅在 `$1=remove` 时停服务/disable 并清 `S99/K10` rc.d 链接，升级路径不 stop/disarm，也不删除 `/etc/config`、迁移标记与日志。验证：`sh -n` 四个钩子全部通过；新增 `tests/package-hooks-test.js`（35 个 Node 测试全绿）；static-check 5 项；Rust 606 基线不变。**未验证**：真实 opkg/apk 升级/卸载顺序、`$1` 在 apk 下的传参、升级窗口断网时长，归 Task 19。2026-12-15：确认 apk 的 `pre-deinstall`/`post-deinstall` 不传 `$1`（升级走 `pre-upgrade`/`post-upgrade`），钩子新增空参数且仅 apk 下生效的分支；设备只读确认使用 apk-tools 3.0.5。Task 16 保持 `in_progress`。
 
 ## Task 17: 测试与门禁同步更新
 
@@ -269,7 +270,7 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：CI 全部门禁通过（cargo test/clippy、shellcheck、node、cargo-deny、e2e）。证据：CI 输出。
   - rule：无未登记的新依赖；无未说明的功能删除。证据：审查。
 - **依赖**：贯穿各任务，每阶段同步。
-- **完成情况**：已完成（代码/本地门禁，2026-12-10；CI 远端结果待 Task 18/19 推送后确认）。`REQUIRED_EXECUTABLES` 无已删脚本（`tests/mock-modem/mock-uci` 仍实际存在）；`script-mode-test`/`static-check` 随薄壳与 hotplug 更新；新增 `tests/ucode-rpc-transport-test.js`（ubus 传输/禁 `fs.popen`/`sh -c`/UCI cursor/lsdir）与 `tests/package-hooks-test.js`（四钩子生命周期）；`netrate-interface-test` 改用 uci cursor 桩、`hfreq` 改断 ubus 透传；`AGENTS.md` 新增 rpcd ucode 插件约束（ubus 对象 `mt5700d`、禁止 nc/popen、设备 `ucode -c -s` 复核）。本地：36 个 Node 测试全绿、static-check 5 项、`sh -n` 四钩子、Rust 606 基线、clippy `-D warnings` 零告警；无新增 Cargo 依赖，无需更新 `deny.toml`/`THIRD-PARTY-NOTICES`。**未验证**：CI 的 shellcheck/cargo-deny/e2e job 远端结果，归 Task 18 推送后查看。
+- **完成情况**：已完成（代码/本地门禁，2026-12-10；CI 远端结果待 Task 18/19 推送后确认）。`REQUIRED_EXECUTABLES` 无已删脚本（`tests/mock-modem/mock-uci` 仍实际存在）；`script-mode-test`/`static-check` 随薄壳与 hotplug 更新；新增 `tests/ucode-rpc-transport-test.js`（ubus 传输/禁 `fs.popen`/`sh -c`/UCI cursor/lsdir）与 `tests/package-hooks-test.js`（四钩子生命周期）；`netrate-interface-test` 改用 uci cursor 桩、`hfreq` 改断 ubus 透传；`AGENTS.md` 新增 rpcd ucode 插件约束（ubus 对象 `mt5700d`、禁止 nc/popen、设备 `ucode -c -s` 复核）。本地：36 个 Node 测试全绿、static-check 5 项、`sh -n` 四钩子、Rust 606 基线、clippy `-D warnings` 零告警；无新增 Cargo 依赖，无需更新 `deny.toml`/`THIRD-PARTY-NOTICES`。**未验证**：CI 的 shellcheck/cargo-deny/e2e job 远端结果，归 Task 18 推送后查看。2026-12-15：同步 RPC ubus-only 测试契约、APK 钩子、e2e 端口开关与跨平台 cfg；Windows/Linux 本地门禁复跑通过，CI Checks 仅在 main/PR 触发，需手动 `workflow_dispatch` 或 PR 后核对远端。
 
 ## Task 18: OpenWrt SDK 交叉编译与 APK/IPK 打包
 
@@ -298,7 +299,8 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
   - rule：全部功能项通过，与重构前行为无回归。证据：回归记录。
   - rubric：长跑稳定性（0-2，阈值≥1.5）：连续运行无崩溃/泄漏/高频日志。证据：长跑日志。
 - **依赖**：Task 18。需用户授权实机部署写入（当前仅只读）。
-- **状态**：`blocked`（2026-12-11）。原因：无授权设备的写入权限；本机也装不到 `qemu-user`（apt 源无该包，无 binfmt），无法在 x86 宿主上执行 aarch64 包内二进制做等价验证。**不伪造实机结论**。
+- **状态**：`blocked`（2026-12-11；2026-12-15 补充只读基线）。原因：仅获授权只读采集信息，无设备写入/安装权限，本机也装不到 `qemu-user`。**不伪造实机结论**。
+- **2026-12-15 只读基线（已采集）**：设备 Hiveton H5000M / ImmortalWRT SNAPSHOT r0-5df3093 / Linux 6.18.60 aarch64_cortex-a53，包管理器为 `apk`（apk-tools 3.0.5，无 `opkg`）。当前安装的是迁移前旧版 `luci-app-mt5700-2.1.3-r1`：`/etc/init.d/mt5700d` 1657 行、`/usr/share/rpcd/ucode/mt5700.uc` 1518 行、`/usr/libexec/mt5700d/{on-uplink.sh,migrate-legacy.sh}` 仍在；`ubus list` 只有 rpcd 的 `mt5700`，没有后端 `mt5700d` 对象；进程 `/usr/bin/mt5700d` 运行中（7 线程、VmRSS 约 2.9 MB、fd 指向 `/dev/ttyUSB1`）；`/etc/config/mt5700d` 与仓库默认配置逐字节一致；`MT5700M`/`MT5700Mv6` 已取址、WAN 区域与 DNS 配置正常；`/dev/serial/by-id` 4 个链接命名 `usb-3466:3301-if12` 等（协议号 12/13/14/1c，iSerial 已脱敏） 与新规则一致；设备 `/usr/lib/ucode/` 含 `ubus.so`/`uci.so`/`rtnl.so`/`uloop.so`，已用 `ucode -e` 只读验证 `ubus.connect().call(...)` 返回对象、`uci.cursor().get_all()` 可用；ubusd socket 为 `/var/run/ubus/ubus.sock`。注意：设备为 apk 系统，Task 18 已产出的 IPK 不能直接安装，需先构建 25.12/ImmortalWRT SNAPSHOT 的 APK；新包版本仍为 2.1.3-r1，与设备旧包同版本号，验证安装时需注意同版本替换/重装语义。
 - **已就绪**：可直接照 `docs/rust-native-migration-report.md` §9 的 9 步清单执行，每步留日志；`docs/rust-native-migration-report.md` §2–§7 已给出重构前后对照基线，实机只需逐项打勾。
 
 ## Task 20: 最终 Shell 依赖审计与报告
@@ -332,9 +334,9 @@ Phase 11 ucode 重写 / Phase 12 包钩子 / Phase 13 测试更新 / Phase 14 �
 | 12 hotplug 变薄 | in_progress（代码/等价环境验证完成；拔插实机回归随 Task 19） | medium | 9,11 |
 | 13 on-uplink/migrate-legacy | in_progress（代码/等价环境验证完成；旧版升级实机对照随 Task 19） | high | 11,3 |
 | 14 uci-defaults | in_progress（代码/等价环境验证完成；全新安装实机对照随 Task 19） | medium | 3 |
-| 15 ucode 重写 | in_progress（代码/等价环境验证完成；ubus/模组端到端随 Task 19） | high | 7,1 |
-| 16 包钩子 | in_progress（代码/等价环境验证完成；真实安装顺序随 Task 19） | medium | 13,14 |
-| 17 测试/门禁同步 | in_progress（本地门禁完成；CI 远端待 Task 18/19） | high | 贯穿 |
+| 15 ucode 重写 | in_progress（代码/等价环境验证完成；2026-12-15 去 TCP/端口预检，ubus/模组端到端随 Task 19） | high | 7,1 |
+| 16 包钩子 | in_progress（代码/等价环境验证完成；2026-12-15 兼容 apk 无参数卸载，真实安装顺序随 Task 19） | medium | 13,14 |
+| 17 测试/门禁同步 | in_progress（本地双端门禁复跑通过；CI 远端待手动触发/PR 核对） | high | 贯穿 |
 | 18 交叉编译打包 | completed（构建面：aarch64 IPK rc=0；APK/真机随 Task 19） | high | 2–16 |
-| 19 实机回归 | blocked（需授权设备写入；宿主无 qemu） | high | 18 |
+| 19 实机回归 | blocked（已采集 2026-12-15 只读基线；仍需授权设备写入/APK） | high | 18 |
 | 20 最终审计报告 | completed（`docs/rust-native-migration-report.md` + 扫描证据） | high | 1–19 |

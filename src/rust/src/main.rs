@@ -5,7 +5,7 @@
 //!
 //! 完整业务逻辑迁移：
 //! - AT 客户端（网络/串口/自动探测）
-//! - LuCI RPC 服务（rpcd ucode 代理 → 本地 TCP newline-JSON）
+//! - LuCI RPC 服务（rpcd ucode 进程内 ubus 直调对象 mt5700d）
 //! - 定时锁频调度、小区扫频、短信/来电/信号通知、企业微信推送
 
 mod async_runtime;
@@ -150,6 +150,15 @@ async fn run_cli(action: &str, flag: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("业务动作线程失败: {e}"))?
 }
 
+/// 测试回环 RPC 端口：仅 `MT5700_TEST_RPC_PORT` 为非零端口号时启用。
+fn test_rpc_port() -> Option<u16> {
+    std::env::var("MT5700_TEST_RPC_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
 fn rustc_version() -> &'static str {
     option_env!("RUSTC_VERSION").unwrap_or("stable")
 }
@@ -255,7 +264,7 @@ async fn run(verbose: bool) -> Result<(), String> {
     let hub = rpc.hub();
     let broadcaster: Broadcaster = Arc::new(move |v: serde_json::Value| hub.broadcast(&v));
 
-    log_info!(Cat::Rpc, "启动完成，LuCI RPC {}:{}（经 rpcd/ucode 代理）", cfg.websocket.bind, cfg.websocket.port);
+    log_info!(Cat::Rpc, "启动完成，LuCI RPC 走 ubus 对象 mt5700d（经 rpcd/ucode 代理）");
     if !verbose {
         // 稳态只留警告和错误，避免刷满 procd 日志。
         crate::logger::set_level(crate::logger::Level::Warn);
@@ -402,23 +411,29 @@ async fn run(verbose: bool) -> Result<(), String> {
             }
         })
     };
-    let serve_task = tokio::spawn({
+    // 仅测试/CI 显式设置了 MT5700_TEST_RPC_PORT 时才额外开回环 newline-JSON
+    // 传输（mock-modem e2e 在无 ubusd 的宿主上跑业务链路）；生产路径只走 ubus。
+    let mut serve_handle = test_rpc_port().map(|port| {
+        log_warn!(Cat::Rpc, "测试用回环 RPC 传输已启用 127.0.0.1:{}（生产环境不应设置）", port);
         let rpc = rpc.clone();
-        let port = cfg.websocket.port;
-        let bind = cfg.websocket.bind.clone();
-        async move { rpc.serve(port, &bind).await }
+        tokio::spawn(async move { rpc.serve_test_loopback(port).await })
     });
 
-    // ubus RPC 对象（Linux）：与 TCP 通道并存，供 rpcd ucode 直接调用。
-    // ubusd 不可达时后台线程持续重试，不影响 TCP 通道与其它业务。
+    // ubus RPC 对象（Linux）：rpcd ucode 通过进程内 ubus 直调它。
+    // ubusd 不可达时后台线程持续重试，不影响其它业务。
     #[cfg(target_os = "linux")]
     let mut ubus_rpc = Some(ubus_rpc::UbusRpcService::spawn(rpc.clone(), ctx_rx.clone()));
 
-    // 等待退出信号或服务异常。
-    let mut serve_handle = serve_task;
-    let serve_result = tokio::select! {
-        _ = shutdown_signal() => None,
-        r = &mut serve_handle => Some(r),
+    // 等待退出信号或测试传输异常退出。
+    let serve_result = match serve_handle.as_mut() {
+        Some(handle) => tokio::select! {
+            _ = shutdown_signal() => None,
+            r = &mut *handle => Some(r),
+        },
+        None => {
+            shutdown_signal().await;
+            None
+        }
     };
 
     // 触发优雅关闭。
@@ -448,7 +463,9 @@ async fn run(verbose: bool) -> Result<(), String> {
         let _ = nettime_task.await;
         let _ = task_cleanup_task.await;
         let _ = sms_storage_task.await;
-        let _ = serve_handle.await;
+        if let Some(handle) = serve_handle {
+            let _ = handle.await;
+        }
     })
     .await;
 
@@ -552,18 +569,9 @@ fn log_config(cfg: &Config) {
     }
 
     log_info!(Cat::Rpc,
-        "LuCI RPC: {}:{}，密钥: {}",
-        cfg.websocket.bind,
-        cfg.websocket.port,
+        "LuCI RPC: ubus 对象 mt5700d（经 rpcd/ucode 代理），认证密钥: {}",
         if cfg.websocket.auth_key.is_empty() { "未设置" } else { "已设置" }
     );
-    if cfg.websocket.bind != "127.0.0.1" {
-        log_warn!(Cat::Rpc,
-            "RPC 对外监听 {}:{} —— 请确保防火墙已限制访问，并设置 websocket_auth_key",
-            cfg.websocket.bind,
-            cfg.websocket.port
-        );
-    }
 
     log_info!(Cat::Notify,
         "自动推送: {}",

@@ -481,13 +481,9 @@ pub struct QqNotifyConfig {
 
 #[derive(Debug, Clone)]
 pub struct WebSocketConfig {
-    pub port: u16,
+    /// 历史键名保留：RPC 已改走 ubus 对象 `mt5700d`，不再监听 TCP 端口；
+    /// 该密钥仍由 rpcd ucode 注入 ubus 调用，作为后端对象的额外认证层。
     pub auth_key: String,
-    /// 兼容旧键名：1 时监听 0.0.0.0，并由 init.d 追加一条 **src=lan** 的放行规则。
-    /// 它不会自动放行 WAN；WAN 访问仍需用户显式配置防火墙。对外监听务必设置 auth_key。
-    pub allow_wan: bool,
-    /// RPC 监听地址：websocket_bind 显式值优先；否则 allow_wan=1 → 0.0.0.0，默认 127.0.0.1
-    pub bind: String,
     /// 一次 ^CELLSCAN 允许跑多久；读 UCI cellscan_timeout，下限 10s，默认 180s
     pub scan_timeout: Duration,
 }
@@ -630,10 +626,7 @@ pub fn default_config() -> Config {
             plugin_file_max_bytes: crate::logger::DEFAULT_PLUGIN_LOG_BYTES,
         },
         websocket: WebSocketConfig {
-            port: 8765,
             auth_key: String::new(),
-            allow_wan: false,
-            bind: "127.0.0.1".into(),
             scan_timeout: Duration::from_secs(180),
         },
         schedule: ScheduleConfig {
@@ -927,18 +920,10 @@ pub async fn load_config() -> Config {
     cfg.at.autodial_enable = values.bool("autodial_enable", true);
     cfg.at.autodial_mode = values.int("autodial_mode", 1).clamp(1, 2);
 
-    cfg.websocket.port = values.int("websocket_port", 8765).clamp(1, 65535) as u16;
+    // RPC 已改走 rpcd 进程内 ubus（对象 mt5700d）：不再解析/监听
+    // websocket_port / bind / allow_wan；旧配置里的这些键被忽略并保持无害。
+    // auth_key 仍作为后端 ubus 对象的认证密钥使用。
     cfg.websocket.auth_key = values.str("websocket_auth_key", "");
-    cfg.websocket.allow_wan = values.bool("websocket_allow_wan", false);
-    // 监听地址：显式 websocket_bind 优先；否则 allow_wan=1 → 0.0.0.0，否则 127.0.0.1
-    let bind = values.str("websocket_bind", "");
-    cfg.websocket.bind = if !bind.is_empty() {
-        bind
-    } else if cfg.websocket.allow_wan {
-        "0.0.0.0".into()
-    } else {
-        "127.0.0.1".into()
-    };
     // 下限 10 秒而不是默认 3 分钟：用户配置的小于 3 分钟的值不能被悄悄抬回。
     cfg.websocket.scan_timeout = values.seconds("cellscan_timeout", cfg.websocket.scan_timeout, Duration::from_secs(10));
 

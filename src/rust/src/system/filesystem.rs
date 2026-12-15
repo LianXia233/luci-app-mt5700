@@ -126,7 +126,16 @@ impl FileLock {
         }
         #[cfg(not(unix))]
         {
-            let _ = (path, create);
+            // 非 unix 没有 flock，但仍要模拟 `create=true` 的文件创建语义：
+            // Uci::commit 会无条件 truncate 增量文件，若不创建会报 NotFound。
+            if create {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(path)?;
+            }
+            let _ = path;
             Ok(Self {})
         }
     }
@@ -148,7 +157,16 @@ impl FileLock {
         }
         #[cfg(not(unix))]
         {
-            let _ = (path, create);
+            // 非 unix 没有 flock，但仍要模拟 `create=true` 的文件创建语义：
+            // Uci::commit 会无条件 truncate 增量文件，若不创建会报 NotFound。
+            if create {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(path)?;
+            }
+            let _ = path;
             Ok(Self {})
         }
     }

@@ -100,20 +100,12 @@ var MtConfigConnection = (function () {
 			'自动：使用以「@IPv4 接口」为设备的接口，没有则为「IPv4 接口名 + v6」。'));
 		grid.appendChild(Mt5700.formGroup('IPv6 接口名', v6.custom, '仅「手动填写」时生效，只能是字母/数字/下划线'));
 
-		/* ---- RPC 服务 ---- */
+		/* ---- RPC 服务（ubus 对象 mt5700d，仅保留认证密钥） ---- */
 		bodyEl.appendChild(E('div', { 'class': 'mt5700-cfg-title' }, 'RPC 服务'));
 		var grid2 = E('div', { 'class': 'mt5700-cfg-grid' });
 		bodyEl.appendChild(grid2);
-		var wsPort = Mt5700.input('number', '8765', '');
-		wsPort.min = 1; wsPort.max = 65535;
-		grid2.appendChild(Mt5700.formGroup('RPC 端口', wsPort, '默认 8765'));
-		var wsBind = Mt5700.select([
-			{ label: '仅本机（127.0.0.1，经 rpcd 代理）', value: '127.0.0.1' },
-			{ label: '所有接口（0.0.0.0，放行 LAN 访问）', value: '0.0.0.0' }
-		], '127.0.0.1');
-		grid2.appendChild(Mt5700.formGroup('RPC 监听范围', wsBind, '仅在需要从局域网直连 RPC 时开启；务必设置认证密钥（WAN 仍需手动放行）'));
 		var authKey = Mt5700.input('text', '留空表示无需认证', '');
-		grid2.appendChild(Mt5700.formGroup('认证密钥', authKey, 'ucode 代理自动附带；LuCI 登录态由 rpcd 会话保证'));
+		grid2.appendChild(Mt5700.formGroup('认证密钥', authKey, '由 ucode 代理注入后端 ubus 对象 mt5700d；LuCI 登录态由 rpcd 会话保证'));
 
 		function snap() {
 			return {
@@ -126,8 +118,6 @@ var MtConfigConnection = (function () {
 				manage_interface: manageIface.input.checked ? '1' : '0',
 				iface_v4: v4.sel.value + '|' + v4.custom.value,
 				iface_v6: v6.sel.value + '|' + v6.custom.value,
-				websocket_port: wsPort.value,
-				websocket_bind: wsBind.value,
 				websocket_auth_key: authKey.value
 			};
 		}
@@ -143,10 +133,6 @@ var MtConfigConnection = (function () {
 			setIface(v4, cur4);
 			var cur6 = String(C.get('iface_v6', 'auto'));
 			setIface(v6, cur6);
-			wsPort.value = String(C.get('websocket_port', '8765'));
-			var bind = C.get('websocket_bind', '');
-			if (!bind) bind = C.get('websocket_allow_wan', '0') === '1' ? '0.0.0.0' : '127.0.0.1';
-			wsBind.value = bind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
 			authKey.value = String(C.get('websocket_auth_key', ''));
 			baseline = snap();
 		}
@@ -178,10 +164,6 @@ var MtConfigConnection = (function () {
 			set('manage_interface', manageIface.input.checked ? '1' : '0');
 			set('iface_v4', v4.value());
 			set('iface_v6', v6.value());
-			set('websocket_port', String(parseInt(wsPort.value, 10) || 8765));
-			var b = wsBind.value === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
-			set('websocket_bind', b);
-			set('websocket_allow_wan', b === '0.0.0.0' ? '1' : '0');
 			set('websocket_auth_key', authKey.value.trim());
 		}
 		return {

@@ -17,9 +17,9 @@ const vm = require('vm');
 const ucPath = path.join(__dirname, '..', 'root', 'usr', 'share', 'rpcd', 'ucode', 'mt5700.uc');
 const source = fs.readFileSync(ucPath, 'utf8');
 
-/* 抽取「接口选择」段：readCounter 起到「十进制 → 十六进制」注释之前。 */
+/* 抽取「接口选择」段：readCounter 起到 USB 链路速率注释之前。 */
 const start = source.indexOf('function readCounter(');
-const end = source.indexOf('/* 十进制', start);
+const end = source.indexOf('/*\n * 取模组与路由器之间的 USB 链路速率', start);
 assert(start >= 0 && end > start, '无法抽取流量统计接口选择函数');
 const selectionSource = source.slice(start, end);
 

@@ -16,6 +16,7 @@ use crate::log_info;
 use crate::log_warn;
 use crate::system::firewall;
 use crate::system::network::{self, ResolvedInterfaces};
+#[cfg(target_os = "linux")]
 use crate::system::ubus::UbusClient;
 use crate::system::uci::Uci;
 
@@ -207,11 +208,13 @@ pub trait IfaceOps {
 	fn up(&mut self, iface: &str) -> Result<(), String>;
 }
 
-/// 生产实现，持有已连接的 ubus 客户端。
+/// 生产实现，持有已连接的 ubus 客户端（ubus 仅 Linux 可用）。
+#[cfg(target_os = "linux")]
 pub struct UbusIfaceOps {
 	client: UbusClient,
 }
 
+#[cfg(target_os = "linux")]
 impl UbusIfaceOps {
 	pub fn connect() -> Result<Self, String> {
 		UbusClient::connect()
@@ -220,6 +223,7 @@ impl UbusIfaceOps {
 	}
 }
 
+#[cfg(target_os = "linux")]
 impl IfaceOps for UbusIfaceOps {
 	fn has_address(&mut self, iface: &str) -> Result<bool, String> {
 		crate::system::route::netifd_interface_has_address(&mut self.client, iface)

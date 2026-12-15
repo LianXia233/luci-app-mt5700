@@ -12,7 +12,7 @@
  *
  * 传输链路（LuCI RPC，无 WebSocket）：
  *   LuCI JS → L.rpc.declare('mt5700.at'/'mt5700.events') → rpcd → ucode 插件
- *   （/usr/share/rpcd/ucode/mt5700.uc）→ Rust 后端（127.0.0.1:<port>，TCP newline-JSON）
+ *   （/usr/share/rpcd/ucode/mt5700.uc）→ Rust 后端（ubus 对象 mt5700d）
  *
  * 语义兼容：
  * - sendCommand(cmd) → {success,data,error,cause}，保持 FIFO 顺序（RPC 逐条应答，前端仍串行化）

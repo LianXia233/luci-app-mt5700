@@ -24,7 +24,7 @@ assert(/require\('ubus'\)/.test(src), '必须 require ubus 模块');
 assert(/ubus\.connect\(\)/.test(src), '必须使用 ubus.connect()');
 assert(/conn\.call\('mt5700d', method, args\)/.test(src), '单条 RPC 必须直调 mt5700d 对象');
 
-for (const forbidden of ['fs.popen(', '/bin/sh -c', 'findNcBin(', 'findTimeoutBin(', 'rpcSendLines(']) {
+for (const forbidden of ['fs.popen(', '/bin/sh -c', 'findNcBin(', 'findTimeoutBin(', 'rpcSendLines(', '/proc/net/tcp', 'tcpHasListen', 'websocket_port', 'not-listening']) {
 	assert(!src.includes(forbidden), '不允许残留旧传输实现: ' + forbidden);
 }
 
@@ -34,4 +34,6 @@ assert(/uci\.cursor\(\)\.get_all/.test(src), 'UCI 读取必须走 cursor.get_all
 assert(/fs\.lsdir\('/.test(src), 'sysfs 枚举必须走 fs.lsdir');
 assert(!/uciValueTokens|uciShowText|networkDevices\(netText\)/.test(src), '不得恢复 uci show 文本解析');
 
-console.log('ucode RPC transport: 10 项静态契约通过');
+assert(!/noReplyReply\([^)]/.test(src), 'noReplyReply 不得再携带 TCP 端口参数');
+
+console.log('ucode RPC transport: 11 项静态契约通过');

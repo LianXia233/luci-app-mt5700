@@ -52,6 +52,8 @@ for (const [name, src] of [['prerm', prerm], ['postrm', postrm]]) {
 	assert(/case "\$\$1" in/.test(src), name + ' 必须按 $1 区分 remove/upgrade');
 	assert(/remove\)/.test(src), name + ' 必须处理 remove 分支');
 	assert(/IPKG_INSTROOT/.test(src), name + ' 必须尊重 IPKG_INSTROOT');
+	/* apk 的 pre-deinstall / post-deinstall 不传 $1；空参数分支必须存在且只在 apk 下生效 */
+	assert(/"\)/.test(src) && /command -v apk/.test(src), name + ' 必须兼容 apk 无参数卸载脚本');
 }
 assert(/mt5700d stop/.test(prerm), 'prerm remove 必须停服务');
 assert(!/mt5700d stop/.test(postrm), 'postrm 不应重复 stop');

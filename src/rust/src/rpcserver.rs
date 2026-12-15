@@ -1,14 +1,17 @@
 // Copyright (C) 2026 LianXia233
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! LuCI RPC 服务：TCP newline-JSON（127.0.0.1:8765），由 rpcd ucode 插件（mt5700.uc）代理转发。
-//! 核心业务逻辑（伪命令/扫频/命令分发/事件总线）均在此实现。
+//! LuCI RPC 核心：核心业务逻辑（伪命令/扫频/命令分发/事件总线）均在此实现。
 //!
-//! 协议（每行一个 JSON 对象）：
+//! 生产传输：后端在 ubus 上注册对象 `mt5700d`（见 [`crate::ubus_rpc`]），
+//! rpcd ucode 插件 `mt5700.uc` 在进程内直调，不再监听 TCP 端口。
+//! 本文件同时保留一套**仅由显式测试环境变量启用的回环 newline-JSON 传输**
+//! （[`RpcServer::serve_test_loopback`]），供 mock-modem e2e 在无 ubusd 的宿主上
+//! 验证 RPC 业务链路；生产路径不会启用它。
+//!
+//! 测试协议（每行一个 JSON 对象）：
 //!   请求: {"id":1,"method":"at","params":{"cmd":"AT+CSQ","auth_key":"..."}}
-//!   请求: {"id":2,"method":"events","params":{"since":12,"auth_key":"..."}}
 //!   应答: {"id":1,"result":{"success":true,"data":"..."}}
-//!   应答: {"id":2,"result":{"seq":18,"events":[{"type":"raw_data","data":"..."}]}}
 //!   错误: {"id":1,"error":{"code":-1,"message":"..."}}
 //!
 //! 另支持方法：logs / task_status / task_cancel / task_list。
@@ -281,21 +284,13 @@ impl RpcServer {
         }
     }
 
-    /// 绑定并服务 RPC，直到 ctx 结束。
-    /// bind 默认 127.0.0.1；websocket_allow_wan=1 或 websocket_bind=0.0.0.0 时对外监听。
-    pub async fn serve(&self, port: u16, bind: &str) -> Result<(), String> {
-        // fail-closed：对外（非回环）监听必须配置认证密钥。空密钥时 authorize
-        // 会放行一切请求，若再绑到 0.0.0.0/LAN IP，等于把 AT 透传与 IMEI 写入
-        // 通道无认证暴露给网络。宁可拒绝启动 RPC，也不开无认证对外端口。
-        if !bind_is_loopback(bind) && self.auth_key.is_empty() {
-            return Err(format!(
-                "RPC 对外监听 {bind} 必须配置 websocket_auth_key，拒绝以无认证方式暴露 AT/IMEI 写入通道"
-            ));
-        }
-        let listener = tokio::net::TcpListener::bind((bind, port))
+    /// 仅测试用回环 RPC 传输（固定 127.0.0.1），由 `MT5700_TEST_RPC_PORT`
+    /// 显式启用；生产环境不会调用，RPC 只走 ubus 对象 `mt5700d`。
+    pub async fn serve_test_loopback(&self, port: u16) -> Result<(), String> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
-            .map_err(|e| format!("监听 RPC 端口 {bind}:{port} 失败: {e}"))?;
-        log_info!("LuCI RPC 监听 {bind}:{port}");
+            .map_err(|e| format!("监听测试 RPC 端口 127.0.0.1:{port} 失败: {e}"))?;
+        log_info!("测试用回环 RPC 监听 127.0.0.1:{port}");
 
         let mut ctx_c = self.ctx.clone();
         loop {
@@ -1590,17 +1585,6 @@ where
     Ok(Some((String::from_utf8_lossy(&raw).into_owned(), overlong)))
 }
 
-/// 判断 RPC 绑定地址是否为回环（仅本机可达）。
-/// `0.0.0.0`/`::`/具体 LAN IP/无法解析的主机名一律视为非回环（fail-closed）。
-fn bind_is_loopback(bind: &str) -> bool {
-    if bind.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    bind.parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
 /// 从（可能含前导杂散字符或多段 CR/LF 的）命令里取出 IMEI 写入目标。
 ///
 /// 模组按 CR/LF 切分 AT 命令行、且容忍行首空白/杂散字符，因此必须逐段
@@ -1859,19 +1843,8 @@ mod imei_reject_shape_tests {
 
 #[cfg(test)]
 mod rpc_line_guard_tests {
-    use super::{bind_is_loopback, read_line_limited};
+    use super::read_line_limited;
     use tokio::io::BufReader;
-
-    #[test]
-    fn 回环判定_fail_closed() {
-        assert!(bind_is_loopback("127.0.0.1"));
-        assert!(bind_is_loopback("::1"));
-        assert!(bind_is_loopback("localhost"));
-        assert!(!bind_is_loopback("0.0.0.0"));
-        assert!(!bind_is_loopback("::"));
-        assert!(!bind_is_loopback("192.168.1.1"));
-        assert!(!bind_is_loopback("not-an-ip"));
-    }
 
     #[tokio::test]
     async fn 超长行排空有上限不会吞掉全部输入() {

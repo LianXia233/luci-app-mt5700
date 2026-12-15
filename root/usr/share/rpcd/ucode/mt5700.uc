@@ -19,9 +19,10 @@ let rpcFallbackSeq = 0;
 
 function readRpcConfig() {
 	const cursor = uci.cursor();
-	const port = int(cursor.get('mt5700d', 'config', 'websocket_port')) || 8765;
+	/* RPC 已改走进程内 ubus（对象 mt5700d），不再读取/探测 TCP 端口；
+	 * auth_key 仍由 UCI 注入后端对象作为额外认证层。 */
 	const authKey = cursor.get('mt5700d', 'config', 'websocket_auth_key') || '';
-	return { port: port, authKey: authKey };
+	return { authKey: authKey };
 }
 
 function getStr(obj, key) {
@@ -627,58 +628,6 @@ function detectWanDevice() {
 	return null;
 }
 
-/* 十进制 → 大写十六进制（ucode 无 sprintf('%X') 之外的便捷格式化，自己拼） */
-function toHexUpper(v) {
-	const digits = '0123456789ABCDEF';
-	let n = int(v) || 0;
-	if (n < 0) {
-		n = 0;
-	}
-	if (n == 0) {
-		return '0';
-	}
-	let out = '';
-	while (n > 0) {
-		let d = n % 16;
-		out = substr(digits, d, 1) + out;
-		n = (n - d) / 16;
-	}
-	return out;
-}
-
-/*
- * 在 /proc/net/tcp 的内容里判断「回环地址上某端口是否处于 LISTEN」。
- *
- * /proc/net/tcp 行格式（内核固定 ABI）：
- *   sl  local_address rem_address   st tx_queue rx_queue ...
- *    5: 0100007F:223D 00000000:0000 0A 00000000:00000000 ...
- * local_address 是「小端十六进制 IP : 大写十六进制端口」，
- * 127.0.0.1 → 0100007F；st=0A 表示 TCP_LISTEN。
- *
- * 用 ucode 原生 split()/index()（实机 ucode 1.x 两者均可用，
- * 比手写逐字符扫描稳妥）。注意：本函数必须**先命中 local_address
- * 再判状态**，不能只搜端口号 —— 反向连接行的 rem_address 也含同一
- * 端口（如 "0100007F:EC96 0100007F:223D 06 ..." 是 TIME_WAIT），
- * 只看端口会把它们误判成监听。
- */
-function tcpHasListen(tcpContent, port) {
-	const key = '0100007F:' + toHexUpper(port);
-	let lines = split(tcpContent, '\n');
-	for (let i = 0; i < length(lines); i++) {
-		let line = lines[i];
-		if (index(line, key) < 0) {
-			continue;
-		}
-		/* 状态列必须是 LISTEN(0A)：形如 "... 0000 0A 00000000..."，
-		 * 用 ' 0A ' 前后带空格，避免匹配到 inode/计时列里的 0A 子串。 */
-		if (index(line, ' 0A ') >= 0) {
-			return true;
-		}
-	}
-	return false;
-}
-
-
 /*
  * 取模组与路由器之间的 USB 链路速率（自动识别，不硬编码设备路径/产品名）。
  *
@@ -779,17 +728,21 @@ function backendErrorShape(err, msg) {
 const BATCH_MAX_CMDS = 32;
 
 /*
- * RPC 门禁：配置读取、熔断窗口、后端端口预检、请求 id。
+ * RPC 门禁：配置读取、熔断窗口、请求 id。
  *
  * 抽成独立函数的原因：批量接口（batch）必须与单条接口（at）走**完全相同**的门禁。
  * 否则后端挂掉时批量路径会绕开熔断，一次批量把 rpcd worker 占住十几秒，
  * 又回到「整个 LuCI 转圈」的老问题。
  *
- * 返回 { port, authKey, rid, err }；err 非 null 即为应直接返回给前端的错误对象。
+ * 返回 { authKey, rid, err }；err 非 null 即为应直接返回给前端的错误对象。
+ *
+ * 不再做 TCP 端口预检：RPC 只走 ubus 对象 mt5700d，端口监听与
+ * ubus 对象注册是两套独立生命周期（此前端口换绑/未监听会误判后端不在，
+ * 而真正要探测的对象早已可用）。ubus 调用返回 null/抛异常即由 noReplyReply
+ * 打开熔断窗口。
  */
 function rpcGate(params) {
 	const rpcCfg = readRpcConfig();
-	const port = rpcCfg.port;
 	const authKey = rpcCfg.authKey;
 
 	/*
@@ -809,48 +762,12 @@ function rpcGate(params) {
 		} };
 	}
 
-	/*
-	 * 快速失败：先查回环 RPC 端口是否在监听。
-	 *
-	 * 后端进程启动时先监听 websocket 端口、再注册 ubus 对象；端口没监听
-	 * 说明后端肯定不在，usb 对象也不会可用。预检把这个场景压到毫秒级返回，
-	 * 不触发一次 ubus 往返。
-	 *
-	 * 实现选型：纯文件读 /proc/net/tcp。监听态 st=0A，回环地址编码为
-	 * 0100007F（小端 127.0.0.1），端口为十六进制大写。全程零子进程、
-	 * 零副作用，Linux / OpenWrt 一定存在该文件。
-	 *
-	 * 判定失败时保守放行（继续走正常 RPC），宁可多走一次流程，
-	 * 也绝不误判成「服务没起来」——误判的代价是用户以为插件坏了。
-	 */
-	let portUp = false;
-	let portChecked = false;
-	try {
-		const tcp = fs.readfile('/proc/net/tcp');
-		if (tcp != null && length(tcp) > 0) {
-			portChecked = true;
-			portUp = tcpHasListen(tcp, port);
-		}
-	} catch (e) {
-		portChecked = false;
-	}
-	if (portChecked && !portUp) {
-		/* 端口确实没监听：写明「后端不在」，并写熔断标记，
-		 * 让同一页面接下来几十个并发请求直接快速失败 */
-		noteBackendDown();
-		return { err: {
-			success: false,
-			error: 'Rust 后端未运行（127.0.0.1:' + port + ' 未监听）：请确认 mt5700d 服务已启动',
-			cause: 'not-listening'
-		} };
-	}
-
 	/* _rid 只做日志关联；没传时用「时间戳 + 自增」生成。 */
 	let rid = safeRid(getStr(params, '_rid'));
 	if (rid == null) {
 		rid = sprintf('%d-%d', time(), rpcFallbackSeq++);
 	}
-	return { port: port, authKey: authKey, rid: rid, err: null };
+	return { authKey: authKey, rid: rid, err: null };
 }
 
 /*
@@ -860,11 +777,11 @@ function rpcGate(params) {
  * 尚未注册对象或进程刚崩溃）。写熔断标记，让同一页面的并发请求
  * 在 15s 内直接快速失败。
  */
-function noReplyReply(port) {
+function noReplyReply() {
 	noteBackendDown();
 	return {
 		success: false,
-		error: 'Rust 后端无应答（服务未运行或 ubus 对象未注册，回环端口 ' + port + '）',
+		error: 'Rust 后端无应答（服务未运行或 ubus 对象 mt5700d 未注册）',
 		cause: 'no-reply'
 	};
 }
@@ -937,7 +854,7 @@ function rpcCall(method, params, timeoutSec) {
 	}
 	let reply = ubusInvoke(method, args, gate.authKey);
 	if (reply == null) {
-		return noReplyReply(gate.port);
+		return noReplyReply();
 	}
 	return reply;
 }
@@ -1062,7 +979,7 @@ return {
 
 				let reply = ubusInvoke('batch', { cmds: cmds, _rid: gate.rid }, gate.authKey);
 				if (reply == null) {
-					return noReplyReply(gate.port);
+					return noReplyReply();
 				}
 				if (reply.success != true) {
 					return reply;
