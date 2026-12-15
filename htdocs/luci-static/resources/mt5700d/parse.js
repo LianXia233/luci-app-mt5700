@@ -406,15 +406,21 @@ var Parse = (function () {
 	};
 
 	var unpackGsm7 = function (hex) {
-		var out = '', acc = 0, bits = 0;
+		/*
+		 * hex → 字节数组，按 septet 解包后走 GSM7 字母表 + 0x1B 扩展表映射，
+		 * 与短信正文 septetsToString 同口径。旧实现直接 String.fromCharCode(septet)，
+		 * 只对字母/数字/空格碰巧正确：'@ £ $ ¥' 及扩展字符 '{ } [ ] ~ ^ | \ €'
+		 * 全部解错（USSD 余额/菜单应答常含这些字符）。
+		 */
+		var bytes = [];
 		for (var i = 0; i + 1 < hex.length; i += 2) {
-			var byte = parseInt(hex.slice(i, i + 2), 16);
-			if (isNaN(byte)) return out;
-			acc |= byte << bits;
-			bits += 8;
-			while (bits >= 7) { out += String.fromCharCode(acc & 0x7f); acc >>= 7; bits -= 7; }
+			var b = parseInt(hex.slice(i, i + 2), 16);
+			if (isNaN(b)) break;
+			bytes.push(b);
 		}
-		return out.replace(/\0+$/, '');
+		// USSD 无 UDL，取全部完整 septet（floor(n*8/7)），余下不足 7 位的是填充，不计入。
+		var septets = unpackSeptets(bytes, Math.floor(bytes.length * 8 / 7));
+		return septetsToString(septets);
 	};
 
 	var decodeUcs2 = function (hex) {
@@ -565,6 +571,18 @@ var Parse = (function () {
 	 * 同样不再回落 `new Date()`：时间戳坏了就是「不知道」，
 	 * 编一个当前时刻会让排序与界面都在说谎。
 	 */
+	/*
+	 * SCTS 时区偏移（分钟），与后端 pdu.rs::timezone_offset_minutes 逐位一致：
+	 * 十位在低半字节、个位在高半字节低 3 位，bit7 为符号位，单位「一刻钟」。
+	 * 注：符号位沿用后端约定（bit7）；负偏移的符号位规格口径见审查报告备注。
+	 */
+	function tzOffsetMinutes(tz) {
+		var tens = tz & 0x0F;
+		var ones = (tz >> 4) & 0x07;
+		var minutes = (tens * 10 + ones) * 15;
+		return (tz & 0x80) ? -minutes : minutes;
+	}
+
 	function decodeTimestamp(ts) {
 		if (!ts || ts.length < 7) return null;
 		var year = 2000 + bcdDigit(ts[0]);
@@ -576,7 +594,13 @@ var Parse = (function () {
 		if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) {
 			return null;
 		}
-		return new Date(year, month - 1, day, hour, minute, second);
+		/*
+		 * SCTS 记录的是「短信中心本地时间 + 时区偏移」。先按 UTC 还原真正时刻，
+		 * 与后端 pdu.rs::decode_timestamp 同口径。此前忽略 ts[6] 直接按浏览器本地
+		 * 时区解释，等于把短信中心所在时区当成本地时区，跨时区会整体偏数小时。
+		 */
+		var utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - tzOffsetMinutes(ts[6]) * 60000;
+		return new Date(utcMs);
 	}
 
 	function decodeAddress(raw, offset) {
@@ -615,14 +639,32 @@ var Parse = (function () {
 	 * 注意：若用 dcs & 0x0C 判断，会把 F 组的类别位误读成编码位导致乱码。
 	 */
 	function dcsEncoding(dcs) {
+		/*
+		 * 与后端 pdu.rs::resolve_encoding 逐组对齐（后端是出厂解码器、带单测，
+		 * 前端预览必须与它同口径，否则同一条 PDU 两处解出不同字符集）。
+		 * 返回 0=GSM7 / 1=8bit / 2=UCS2。依据 GSM 03.38 §4 / 03.40 §9.2.3.10。
+		 */
 		var group = dcs >> 4;
-		if (group === 0xC || group === 0xD || group === 0xE) {
-			return (dcs & 0x08) ? 2 : 0;
+		if (group <= 0x3) {
+			// 通用组：bits3-2 选字符集（00=GSM7，01=8bit，10=UCS2，11=保留按 GSM7）；
+			// bit5 是压缩位，不影响字符集判定。
+			var sel = (dcs >> 2) & 0x03;
+			return sel === 0x02 ? 2 : (sel === 0x01 ? 1 : 0);
+		}
+		if (group === 0xC || group === 0xD) {
+			// 消息等待（丢弃）组：bit2 选字符集（0=GSM7，1=UCS2）
+			return (dcs & 0x04) ? 2 : 0;
+		}
+		if (group === 0xE) {
+			// 消息等待（存储）组：恒 UCS2
+			return 2;
 		}
 		if (group === 0xF) {
-			return 0;
+			// 数据编码/消息类别组：bit3 选字符集（0=GSM7，1=8bit）
+			return (dcs & 0x08) ? 1 : 0;
 		}
-		return (dcs >> 2) & 0x03;
+		// 0x4..0xB 为保留组，按 GSM7 兜底
+		return 0;
 	}
 
 	/*
@@ -709,10 +751,10 @@ var Parse = (function () {
 		}
 		if (pos >= raw.length) return null;
 		var udl = raw[pos]; pos += 1;
-		var udLen;
-		if ((dcs & 0x0C) === 0x04) udLen = udl;
-		else if ((dcs & 0x0C) === 0x08) udLen = udl * 2;
-		else udLen = Math.ceil(udl * 7 / 8);
+		// 字符集只判定一次，udLen 与下方正文解码共用同一个 enc，
+		// 杜绝「长度按一套位运算、正文按另一套 dcsEncoding」的双口径错切。
+		var enc = dcsEncoding(dcs);
+		var udLen = enc === 2 ? udl * 2 : (enc === 1 ? udl : Math.ceil(udl * 7 / 8));
 		var ud = raw.slice(pos, Math.min(pos + udLen, raw.length));
 
 		var content = '';
@@ -740,7 +782,7 @@ var Parse = (function () {
 			}
 		}
 
-		var enc = dcsEncoding(dcs);
+		// enc 已在 udLen 处按 dcs 统一判定，此处直接复用，保证长度与正文同口径。
 		if (enc === 2) {
 			content = decodeUcs2Bytes(userData);
 		} else if (enc === 1) {

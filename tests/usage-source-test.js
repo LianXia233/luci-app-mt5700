@@ -115,17 +115,23 @@ assert(compatJs.includes("MT5700_UI_VERSION = '2.1.3'") &&
 	makefile.includes('PKG_VERSION:=2.1.3'),
 	'UI 版本戳必须与 PKG_VERSION 一致');
 
-/* 五、DNS 下发：按 WAN 区域 + 模组物理网口自动反查，不绑定接口名 */
-assert(initd.includes('dns_direct_ifaces()'), 'init.d 缺少直接承载接口反查');
-assert(initd.includes('dns_alias_ifaces()'), 'init.d 缺少 IPv6 别名接口反查');
-assert(initd.includes('iface_in_wan_zone()'), 'init.d 缺少 WAN 区域归属校验');
-assert(initd.includes('targets4=$(dns_direct_ifaces'), 'DNS 下发目标未改用自动识别');
-assert(initd.includes('for i in $targets4'), 'IPv4 DNS 需下发到所有识别出的接口');
-assert(initd.includes('for i in $targets6'), 'IPv6 DNS 需下发到所有别名接口');
-assert(initd.includes('found=$(dns_direct_ifaces | head -n 1)'),
-	'数据通信接口自动判断需优先按模组物理网卡 + WAN 区域');
-assert(initd.includes('[ -n "$found" ] || found=$(modem_direct_ifaces | head -n 1)'),
-	'WAN 归属无结果时需回落到纯物理网卡反查');
+/* 五、DNS 下发：按 WAN 区域 + 模组物理网口自动反查，不绑定接口名。
+ * Task 11 起业务实现在 Rust，init.d 只保留命令行转发；断言同步迁移到
+ * 对应模块，避免把「函数在哪个文件」当成行为契约。 */
+const networkRs = read('src/rust/src/system/network.rs');
+const dnsRs = read('src/rust/src/dns.rs');
+assert(networkRs.includes('pub fn dns_direct_ifaces'), 'Rust 缺少直接承载接口反查');
+assert(networkRs.includes('pub fn alias_ifaces_of'), 'Rust 缺少 IPv6 别名接口反查');
+assert(networkRs.includes('pub fn iface_in_wan_zone'), 'Rust 缺少 WAN 区域归属校验');
+assert(dnsRs.includes('network::dns_direct_ifaces'), 'DNS 下发目标未改用自动识别');
+assert(dnsRs.includes('iface_set_dns'), 'DNS 需仍写回接口 dns 列表');
+assert(networkRs.includes('pub fn direct_ifaces_for_device'),
+	'WAN 归属无结果时需能回落到纯物理网卡反查');
+assert(dnsRs.includes('alias_ifaces_of') && dnsRs.includes('iface_in_wan_zone'),
+	'IPv6 需按别名接口 + WAN 归属筛选');
+assert(initd.includes('--ensure-interfaces') && initd.includes('--on-uplink'),
+	'init.d 薄壳必须转发到后端动作');
+assert(!initd.includes('dns_direct_ifaces'), 'init.d 不应再保留 DNS 业务实现');
 assert(!initd.includes('lo|br-*|eth0|eth1'), 'USB 探测不应再硬编码 eth0/eth1');
 
 /* 六、默认 WAN 口物理网卡回落（无模组专用 WAN 口的设备） */

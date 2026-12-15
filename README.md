@@ -56,6 +56,7 @@
 | 💬 **现代聊天式短信中心** | 完整 PDU / Text 短信收发与长短信自动合并分段，呈现**双向 IM 聊天时间轴**；支持本地 ChaCha20 加密归档，模组闪存与路由存储无缝融合成单条时间轴。 |
 | 🌐 **全自动拨号与全链路自愈** | USB NDIS / 转网口模式切换，承载网络链路状态守护与自动对账；缺失接口与防火墙 NAT 区域自动补齐，具备指数退避重拨与开机自启自愈。 |
 | 🔔 **多通道多格式告警推送** | 支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**，具备富文本 Markdown 表格卡片、内嵌跳转键盘与底部菜单，内置信号突变与定时巡检防刷屏节流保护。 |
+| 🔌 **外部 WebSocket RPC（可选）** | 独立于 LuCI 内部 ubus 通道的外部接入服务（默认关闭）：配置页一键启用，默认仅监听 `127.0.0.1:6767`（可切换本机 / 局域网与自定义端口），提供 `axum` + 明文 WebSocket + 二进制状态同步帧（`Snapshot` / `Delta` / `rev`）与统一 RPC 方法分发；详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。 |
 
 ---
 
@@ -239,7 +240,7 @@ flowchart TB
     subgraph OS ["⚡ 中介与代理层 · OpenWrt rpcd / ucode"]
         direction TB
         RPCD["<b>系统 RPC 守护 (rpcd)</b><br/>Session 鉴权 · ACL 权限控制"]
-        Ucode["<b>ucode 业务代理 (mt5700.uc)</b><br/>端口监听预检 (/proc/net/tcp) · 熔断保护"]
+        Ucode["<b>ucode 业务代理 (mt5700.uc)</b><br/>进程内 ubus 直调 mt5700d · 熔断保护"]
         SysfsDirect["<b>零 AT 旁路读取 (sysfs)</b><br/>实时速率 (netrate) · USB 设备发现"]
         RPCD <--> Ucode
         Ucode -.->|"sysfs 直读 (零串口开销)"| SysfsDirect
@@ -247,7 +248,7 @@ flowchart TB
 
     subgraph CORE ["🦀 核心守护层 · Rust / Tokio 后端 (mt5700d)"]
         direction TB
-        RpcServer["<b>本地 RPC 服务 (127.0.0.1:8765)</b><br/>newline-JSON 内部通讯 · 任务分发与状态同步"]
+        RpcServer["<b>ubus RPC 对象 (mt5700d)</b><br/>进程内 ubus 通讯 · 任务分发与状态同步"]
 
         subgraph Modules ["业务引擎与状态机"]
             direction LR
@@ -281,7 +282,7 @@ flowchart TB
     subgraph NETWORK ["🛡️ 路由器网络面 · Linux / OpenWrt 协议栈"]
         direction TB
         Netifd["<b>网络接口管理 (netifd)</b><br/><code>MT5700M</code> (IPv4) / <code>MT5700Mv6</code> (IPv6)<br/>自动 DHCP 客户端 · DNS 动态下发"]
-        Hooks["<b>自愈拉起钩子</b><br/><code>on-uplink.sh</code> · <code>init.d</code> · <code>hotplug.d</code>"]
+        Hooks["<b>自愈拉起钩子</b><br/>后端内联编排 · <code>init.d</code> · <code>hotplug.d</code>"]
         Firewall["<b>防火墙与 NAT (fw4 / nftables)</b><br/><code>wan</code> 区域绑定 · <code>lan ➔ wan</code> 伪装转发"]
         Clients["<b>局域网终端</b><br/>LAN 有线客户端 / Wi-Fi 无线终端"]
 
@@ -292,7 +293,7 @@ flowchart TB
 
     %% 控制面与数据面跨层链路
     RPCClient -->|"① JSON-RPC 鉴权请求"| RPCD
-    Ucode -->|"② 本地 TCP Socket (nc 管道)"| RpcServer
+    Ucode -->|"② 进程内 ubus (对象 mt5700d)"| RpcServer
     PriLock <-->|"③ 独占调度 AT 事务"| ModemAT
     ModemAT -.->|"④ 异步 URC 上报"| URCHub
     Dialer -->|"⑤ 拨号就绪回调"| Hooks
@@ -326,8 +327,8 @@ flowchart TB
 ### ⚡ 核心设计原则与通信机制
 
 1. **表现层 (LuCI WebUI)**：基于原生 ES6 与 LuCI 组件开发，纯 DOM / 矢量 SVG 驱动，不依赖重型框架；通过 `rpc.js` 统一封装 JSON-RPC 调用与 `events(since)` 事件轮询。
-2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。内置 `/proc/net/tcp` 回环端口预检（零子进程、毫秒级快速失败）与 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
-3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（内存仅数十 KiB），监听 `127.0.0.1:8765` newline-JSON 协议。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
+2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。经 ucode 进程内 `ubus` 模块直调后端对象 `mt5700d`（不再 fork `nc`、不再写临时文件、不依赖 TCP 端口预检），保留 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
+3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（实机 VmRSS 约 2.9 MB），在 ubus 上注册对象 `mt5700d` 承接 LuCI RPC（LuCI 内部不再监听 TCP 端口；仅测试可通过 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。另提供默认关闭的**外部 WebSocket RPC** 服务（`ws_rpc_enabled`，默认 `127.0.0.1:6767`，独立于 ubus，供外部服务/插件接入，接口见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)）。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
 4. **模组控制层 (AT 事务独占持锁)**：所有 AT 交互统一经过 `PriLock` 优先级队列调度，独占持有模组 PCUI 串口，彻底杜绝多进程抢占 TTY 引起的数据截断与指令挂死。
 
 #### AT 事务优先级调度等级 (PriLock)
@@ -372,11 +373,11 @@ sequenceDiagram
     end
 
     Note over Rust,InitD: 【阶段 4 · 链路拉起】承载接口纳管与防火墙对齐
-    Rust->>InitD: 触发完成回调: /usr/libexec/mt5700d/on-uplink.sh
-    InitD->>Netifd: 检查并自动创建 MT5700M / MT5700Mv6 接口 (proto=dhcp)
-    InitD->>Netifd: 下发运营商 / 指定 DNS 伺服配置
-    InitD->>FW: 将承载接口登记至 wan 区域并热重载 fw4 (NAT)
-    InitD->>Netifd: 调用 ifup 拉起网络承载
+    Rust->>Rust: 内联执行承载接口编排 (poststart::on_uplink)
+    Rust->>Netifd: 检查并自动创建 MT5700M / MT5700Mv6 接口 (proto=dhcp)
+    Rust->>Netifd: 下发运营商 / 指定 DNS 伺服配置
+    Rust->>FW: 将承载接口登记至 wan 区域并热重载 fw4 (NAT)
+    Rust->>Netifd: 调用 ifup 拉起网络承载
 
     Note over Netifd,Terminal: 【阶段 5 · 寻址连通】DHCP 握手与外网全链路打通
     Netifd->>Modem: USB 虚拟网卡 (NDIS) 发起 DHCP 请求
@@ -518,6 +519,15 @@ config mt5700d 'config'
     option manage_interface '1'               # 接口纳管：1=缺失时自动建接口与绑定防火墙，0=纯手动
     option cellscan_timeout '180'             # 扫频超时保护阈值(秒)
 
+    # --- RPC 认证密钥（外部 WebSocket 与 LuCI 内部 ubus 相互独立）---
+    option ubus_auth_key ''                   # LuCI 内部 ubus 额外认证密钥（rpcd ucode 注入；留空不校验）
+    option websocket_auth_key ''              # 外部 WebSocket 握手令牌（仅 ws://；留空不校验，配置页可随机生成）
+
+    # --- 外部 WebSocket RPC（默认关闭，供外部服务 / 插件接入）---
+    option ws_rpc_enabled '0'                 # 外部 WebSocket RPC 总开关：1=启用，0=关闭（默认）
+    option ws_rpc_port '6767'                 # 监听端口（1~65535，默认 6767）
+    option ws_rpc_scope 'local'               # 监听范围：local=本机 127.0.0.1（默认）/ lan=局域网 0.0.0.0
+
     # --- 远程事件通知配置 ---
     option notify_enabled '1'                 # 事件通知总开关
     option notify_timer_interval '10'         # 定时状态报告推送周期(分钟，默认 10)
@@ -569,11 +579,13 @@ for f in tests/*-test.js; do node "$f" || exit 1; done
 # 2. Rust 后端编译、单元测试与 Clippy（生产段与测试段都必须 0 告警）
 (cd src/rust && cargo test --locked && cargo clippy --all-targets -- -D warnings)
 
-# 3. 模组与 RPC 全链路端到端模拟测试 (mock-modem + 真实后端 + RPC 通信)
+# 3. 模组与 RPC 全链路端到端模拟测试 (mock-modem + 真实后端 + 测试回环 RPC，生产 RPC 走 ubus)
 sh tests/mock-modem/run-e2e.sh
 ```
 
 CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell 语法/shellcheck（error 级）→ `cargo test` → `cargo clippy -D warnings` → mock 模组 e2e。
+
+外部 WebSocket RPC 的配置/协议/文档契约由 `tests/ws-rpc-config-test.js` 与 `src/rust/src/ws_rpc.rs` 的单元测试、真实 axum WebSocket 集成测试共同覆盖；接口与帧格式详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
 
 ---
 
@@ -584,7 +596,7 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 
 请按以下顺序排查：
 1. 检查后端服务是否正常运行：`service mt5700d status` 或 `ubus call service list '{"name":"mt5700d"}'`；
-2. 检查系统中是否有 busybox 的 `nc` 命令：`which nc`（部分精简固件可能裁剪了 `nc` applet，导致 ucode 无法通过 socket 连接 Rust 后端）；
+2. 检查后端 ubus 对象是否已注册：`ubus list | grep mt5700d`，并可直接验证 `ubus call mt5700d at '{"cmd":"ATI"}'`（RPC 走 rpcd 进程内 ubus 直调，不再依赖 `nc` 或 TCP 端口；对象缺失时查 `logread -e mt5700d` 确认后端是否已连上 ubusd）；
 3. 检查串口是否被其他进程（如 QModem、minicom、chat 等）独占抢占；
 4. 确认系统是否存在 `rpcd-mod-ucode` 插件（OpenWrt 23.05+ 默认提供）。
 
@@ -600,7 +612,18 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 </details>
 
 <details>
-<summary><b>3. 为什么与 QModem 互不兼容？</b></summary>
+<summary><b>3. 外部 WebSocket RPC 无法连接/被拒绝？</b></summary>
+
+1. 确认配置已启用并提交：`uci show mt5700d | grep ws_rpc`，`ws_rpc_enabled='1'`；保存后重启服务 `service mt5700d restart`；
+2. 检查监听是否建立：`netstat -lnt 2>/dev/null | grep -E ':(6767)\b'`；`local` 只监听 `127.0.0.1`，跨设备访问需把 `ws_rpc_scope` 改为 `lan`（并确认防火墙放行该 TCP 端口）；
+3. 若返回 401：说明已配置 `websocket_auth_key`，请确认握手携带 `?token=<websocket_auth_key>` 或 `Authorization: Bearer <websocket_auth_key>`（该令牌与 LuCI 内部 `ubus_auth_key` 独立，可在配置页手动输入或「随机生成」）；留空则不校验外部连接，`lan` 监听时强烈建议设置；
+4. 查看后端日志：`logread -e mt5700d | tail`，端口占用/权限不足会在启动时记录 `外部 WebSocket RPC 启动失败`，但不影响 LuCI 正常使用；
+5. 协议、帧格式与客户端示例见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
+
+</details>
+
+<details>
+<summary><b>4. 为什么与 QModem 互不兼容？</b></summary>
 
 MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件均需要独占该串口下发业务控制指令。若两者同时常驻，会造成指令交叉穿插、回执匹配错位（如将短消息应答当成拨号应答）甚至引起模组通信通道死锁。使用本插件无需配合 QModem。
 

@@ -31,8 +31,10 @@
 # 不含：tests/iface/ 的执行（依赖目标设备环境）。其入口脚本仍受门禁约束：
 #      权限位与登记完整性由 static-check 第 5 项校验；Shebang / LF / BOM 由
 #      tests/script-mode-test.js 校验（static-check 不做 Shebang 判定）。
-#      tests/mock-modem/uci 是指向 mock-uci 的符号链接（120000），由
-#      run-e2e.sh 运行时重建，不纳入 100755 清单。
+#      tests/mock-modem/mock-uci 是 e2e 的配置夹具；后端已改为纯 Rust 读取 UCI，
+#      run-e2e.sh 在运行时把它的输出转成真实配置文件并用 MT5700_UCI_DIR 注入，
+#      另落一份 system 时区夹具覆盖 localtime 的原生 UCI 读取，
+#      不再向 PATH 放假的 `uci` 可执行文件。
 #
 # 本工作流只读仓库，不需要 contents: write；与构建工作流互不干扰。
 #
@@ -147,8 +149,10 @@ jobs:
               *.sh) files+=("$f"); continue ;;
             esac
             first=$(head -n 1 "$f" 2>/dev/null || true)
+            # init.d 的 shebang 是 `#!/bin/sh /etc/rc.common`（带参数），
+            # 旧模式 '#!'*'/sh' 要求整行以 /sh 结尾，会把它漏掉。
             case "$first" in
-              '#!'*'/sh'|'#!'*'/ash') files+=("$f") ;;
+              '#!'*'/sh'|'#!'*'/sh '*|'#!'*'/ash'|'#!'*'/ash '*) files+=("$f") ;;
             esac
           done < <(git ls-files)
           echo "共 ${#files[@]} 个 Shell 脚本"

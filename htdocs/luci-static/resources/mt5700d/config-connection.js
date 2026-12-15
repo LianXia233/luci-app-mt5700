@@ -15,6 +15,25 @@
 var MtConfigConnection = (function () {
 	var C = MtConfigCommon;
 
+	/* 生成 24 字节（192 bit）随机令牌，输出 URL 安全的 base64url（32 字符）。
+	 * 仅用于外部 WebSocket 认证；手工输入与随机生成都写入 websocket_auth_key。 */
+	function generateWsToken() {
+		var bytes = new Uint8Array(24);
+		if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+			crypto.getRandomValues(bytes);
+		} else {
+			for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+		}
+		var bin = '';
+		for (var j = 0; j < bytes.length; j++) bin += String.fromCharCode(bytes[j]);
+		if (typeof btoa === 'function') {
+			return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+		}
+		var hex = '';
+		for (var k = 0; k < bytes.length; k++) hex += ('0' + bytes[k].toString(16)).slice(-2);
+		return hex;
+	}
+
 	function build(bodyEl, ctx) {
 		C.ensureFormStyles();
 		var state = ctx.data || {};
@@ -100,20 +119,56 @@ var MtConfigConnection = (function () {
 			'自动：使用以「@IPv4 接口」为设备的接口，没有则为「IPv4 接口名 + v6」。'));
 		grid.appendChild(Mt5700.formGroup('IPv6 接口名', v6.custom, '仅「手动填写」时生效，只能是字母/数字/下划线'));
 
-		/* ---- RPC 服务 ---- */
+		/* ---- RPC 服务（LuCI 内部走 ubus；外部 WebSocket 监听默认关闭，认证独立） ---- */
 		bodyEl.appendChild(E('div', { 'class': 'mt5700-cfg-title' }, 'RPC 服务'));
 		var grid2 = E('div', { 'class': 'mt5700-cfg-grid' });
 		bodyEl.appendChild(grid2);
-		var wsPort = Mt5700.input('number', '8765', '');
-		wsPort.min = 1; wsPort.max = 65535;
-		grid2.appendChild(Mt5700.formGroup('RPC 端口', wsPort, '默认 8765'));
-		var wsBind = Mt5700.select([
-			{ label: '仅本机（127.0.0.1，经 rpcd 代理）', value: '127.0.0.1' },
-			{ label: '所有接口（0.0.0.0，放行 LAN 访问）', value: '0.0.0.0' }
-		], '127.0.0.1');
-		grid2.appendChild(Mt5700.formGroup('RPC 监听范围', wsBind, '仅在需要从局域网直连 RPC 时开启；务必设置认证密钥（WAN 仍需手动放行）'));
-		var authKey = Mt5700.input('text', '留空表示无需认证', '');
-		grid2.appendChild(Mt5700.formGroup('认证密钥', authKey, 'ucode 代理自动附带；LuCI 登录态由 rpcd 会话保证'));
+
+		/* ubus 内部认证：仅作用于 LuCI 的 rpcd ucode <-> 后端对象 mt5700d 通道 */
+		var ubusAuthKey = Mt5700.input('text', '留空表示不校验', '');
+		grid2.appendChild(Mt5700.formGroup('LuCI 内部认证密钥', ubusAuthKey,
+			'仅用于 LuCI 内部 ubus 通道（ubus_auth_key，由 rpcd ucode 自动注入后端对象）；留空则不校验额外密钥，与外部 WebSocket 认证相互独立。'));
+
+		var rpcEnable = C.mkCheck();
+		grid2.appendChild(Mt5700.formGroup('启用 RPC 服务监听', rpcEnable.wrap,
+			'默认关闭。开启后以 ws:// 提供外部 WebSocket RPC（状态同步与统一 RPC 方法），不影响 LuCI 内部 ubus 通信。'));
+		var rpcScope = Mt5700.select([
+			{ label: '本机（127.0.0.1，仅本机服务 / 插件可访问）', value: 'local' },
+			{ label: '局域网（0.0.0.0，局域网设备可访问）', value: 'lan' }
+		], 'local');
+		var rpcPort = Mt5700.input('number', '6767', '');
+		rpcPort.min = 1; rpcPort.max = 65535;
+		var rpcScopeGroup = Mt5700.formGroup('监听范围', rpcScope,
+			'本机仅绑定 127.0.0.1；局域网绑定 0.0.0.0，访问受系统防火墙约束，请同时设置认证密钥。');
+		var rpcPortGroup = Mt5700.formGroup('监听端口', rpcPort,
+			'默认 6767，可自定义 1~65535；端口被占用时仅服务启动失败并记录日志，不影响 LuCI。');
+		grid2.appendChild(rpcScopeGroup);
+		grid2.appendChild(rpcPortGroup);
+
+		/* 外部 WebSocket 独立认证令牌：默认空字符串，支持手动输入与随机生成 */
+		var authKey = Mt5700.input('text', '留空表示不校验外部连接', '');
+		var authKeyGen = E('button', {
+			'type': 'button',
+			'class': 'mt5700-btn mt5700-btn-secondary',
+			'title': '使用加密随机数生成 WebSocket 认证令牌'
+		}, '随机生成');
+		authKeyGen.addEventListener('click', function () {
+			authKey.value = generateWsToken();
+			if (typeof Event === 'function') {
+				authKey.dispatchEvent(new Event('input', { bubbles: true }));
+			}
+		});
+		var authKeyRow = E('div', { 'class': 'mt5700-cfg-row' });
+		authKeyRow.appendChild(authKey);
+		authKeyRow.appendChild(authKeyGen);
+		grid2.appendChild(Mt5700.formGroup('WebSocket 认证密钥', authKeyRow,
+			'仅用于外部 WebSocket RPC 握手（websocket_auth_key，?token= 或 Authorization: Bearer）；默认留空表示不校验外部连接。本机监听建议设置，局域网监听务必设置；可手动输入或点击「随机生成」。'));
+		function syncRpcVisibility() {
+			var on = rpcEnable.input.checked;
+			rpcScopeGroup.hidden = !on;
+			rpcPortGroup.hidden = !on;
+		}
+		rpcEnable.input.addEventListener('change', syncRpcVisibility);
 
 		function snap() {
 			return {
@@ -126,9 +181,11 @@ var MtConfigConnection = (function () {
 				manage_interface: manageIface.input.checked ? '1' : '0',
 				iface_v4: v4.sel.value + '|' + v4.custom.value,
 				iface_v6: v6.sel.value + '|' + v6.custom.value,
-				websocket_port: wsPort.value,
-				websocket_bind: wsBind.value,
-				websocket_auth_key: authKey.value
+				ubus_auth_key: ubusAuthKey.value,
+				websocket_auth_key: authKey.value,
+				ws_rpc_enabled: rpcEnable.input.checked ? '1' : '0',
+				ws_rpc_scope: rpcScope.value,
+				ws_rpc_port: String(rpcPort.value).trim()
 			};
 		}
 		function load() {
@@ -143,11 +200,12 @@ var MtConfigConnection = (function () {
 			setIface(v4, cur4);
 			var cur6 = String(C.get('iface_v6', 'auto'));
 			setIface(v6, cur6);
-			wsPort.value = String(C.get('websocket_port', '8765'));
-			var bind = C.get('websocket_bind', '');
-			if (!bind) bind = C.get('websocket_allow_wan', '0') === '1' ? '0.0.0.0' : '127.0.0.1';
-			wsBind.value = bind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
+			ubusAuthKey.value = String(C.get('ubus_auth_key', ''));
 			authKey.value = String(C.get('websocket_auth_key', ''));
+			rpcEnable.input.checked = C.get('ws_rpc_enabled', '0') === '1';
+			rpcScope.value = C.get('ws_rpc_scope', 'local') === 'lan' ? 'lan' : 'local';
+			rpcPort.value = String(C.get('ws_rpc_port', '6767'));
+			syncRpcVisibility();
 			baseline = snap();
 		}
 		function setIface(pair, cur) {
@@ -166,6 +224,13 @@ var MtConfigConnection = (function () {
 			if (v4.value() == null || v6.value() == null) {
 				return '承载接口名只能包含字母、数字和下划线';
 			}
+			if (rpcEnable.input.checked) {
+				var rawPort = String(rpcPort.value).trim();
+				var port = parseInt(rawPort, 10);
+				if (!/^\d+$/.test(rawPort) || isNaN(port) || port < 1 || port > 65535) {
+					return 'RPC 服务端口必须是 1~65535 的整数';
+				}
+			}
 			return null;
 		}
 		function save(set) {
@@ -178,11 +243,11 @@ var MtConfigConnection = (function () {
 			set('manage_interface', manageIface.input.checked ? '1' : '0');
 			set('iface_v4', v4.value());
 			set('iface_v6', v6.value());
-			set('websocket_port', String(parseInt(wsPort.value, 10) || 8765));
-			var b = wsBind.value === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
-			set('websocket_bind', b);
-			set('websocket_allow_wan', b === '0.0.0.0' ? '1' : '0');
+			set('ubus_auth_key', ubusAuthKey.value.trim());
 			set('websocket_auth_key', authKey.value.trim());
+			set('ws_rpc_enabled', rpcEnable.input.checked ? '1' : '0');
+			set('ws_rpc_scope', rpcScope.value === 'lan' ? 'lan' : 'local');
+			set('ws_rpc_port', String(parseInt(rpcPort.value, 10) || 6767));
 		}
 		return {
 			load: load,
@@ -200,7 +265,7 @@ var MtConfigConnection = (function () {
 			key: 'connection',
 			title: '调制解调器连接',
 			icon: 'op-device',
-			desc: '连接类型、串口（含稳定 by-id 路径）、网络接口与 RPC 端口密钥'
+			desc: '连接类型、串口（含稳定 by-id 路径）、网络接口与 RPC 服务监听（含外部 WebSocket）'
 		},
 		build: build
 	};

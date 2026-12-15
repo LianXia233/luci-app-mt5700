@@ -123,7 +123,14 @@ SDK_DIR=""
 
 if phase_run build; then
   echo "==> 【构建执行 1/5】定位 OpenWrt SDK"
-  if [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
+  # 本地（无 /builder）预解压 SDK 时用 MT5700_SDK_DIR 指过去；CI 容器仍走 /builder，
+  # 不受影响。路径必须同时有 feeds.conf.default 与 Makefile，避免指到半份目录。
+  if [ -n "${MT5700_SDK_DIR:-}" ]; then
+    [ -f "$MT5700_SDK_DIR/feeds.conf.default" ] && [ -f "$MT5700_SDK_DIR/Makefile" ] \
+      || { echo "ERROR: MT5700_SDK_DIR=$MT5700_SDK_DIR 不是有效 SDK 根目录"; exit 1; }
+    SDK_DIR="$MT5700_SDK_DIR"
+    echo "==> 使用外部指定 SDK: $SDK_DIR"
+  elif [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
     # 官方 openwrt/sdk 镜像把 SDK 直接解压在 /builder
     SDK_DIR=/builder
     echo "==> 使用镜像自带 SDK: $SDK_DIR"
@@ -287,13 +294,22 @@ echo "==> 【构建执行 2/5】放入软件包源码到 buildroot"
 # 并把 mt5700d 二进制装进同一个包，不再有独立的 mt5700d 包。
 rm -rf package/luci-app-mt5700
 mkdir -p package/luci-app-mt5700
-cp -r "$WORK_DIR"/Makefile "$WORK_DIR"/htdocs "$WORK_DIR"/po "$WORK_DIR"/root "$WORK_DIR"/src package/luci-app-mt5700/
-# 确保 init.d / uci-defaults / hotplug / libexec 可执行（cp -r 在部分环境可能丢 +x）
+# 用 tar 管道拷贝并排除 src/rust/target：本地/CNB 工作区里那份 cargo 产物常是
+# 数 GB、十几万文件，cp -r 进来后 buildroot 的 package hash（find|xargs|mkhash）
+# 会卡在百万级文件上，表现为 make 长时间无输出而非报错。CI 全新 clone 没这个目录，
+# 一旦有人在挂载工作区里跑过 cargo 就会踩到，必须显式排除。
+tar -C "$WORK_DIR" -cf - \
+	--exclude='src/rust/target' --exclude='src/rust/target/*' \
+	Makefile htdocs po root src | tar -C package/luci-app-mt5700 -xf -
+if [ -d package/luci-app-mt5700/src/rust/target ]; then
+	echo "ERROR: 拷贝未排除 src/rust/target（会拖垮 buildroot 的包 hash）"
+	exit 1
+fi
+# 确保 init.d / uci-defaults / hotplug / libexec 可执行（拷贝可能丢 +x）
 chmod 0755 package/luci-app-mt5700/root/etc/init.d/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/uci-defaults/mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/iface/99-mt5700d
 chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/usb/99-mt5700d
-chmod 0755 package/luci-app-mt5700/root/usr/libexec/mt5700d/on-uplink.sh
 
 echo "==> 【构建执行 3/5】初始化 luci feeds"
 # ---------- 5) feeds（确保 luci feed 的 luci.mk 可用；只更新 luci，避免多 feed 元数据重复导致递归依赖） ----------
@@ -366,7 +382,9 @@ make package/luci-app-mt5700/compile V=s
 # 所以不能找 src/target/.../release/mt5700d，改找 .pkgdir 里的安装文件
 # mt5700d（这正是 install 步骤 cp 的产物，也对应包内路径 usr/bin/mt5700d）。
 BIN_PATH=""
-BIN_PATH=$(find build_dir -type f -name 'mt5700d' -print -quit 2>/dev/null)
+# 必须限定 usr/bin/mt5700d：包里的 UCI 默认配置也叫 mt5700d（etc/config/mt5700d），
+# 只按文件名找会先命中那份文本文件，后面的 ELF 架构核对必然误判为「宿主架构兜底」。
+BIN_PATH=$(find build_dir -type f -path '*/usr/bin/mt5700d' -print -quit 2>/dev/null)
 [ -n "$BIN_PATH" ] || {
 	echo "ERROR: 未找到打包产物 mt5700d"
 	echo "--- 全盘搜索 mt5700d* ---"

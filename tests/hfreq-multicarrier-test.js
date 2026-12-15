@@ -338,7 +338,7 @@ try {
 	check('模组回 ERROR 不标超时', /if resp\.has_error\(\) \{[\s\S]*?cause: None \};/.test(rustSrc));
 
 	var ucSrc = fs.readFileSync(path.join(__dirname, '..', 'root', 'usr', 'share', 'rpcd', 'ucode', 'mt5700.uc'), 'utf8');
-	check('ucode 原样透传后端 result（不吞 cause）', /if \(resp\.result\) \{\s*\n\s*return resp\.result;/.test(ucSrc));
+	check('ucode 通过 ubus 原样返回后端 result（不吞 cause）', /let reply = ubusInvoke\(method, args, gate\.authKey\);[\s\S]*?return reply;/.test(ucSrc));
 
 	var rpcSrc = fs.readFileSync(path.join(libDir, 'rpc.js'), 'utf8');
 	/* 断言「后端 cause 被原样转发」这件事，而不是字段表里恰好只有 cause：

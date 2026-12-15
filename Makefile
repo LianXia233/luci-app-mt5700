@@ -2,14 +2,19 @@ include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI support for mt5700d (MT5700M 5G modem)
 # 后端 Rust 二进制已随本包一起编译安装（见 src/Makefile），不再依赖独立后端包。
-# 不在 LUCI_DEPENDS 里声明 rpcd/ucode/usbutils：luci-base 已依赖 rpcd+ucode；
-# usbutils 仅 init.d 可选探测，SDK 内硬依赖会拖 libusb 编译失败。
+# 运行期依赖：全部是**系统既有组件**，不随本包编译，只在 control 里落 Depends，
+# 由设备侧 opkg/apk 从官方源解析（SDK 里这些包都是预编译索引，不会触发重新构建）。
+#   ubus      —— ubusd 与 /usr/bin/ubus；后端靠它注册 mt5700d 对象、调 netifd/fw4
+#   netifd    —— network.interface.* 对象与 /sbin/ifup|ifdown，后端不自己改链路状态
+#   firewall4 —— fw4 的 `firewall` ubus 对象，规则 reload 走它
+#   ucode-mod-ubus / ucode-mod-uci —— rpcd 插件 mt5700.uc 直接 require 这两个模块，
+#              不能只靠 luci-base 间接带入（它只保证 rpcd 与 ucode 本体）
 #
-# 关于 nc：前端到后端的 RPC 由 rpcd ucode 插件 mt5700.uc 经 `nc 127.0.0.1 <port>`
-# 打通（ucode 的 fs 无 socket 能力）。nc 由 busybox 提供，是否编译进固件取决于
-# 各固件的 busybox 配置，无法用一个包依赖强行保证——因此这里不声明 netcat
-# （它与 busybox 的 /usr/bin/nc 会冲突），改由 mt5700.uc 运行时探测并给出可诊断的报错。
-LUCI_DEPENDS:=
+# 刻意**不**声明 kmod-usb-serial(-option)：`+kmod-*` 会让 buildroot 在 SDK 里真的
+# 去编译内核模块树（实测把 kmod-crypto-hw-safexcel 一整串都拉起来，构建时间与
+# 失败面同时放大）。串口驱动由设备固件自带，包内只做 new_id 绑定与状态展示。
+# 同理绝不加 usbutils：它会拉 libusb，SDK 里 configure 直接失败（a81a6ad 已踩过）。
+LUCI_DEPENDS:=+ubus +netifd +firewall4 +ucode-mod-ubus +ucode-mod-uci
 # 包内含架构相关二进制，不能是 all；置空让 package.mk 按板级架构打包
 LUCI_PKGARCH:=
 
@@ -30,8 +35,6 @@ define Build/Prepare
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/uci-defaults/mt5700d 2>/dev/null || true
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/hotplug.d/iface/99-mt5700d 2>/dev/null || true
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/hotplug.d/usb/99-mt5700d 2>/dev/null || true
-	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/mt5700d/on-uplink.sh 2>/dev/null || true
-	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/mt5700d/migrate-legacy.sh 2>/dev/null || true
 endef
 
 # 升级时保留迁移后的配置文件。preinst 会在新文件解包前把旧路径的用户配置
@@ -46,8 +49,8 @@ endef
 # 落地，脚本会因目标存在而跳过迁移；也不能指望包管理器清理受保护路径下的
 # 旧文件。preinst 是本包唯一能在旧文件仍完整、新文件尚未落地时介入的钩子。
 #
-# 这里只做「复制到临时位置」：此刻新包尚未解包，migrate-legacy.sh 还不存在，
-# 调不到脚本；sed 与落盘统一放在脚本的 postinst 阶段，规则只保留一份。
+# 这里只做「复制到临时位置」：此刻新包尚未解包，新二进制还不存在，
+# 调不到迁移模块；路径替换与落盘统一放在 postinst 的 `--migrate-legacy`，规则只保留一份。
 # 临时目录放在 overlay 而不是 /tmp：解包后若断电，tmpfs 清空会让旧配置彻底丢失。
 #
 # 复制前必须先清掉上一次安装可能残留的备份目录：备份只在「本次安装的
@@ -100,11 +103,14 @@ define Package/luci-app-mt5700/postinst
 	# ---------------------------------------------------------------------
 	# 旧版本遗留数据迁移（一次性）
 	#
-	# UCI 配置已在 preinst 阶段复制到 /etc/mt5700d-migrate/；脚本会用它恢复
-	# /etc/config/mt5700d 并替换旧路径，再处理短信归档、用量、防火墙规则与
-	# 旧进程清理。脚本头的注释写了完整删除步骤。
+	# UCI 配置已在 preinst 阶段复制到 /etc/mt5700d-migrate/；后端的 migrate
+	# 模块会用它恢复 /etc/config/mt5700d 并替换旧路径，再处理短信归档、用量、
+	# 防火墙规则与旧进程清理。
 	# ---------------------------------------------------------------------
-	[ -x /usr/libexec/mt5700d/migrate-legacy.sh ] && /usr/libexec/mt5700d/migrate-legacy.sh
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --migrate-legacy >/dev/null 2>&1 || true
+	# 迁移完成后再兜底默认配置：已有配置不动，被删/损坏时从 /rom 或最小段恢复。
+	# 放在 restart 之前，保证新服务启动时一定有一份含 config 段的配置可读。
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --init-defaults >/dev/null 2>&1 || true
 
 	# ---------------------------------------------------------------------
 	# 合并 apk/opkg 因「受保护路径」留下的 .apk-new
@@ -138,10 +144,60 @@ define Package/luci-app-mt5700/postinst
 	# 安装/升级后立即核对一次模组接口：不存在就创建（V4 必建并取址，V6 也建、
 	# 按实际网络状况取址）。服务里的同类检查是在后台跑的，装完这一刻还没跑到。
 	# 只建接口、不做 ifup，避免被 DHCP 等待拖住安装进程。
-	/etc/init.d/mt5700d ensure_interfaces 2>/dev/null || true
+	[ -x /usr/bin/mt5700d ] && /usr/bin/mt5700d --ensure-interfaces >/dev/null 2>&1 || true
 	rm -f /tmp/luci-indexcache.*
 	rm -rf /tmp/luci-modulecache/
 	/etc/init.d/rpcd reload 2>/dev/null
+}
+exit 0
+endef
+
+# 卸载前停服务，但**升级时不停**：
+#   - opkg/apk 在升级路径上先跑旧包 prerm、再解包、再跑新包 postinst；
+#     若这里无条件 stop，升级窗口会短暂断网，违背「安装失败不断网」约束。
+#   - 旧进程在新二进制解包后仍持有已删除的 inode，postinst 的 restart 会
+#     让 procd 重新拉起新二进制，不需要 prerm 预先停。
+#   - 只在真正 remove 时停服务，避免卸载后残留进程继续占串口/AT 通道。
+define Package/luci-app-mt5700/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	# opkg 按 $1=remove/upgrade 区分；apk 的 pre-deinstall 不传参数，且升级走
+	# pre-upgrade（不执行本脚本）。空参数仅在 apk 环境下按 remove 处理，
+	# opkg 若传入空参数保持原行为（不动服务），避免升级路径误停。
+	case "$$1" in
+		remove)
+			/etc/init.d/mt5700d stop >/dev/null 2>&1 || true
+			;;
+		"")
+			if command -v apk >/dev/null 2>&1; then
+				/etc/init.d/mt5700d stop >/dev/null 2>&1 || true
+			fi
+			;;
+	esac
+}
+exit 0
+endef
+
+# 卸载后只清理开机自启胶水；用户配置、迁移标记与日志一律保留，
+# 便于重装后继续使用或人工排查。升级路径不执行 disable，避免把新包的
+# rc.d 链接删掉。
+define Package/luci-app-mt5700/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	case "$$1" in
+		remove)
+			/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
+			rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+			/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+			;;
+		"")
+			if command -v apk >/dev/null 2>&1; then
+				/etc/init.d/mt5700d disable >/dev/null 2>&1 || true
+				rm -f /etc/rc.d/S99mt5700d /etc/rc.d/K10mt5700d
+				/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+			fi
+			;;
+	esac
 }
 exit 0
 endef

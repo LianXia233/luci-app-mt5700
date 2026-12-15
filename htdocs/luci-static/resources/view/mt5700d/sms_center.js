@@ -1373,10 +1373,13 @@ return L.view.extend({
 				} else {
 					Mt5700.error('模组未能删除该短信');
 				}
-					/* 勾选了才动本地留档；删不动只提示，不影响上面已完成的删除 */
+					/* 勾选了才动本地留档；删不动只提示，不影响上面已完成的删除。
+					 * 删完必须重读列表并重绘：否则会话里还挂着刚删掉的归档气泡，
+					 * 用户以为没删成功又点一次。 */
 					if (alsoLocal) {
 						return dropLocalRecords([msg]).then(function () {
 							invalidateArchive(msg.number);
+							return refreshAll();
 						});
 					}
 					return refreshAll();
@@ -1562,14 +1565,19 @@ return L.view.extend({
 					Mt5700.success('已删除 ' + total.deleted + ' 条'
 							+ (total.failed ? '，' + total.failed + ' 条失败' : ''));
 					if (alsoLocal) {
-						return dropLocalRecords(checked);
+						/* 本地删完同样要重读重绘，理由同单条删除 */
+						return dropLocalRecords(checked).then(function () {
+							return refreshAll();
+						});
 					}
 					return refreshAll();
 				}).catch(function (e) {
 					/* 半途失败也要回读一次：已经删掉的那些不该还留在界面上 */
 					Mt5700.error(String((e && e.message) || '批量删除失败'));
 					if (alsoLocal) {
-						return dropLocalRecords(checked);
+						return dropLocalRecords(checked).then(function () {
+							return refreshAll();
+						});
 					}
 					return refreshAll();
 				});

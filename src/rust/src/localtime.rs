@@ -249,27 +249,18 @@ fn read_etc_tz() -> Option<String> {
     }
 }
 
-/// `uci get system.@system[0].timezone`。找不到 uci 或选项为空时返回 `None`。
+/// `uci get system.@system[0].timezone`（纯 Rust 读取，不再 fork `uci`）。
 ///
 /// 这是**一次性**调用（在 `OnceLock` 初始化里），不会出现在热路径上。
-/// 路径写绝对优先：procd 给守护进程的 `PATH` 极简，裸 `uci` 未必能命中。
 fn read_uci_timezone() -> Option<String> {
-    for bin in ["/sbin/uci", "/usr/bin/uci", "uci"] {
-        let Ok(out) = std::process::Command::new(bin)
-            .args(["-q", "get", "system.@system[0].timezone"])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !v.is_empty() {
-            return Some(v);
-        }
+    let mut uci = crate::system::uci::Uci::new().ok()?;
+    let value = uci.get("system.@system[0].timezone").ok()??;
+    let v = value.as_single()?.trim().to_string();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
     }
-    None
 }
 
 /// 从 libc 取「此刻」的 UTC 偏移秒数。非 Unix 宿主直接返回 `None`。

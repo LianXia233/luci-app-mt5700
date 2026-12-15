@@ -26,6 +26,26 @@
 					"sms",
 					"usb"
 				],
+				"mt5700d": [
+					"at",
+					"batch",
+					"events",
+					"netrate",
+					"notify_test",
+					"qq_bind_status",
+					"qq_menu",
+					"qq_qr_cancel",
+					"qq_qr_poll",
+					"qq_qr_start",
+					"sms",
+					"task_cancel",
+					"task_list",
+					"task_status",
+					"usb",
+					"usage",
+					"usage_ctl",
+					"logs"
+				],
 				"log": [
 					"read"
 				],
@@ -100,6 +120,19 @@
 					"qq_qr_poll",
 					"qq_qr_start",
 					"sms",
+					"usage_ctl"
+				],
+				"mt5700d": [
+					"at",
+					"batch",
+					"events",
+					"notify_test",
+					"qq_menu",
+					"qq_qr_cancel",
+					"qq_qr_poll",
+					"qq_qr_start",
+					"sms",
+					"task_cancel",
 					"usage_ctl"
 				],
 				"rc": [

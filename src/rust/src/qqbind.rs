@@ -115,7 +115,7 @@ pub async fn run_bind(
             msg = rx.next() => {
                 match msg {
                     Some(Ok(Message::Text(t))) => {
-                        let v: serde_json::Value = serde_json::from_str(&t)
+                        let v: serde_json::Value = serde_json::from_str(t.as_str())
                             .map_err(|e| format!("帧解析失败: {e}"))?;
                         if v.get("op").and_then(|x| x.as_u64()) == Some(10) {
                             break v;
@@ -141,7 +141,7 @@ pub async fn run_bind(
             "shard": [0, 1],
         }
     });
-    tx.send(Message::Text(identify.to_string()))
+    tx.send(Message::Text(identify.to_string().into()))
         .await
         .map_err(|e| format!("发送 Identify 失败: {e}"))?;
     log_info!("QQ 绑定: 已上线监听（心跳 {}s），请给机器人发一条消息", hb_ms / 1000);
@@ -157,7 +157,7 @@ pub async fn run_bind(
             _ = tokio::time::sleep_until(last_hb + hb) => {
                 // 周期心跳（阻塞式读取会饿死心跳被网关踢线，这里按时间驱动）
                 let hb_frame = serde_json::json!({"op": 1, "d": last_seq});
-                if tx.send(Message::Text(hb_frame.to_string())).await.is_err() {
+                if tx.send(Message::Text(hb_frame.to_string().into())).await.is_err() {
                     return Err("发送心跳失败".into());
                 }
                 last_hb = tokio::time::Instant::now();
@@ -169,7 +169,7 @@ pub async fn run_bind(
                     None => return Err("网关连接已关闭".into()),
                 };
                 let frame: serde_json::Value = match msg {
-                    Message::Text(t) => match serde_json::from_str(&t) {
+                    Message::Text(t) => match serde_json::from_str(t.as_str()) {
                         Ok(v) => v,
                         Err(e) => { log_warn!("QQ 绑定: 忽略无法解析的帧: {e}"); continue; }
                     },
@@ -204,7 +204,7 @@ pub async fn run_bind(
                     "GROUP_AT_MESSAGE_CREATE" => {
                         if group_target.is_none() {
                             if let Some(id) = d.get("group_openid").and_then(|v| v.as_str()) {
-                                log_info!("QQ 绑定: 捕获群事件 group_openid={id}（单聊优先，继续等待…）");
+                                log_info!("QQ 绑定: 捕获群事件 group_openid={}（单聊优先，继续等待…）", crate::notify::mask_id(id));
                                 group_target = Some(BindTarget { target_type: "group".into(), target_id: id.to_string() });
                             }
                         }
@@ -228,57 +228,23 @@ pub async fn run_bind(
     }
 }
 
-/// 把绑定结果写回 UCI 并 commit；返回是否全部成功。
+/// 把绑定结果写回 UCI 并 commit。
 pub async fn persist_uci(target: &BindTarget) -> Result<(), String> {
-    let cmds: [(&str, &str); 2] = [
-        ("qq_target_type", &target.target_type),
-        ("qq_target_id", &target.target_id),
+    let pairs = [
+        ("qq_target_type", target.target_type.clone()),
+        ("qq_target_id", target.target_id.clone()),
     ];
-    for (k, v) in cmds {
-        run_cmd("uci", &["set", &format!("mt5700d.config.{k}={v}")]).await?;
-    }
-    run_cmd("uci", &["commit", "mt5700d"]).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut uci = crate::system::uci::Uci::new()?;
+        for (key, value) in &pairs {
+            uci.set(&format!("mt5700d.config.{key}"), value)?;
+        }
+        uci.commit("mt5700d")
+    })
+    .await
+    .map_err(|e| format!("保存 UCI 绑定配置任务失败: {e}"))?
+    .map_err(|e| format!("保存 UCI 绑定配置失败: {e}"))?;
     Ok(())
-}
-
-pub(crate) async fn run_cmd(prog: &str, args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new(prog)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("执行 {prog} {} 失败: {e}", redact_args(args)))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{prog} {} 退出码 {:?}: {}",
-            redact_args(args),
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
-}
-
-/// 错误信息里的 argv 必须脱敏。
-///
-/// 扫码绑定会执行 `uci set mt5700d.config.qq_app_secret=<刚解出来的明文>`，这条
-/// 命令一旦失败，原始 argv 会随错误串回到 LuCI 页面（`save_error`）并可能进日志，
-/// 等于把 AppSecret 又泄一遍。只保留键名，值一律替换成 `***`。
-fn redact_args(args: &[&str]) -> String {
-    let shown: Vec<String> = args
-        .iter()
-        .map(|a| match a.split_once('=') {
-            Some((k, _)) => {
-                let lower = k.to_ascii_lowercase();
-                let sensitive = ["secret", "passwd", "password", "token", "auth_key"]
-                    .iter()
-                    .any(|s| lower.contains(s));
-                if sensitive { format!("{k}=***") } else { (*a).to_string() }
-            }
-            None => (*a).to_string(),
-        })
-        .collect();
-    format!("{shown:?}")
 }
 
 async fn fetch_gateway(token: &str) -> Result<String, String> {
@@ -331,16 +297,6 @@ mod tests {
     fn brief_truncates_long_values() {
         let long = "x".repeat(1000);
         assert!(brief(&serde_json::json!({ "k": long })).chars().count() <= 200);
-    }
-
-    #[test]
-    fn run_cmd_error_text_never_contains_secret_value() {
-        // 扫码绑定写 UCI 的 argv 里带明文 AppSecret：错误信息回到 LuCI 页面前必须脱敏
-        let shown = redact_args(&["set", "mt5700d.config.qq_app_secret=abc123SECRET"]);
-        assert!(!shown.contains("abc123SECRET"), "错误串泄露了 AppSecret: {shown}");
-        assert!(shown.contains("qq_app_secret=***"));
-        // 非敏感键保持原样，排障信息不丢
-        assert_eq!(redact_args(&["commit", "mt5700d"]), r#"["commit", "mt5700d"]"#);
     }
 
     #[tokio::test]

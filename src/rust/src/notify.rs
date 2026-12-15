@@ -1006,12 +1006,56 @@ async fn send_webhook(hook: &str, content: &str, fmt: crate::config::WechatMsgFo
     Err(format!("重试 {NOTIFY_MAX_RETRIES} 次均失败（详见日志）"))
 }
 
+/// 日志脱敏：抹掉 URL 的查询串 / 片段。
+///
+/// 企业微信 webhook 的密钥就在 `?key=...` 里，ureq 的 Transport 错误会把整个
+/// URL 带进 Display；直接 log 出来等于把凭据写进 syslog 与前端日志页。
+/// 这里保留 scheme://host/path（排障需要知道打到哪个接口），只抹掉参数。
+pub(crate) fn redact_url(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut rest = text;
+	while let Some(pos) = rest.find(['?', '#']) {
+		let head = &rest[..pos];
+		if head.contains("://") {
+			out.push_str(head);
+			out.push_str("?…");
+			let tail = &rest[pos + 1..];
+			let end = tail
+				.find(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+				.unwrap_or(tail.len());
+			rest = &tail[end..];
+		} else {
+			out.push_str(&rest[..pos + 1]);
+			rest = &rest[pos + 1..];
+		}
+	}
+	out.push_str(rest);
+	out
+}
+
+/// 日志脱敏：openid / group_openid 这类用户标识只留首尾。
+///
+/// 完整 openid 是可关联到个人的身份凭据，不该进日志；留首尾三位既能对得上
+/// 「是不是同一个目标」，又不泄露完整值。
+pub(crate) fn mask_id(id: &str) -> String {
+	let n = id.chars().count();
+	if n == 0 {
+		return "-".to_string();
+	}
+	if n <= 6 {
+		return "***".to_string();
+	}
+	let head: String = id.chars().take(3).collect();
+	let tail: String = id.chars().skip(n - 3).collect();
+	format!("{head}…{tail}")
+}
+
 fn post_webhook(hook: &str, body: &str) -> Result<(), String> {
     let resp = ureq::post(hook)
         .timeout(Duration::from_secs(10))
         .set("Content-Type", "application/json")
         .send_string(body)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| redact_url(&e.to_string()))?;
 
     if resp.status() != 200 {
         return Err(format!("HTTP {}", resp.status()));
@@ -2221,5 +2265,42 @@ mod tests {
         let req2 = tokio::time::timeout(Duration::from_secs(5), server2).await
             .expect("限频开启时测试推送仍必须直发（绕过门控）").expect("任务应完成");
         assert!(req2.contains("测试消息"));
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::{mask_id, redact_url};
+
+    #[test]
+    fn webhook_key_is_stripped_from_transport_error() {
+        let raw = "Transport(Error { kind: TimedOut, url: \"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=SECRET-KEY-123\" })";
+        let out = redact_url(raw);
+        assert!(!out.contains("SECRET-KEY-123"), "凭据不得进日志: {out}");
+        assert!(out.contains("qyapi.weixin.qq.com/cgi-bin/webhook/send"), "接口路径要保留便于排障: {out}");
+        assert!(out.contains("TimedOut"), "错误类型要保留: {out}");
+    }
+
+    #[test]
+    fn openid_in_url_path_is_not_a_query_but_token_url_is_masked() {
+        // 查询串形态（access_token）必须抹掉
+        let raw = "url: \"https://api.bot.qq.com/v2/users/ABC/messages?access_token=TOK123\"";
+        let out = redact_url(raw);
+        assert!(!out.contains("TOK123"), "{out}");
+        // 无查询串时原样保留，不能误伤
+        let plain = "HTTP 400: bad request";
+        assert_eq!(redact_url(plain), plain);
+        // 普通文本里的问号不是 URL，不该被抹
+        let q = "失败原因是什么? 请检查配置";
+        assert_eq!(redact_url(q), q);
+    }
+
+    #[test]
+    fn mask_id_keeps_head_and_tail_only() {
+        assert_eq!(mask_id(""), "-");
+        assert_eq!(mask_id("ABC123"), "***");
+        let out = mask_id("0123456789ABCDEF");
+        assert_eq!(out, "012…DEF");
+        assert!(!out.contains("3456789ABC"));
     }
 }

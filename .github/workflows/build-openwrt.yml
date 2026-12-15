@@ -143,8 +143,12 @@ jobs:
       - name: 检出仓库代码
         uses: actions/checkout@v7.0.1
 
-      - name: 准备 Rust 工具链
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: 准备 Rust 工具链（版本由 rust-toolchain.toml 单一来源固定）
+        run: |
+          TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' src/rust/rust-toolchain.toml)
+          test -n "$TOOLCHAIN"
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup default "$TOOLCHAIN"
 
       - name: 安装 cargo-deny
         run: cargo install --locked --version 0.20.2 cargo-deny

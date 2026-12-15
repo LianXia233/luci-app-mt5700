@@ -27,7 +27,7 @@
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, watch};
@@ -493,6 +493,8 @@ pub struct SmsTransaction {
     started: Instant,
     /// 当前持有段的起点（让出后抢回时重置，供让出判断）。
     held_since: AtomicU64,
+    /// 原子区间嵌套深度：>0 时禁止协作让出（见 [SmsTransaction::atomic_section]）。
+    atomic_depth: AtomicUsize,
 }
 
 impl SmsTransaction {
@@ -502,6 +504,7 @@ impl SmsTransaction {
             label,
             started: Instant::now(),
             held_since: AtomicU64::new(crate::atclient::mono_ms()),
+            atomic_depth: AtomicUsize::new(0),
         }
     }
 
@@ -540,6 +543,38 @@ impl SmsTransaction {
         let mut guard = self.permit.lock().await;
         *guard = Some(permit);
         self.held_since.store(crate::atclient::mono_ms(), Ordering::Relaxed);
+    }
+
+    /// 标记一段**不可被协作让出拆开**的原子区间，返回的守卫 Drop 时自动解除。
+    ///
+    /// 为什么需要它：协作让出发生在每条命令之前（见 `AtClient::run_in_transaction`），
+    /// 但有些命令对是一个整体 —— `AT+CPMS` 切区 → `AT+CMGD=1,4` 清空、两段式
+    /// `AT+CMGS=<长度>` → PDU 载荷、失败后的 ESC 清理。两步之间若让出通道，
+    /// 插进来的命令要么让清空落在**错误的存储区**（+CMTI 触发的切区不还原），
+    /// 要么被模组当成 PDU 吞掉。调用方用 `let _g = tx.atomic_section();` 包住
+    /// 整个区间即可；支持嵌套，深度归零才恢复让出。
+    pub fn atomic_section(&self) -> AtomicSection<'_> {
+        self.atomic_depth.fetch_add(1, Ordering::Relaxed);
+        AtomicSection { tx: self }
+    }
+
+    /// 当前是否处于原子区间（供让出判断）。
+    pub fn yield_blocked(&self) -> bool {
+        self.atomic_depth.load(Ordering::Relaxed) > 0
+    }
+}
+
+/// 原子区间的 RAII 守卫：存活期间事务禁止协作让出，Drop 时深度减一。
+///
+/// 只借用事务、不持有通道 permit —— 让出判断读的是原子深度，与 permit 的
+/// 取放（`Mutex<Option<GatePermit>>`）互不加锁，不会引入新的锁序。
+pub struct AtomicSection<'a> {
+    tx: &'a SmsTransaction,
+}
+
+impl Drop for AtomicSection<'_> {
+    fn drop(&mut self) {
+        self.tx.atomic_depth.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -691,6 +726,29 @@ mod tests {
             .expect("释放后第二个事务应放行")
             .unwrap();
         assert!(ok, "释放后第二个短信事务应拿到通道");
+    }
+
+    /// 原子区间：守卫存活期间禁止让出，Drop 恢复；嵌套按深度计数。
+    #[tokio::test]
+    async fn atomic_section_blocks_yield_until_guard_dropped() {
+        let lock = PriLock::new();
+        let (_ctx_tx, ctx) = watch::channel(false);
+        let permit = lock
+            .acquire(AtPriority::Sms, &ctx, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let tx = SmsTransaction::new(permit, "test.atomic".into());
+        assert!(!tx.yield_blocked());
+        {
+            let _g = tx.atomic_section();
+            assert!(tx.yield_blocked(), "守卫存活期间必须禁止让出");
+            {
+                let _g2 = tx.atomic_section();
+                assert!(tx.yield_blocked());
+            }
+            assert!(tx.yield_blocked(), "内层守卫释放后外层仍在，仍禁止让出");
+        }
+        assert!(!tx.yield_blocked(), "守卫全部释放后恢复让出");
     }
 
     #[tokio::test]

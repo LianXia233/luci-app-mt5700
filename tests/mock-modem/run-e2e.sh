@@ -1,7 +1,8 @@
 #!/bin/sh
 # run-e2e.sh — 本地/CI 端到端链路验证（无硬件环境）
 #
-# 链路：RPC 客户端(等价 rpcd ucode 插件) → Rust 后端(127.0.0.1:8765) → mock 模组(TCP 20249)
+# 链路：RPC 客户端(经 MT5700_TEST_RPC_PORT 启用的回环测试传输) → Rust 后端 → mock 模组(TCP 20249)
+# 生产 RPC 只走 ubus 对象 mt5700d；这里的 TCP 端口是测试专用开关，默认不监听。
 #
 # 前置：node 与 cargo 在 PATH 中；mock-modem 目录已 npm ci/install（ws 包）。
 #       Rust 后端缺失时会自动按 rust-toolchain.toml 编译 release（--locked）。
@@ -25,12 +26,44 @@ if [ ! -x "$RUST_BIN" ]; then
 fi
 [ -x "$RUST_BIN" ] || { echo "ERROR: 编译后仍找不到 $RUST_BIN"; exit 1; }
 
-# 假 uci 注入 PATH，让后端读到 127.0.0.1:20249 的测试配置
-MOCK_DIR="$(pwd)"
+# 后端已改为纯 Rust 读取 UCI（不再 fork `uci`）：把 mock-uci 的测试配置转成
+# 真实配置文件，并用 MT5700_UCI_DIR 指向临时配置根（该目录既是 confdir，
+# 其下的 delta/ 是增量目录），既不依赖宿主机的 /etc/config，
+# 也避免后端把测试写入落到真实配置上。
 chmod +x mock-modem.js e2e-test.js mock-uci
-# 后端执行的是 "uci"，提供同名可执行入口
-ln -sf mock-uci "$MOCK_DIR/uci"
-export PATH="$MOCK_DIR:$PATH"
+UCI_ROOT="${TMPDIR:-/tmp}/mt5700-e2e-uci"
+rm -rf "$UCI_ROOT"
+mkdir -p "$UCI_ROOT"
+TAB=$(printf '\t')
+{
+	echo "config mt5700d 'config'"
+	# 转换规则：mt5700d.config.key='v' → option key 'v'；
+	# 多值列表（key='a' 'b'）→ 每个值一条 list 行（option 行无法表达多值，
+	# 静默截成标量会让 e2e 掩盖真实回归）。
+	sh ./mock-uci show mt5700d |
+		sed -n "s/^mt5700d\.config\.\([^=]*\)=/\1=/p" |
+		while IFS= read -r rest; do
+			key=${rest%%=*}
+			vals=${rest#*=}
+			# 值个数 = 引号数 / 2；去掉成对引号间的空格边界后逐值输出。
+			pairs=$(printf %s "$vals" | grep -o "'" | wc -l)
+			if [ "$pairs" -gt 2 ]; then
+				# `|| [ -n "$v" ]`：sed 输出的最后一行可能没有换行符，
+				# read 会以非零退出但仍填好变量，不能丢。
+				printf %s "$vals" | sed "s/' '/'\n'/g" |
+					while IFS= read -r v || [ -n "$v" ]; do
+						[ -n "$v" ] && printf "%slist %s %s\n" "$TAB" "$key" "$v"
+					done
+			else
+				printf "%soption %s %s\n" "$TAB" "$key" "$vals"
+			fi
+		done
+} > "$UCI_ROOT/mt5700d"
+# 时区夹具：旧 mock-uci 被 PATH 注入时通过 `uci -q get system.@system[0].timezone`
+# 回 CST-8；后端改为纯 Rust 读盘后必须落一份真实 system 配置，否则 localtime
+# 会回退到宿主 libc 时区，e2e 的时间口径分支等于悄悄失去覆盖。
+printf "config system 'system'\n%soption timezone 'CST-8'\n" "$TAB" > "$UCI_ROOT/system"
+export MT5700_UCI_DIR="$UCI_ROOT"
 
 # fuser 不是所有环境都有；没有时退化为 pkill（失败也不阻断）。
 kill_port() {
@@ -65,25 +98,27 @@ MOCK_PID=""
 cleanup() {
 	[ -n "$RUST_PID" ] && kill "$RUST_PID" 2>/dev/null || true
 	[ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null || true
+	[ -n "$UCI_ROOT" ] && rm -rf "$UCI_ROOT" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
+RPC_PORT="${MT5700_E2E_RPC_PORT:-18765}"
 echo "==> 1/4 清理残留并启动 mock 模组 (TCP 20249)"
 kill_port 20249
-kill_port 8765
+kill_port "$RPC_PORT"
 sleep 0.3
 node mock-modem.js 20249 > "$MOCK_LOG" 2>&1 &
 MOCK_PID=$!
 wait_port 20249 || { echo "ERROR: mock 模组未在 20249 监听"; tail -20 "$MOCK_LOG" 2>/dev/null; exit 1; }
 
-echo "==> 2/4 启动 Rust 后端 (RPC 127.0.0.1:8765)"
-"$RUST_BIN" > "$RUST_LOG" 2>&1 &
+echo "==> 2/4 启动 Rust 后端 (测试回环 RPC 127.0.0.1:$RPC_PORT)"
+MT5700_TEST_RPC_PORT="$RPC_PORT" "$RUST_BIN" > "$RUST_LOG" 2>&1 &
 RUST_PID=$!
-wait_port 8765 || { echo "ERROR: Rust 后端未在 8765 监听"; tail -20 "$RUST_LOG" 2>/dev/null; exit 1; }
+wait_port "$RPC_PORT" || { echo "ERROR: Rust 后端未在 $RPC_PORT 监听"; tail -20 "$RUST_LOG" 2>/dev/null; exit 1; }
 
 echo "==> 3/4 运行 RPC 端到端测试"
 E2E_RC=0
-node e2e-test.js 8765 test-key-123 || E2E_RC=$?
+node e2e-test.js "$RPC_PORT" test-key-123 || E2E_RC=$?
 
 echo "==> 4/4 清理"
 cleanup

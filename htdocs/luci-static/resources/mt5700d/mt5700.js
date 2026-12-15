@@ -989,7 +989,17 @@ var Mt5700 = (function () {
 		box.appendChild(actions);
 		mask.appendChild(box);
 		mask.addEventListener('click', function (e) {
-			if (e.target === mask && mask.parentNode) mask.parentNode.removeChild(mask);
+			if (e.target !== mask) return;
+			/* AGENTS 硬约束：点遮罩/弹窗外部绝不关闭（防误触丢配置），
+			 * 只做轻微抖动提示边界，参数与 config-drawer 的 nudge 一致。 */
+			if (typeof box.animate === 'function') {
+				box.animate([
+					{ transform: 'translateX(0)' },
+					{ transform: 'translateX(-4px)' },
+					{ transform: 'translateX(4px)' },
+					{ transform: 'translateX(0)' }
+				], { duration: 220, easing: 'ease-in-out' });
+			}
 		});
 		/* 唯一新增：标记当前模式，弹窗业务逻辑与调用接口完全不变 */
 		decorate(mask);
@@ -1122,7 +1132,8 @@ var Mt5700 = (function () {
 						td = E('td');
 						td.appendChild(cell);
 					} else {
-						td = E('td', {}, cell || '—');
+						/* 0 是合法数值（如 CID 计数、字节数），不能被 || 吞成「—」 */
+						td = E('td', {}, (cell || cell === 0) ? cell : '—');
 					}
 					var lbl = labelOf(ci);
 					if (lbl) td.setAttribute('data-label', lbl);
