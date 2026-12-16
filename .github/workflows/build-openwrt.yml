@@ -1,8 +1,18 @@
 name: OpenWrt 软件包云编译（apk + ipk）
 
-# 云编译 OpenWrt 软件包：
+# 云编译 OpenWrt 软件包（双 LuCI 前端单包）：
 #   - 25.12.x（当前稳定版，包管理器 apk）  → 产出 .apk
 #   - 24.10.x（长期支持，opkg 包管理器）    → 产出 .ipk
+#
+# 每次构建为每个「架构 × 包格式」组合产出两个**自带同一套后端**的 LuCI 前端单包：
+#   - luci-app-mt5700      ：本仓库标准前端（12 页原生界面） + Rust 后端 mt5700d
+#   - luci-app-mt5700deck  ：LianXia233/luci-app-mt5700deck 的 Deck 前端 + 同一个 mt5700d
+# 两个包内嵌的 /usr/bin/mt5700d 逐字节相同（sdk-build.sh 从标准包安装树复制并强制
+# 比对 sha256），/etc/init.d/mt5700d、hotplug、rpcd ucode 与 /etc/config/mt5700d
+# 也完全一致，只有 /www 下的前端文件、menu.d 与 acl.d 不同。同一个 Release 同时
+# 发布两个单包与各自的中文语言包，用户按前端偏好二选一安装。
+# Deck 前端仓库在独立的 resolve-deck job 里解析为固定提交 SHA，6 个矩阵共用同一份
+# 前端源码，避免构建期间上游 master 移动导致不同架构拿到不同前端。
 #
 # 架构矩阵（三档，覆盖两类 aarch64 命名）：
 #   x86_64               x86/64           （软路由 / 虚拟机）
@@ -69,11 +79,21 @@ on:
         options:
           - preview
           - stable
+      deck_ref:
+        description: 'Deck 前端仓库（LianXia233/luci-app-mt5700deck）引用：分支/标签/提交，默认 master'
+        required: false
+        default: 'master'
+        type: string
 # 清理策略固定为「只保留最新一个」，不再暴露保留数输入：可配置的 KEEP_*
 # 曾被填成 >1 导致旧产物堆积，也让「每次编译都删旧」变成可选项。
 
 permissions:
   contents: write
+
+env:
+  # Deck 前端来源仓库：只影响 luci-app-mt5700deck 包里的 LuCI 前端文件，
+  # 后端二进制与系统服务脚本始终来自本仓库当前提交。
+  DECK_REPO: LianXia233/luci-app-mt5700deck
 
 # 一次发布会同时触发两个 run（main 分支 push + tag push），两者 sha 相同。
 # 并发会导致：① release job 对同一 tag 并发 delete+create 互相踩踏。
@@ -178,10 +198,68 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # ---- 解析 Deck 前端仓库提交：6 个矩阵 job 共用同一个固定 SHA ----
+  # 不直接让各矩阵 checkout 分支名：若构建期间上游 master 有推送，不同矩阵可能拿到
+  # 不同前端提交，Release 里就会出现「架构 A 的 Deck 前端版本 ≠ 架构 B」。
+  # 这里先用 GitHub API 把输入引用（默认 master）解析成完整提交 SHA，再传给 build。
+  resolve-deck:
+    name: 解析 Deck 前端来源提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      short: ${{ steps.resolve.outputs.short }}
+    steps:
+      - name: 解析 ${{ env.DECK_REPO }} 引用
+        id: resolve
+        env:
+          DECK_REF: ${{ github.event.inputs.deck_ref || 'master' }}
+        run: |
+          set -e
+          case "$DECK_REF" in
+            *[!A-Za-z0-9._/-]*) echo "::error::deck_ref 含非法字符: ${DECK_REF}"; exit 1 ;;
+          esac
+          # 归一化：允许传入 refs/heads/xxx、refs/tags/xxx、分支名、标签名或完整 40 位提交 SHA。
+          REF="$DECK_REF"
+          REF="${REF#refs/heads/}"
+          REF="${REF#refs/tags/}"
+          REPO_URL="https://github.com/${DECK_REPO}.git"
+          SHA=""
+          # 完整提交 SHA：直接使用（checkout 时再由 git 校验可达性）
+          if printf '%s' "$REF" | grep -qE '^[0-9a-f]{40}$'; then
+            SHA="$REF"
+          fi
+          # 分支/标签：用 git ls-remote 解析（公开仓库无需 token，也不占 API 速率配额）
+          if [ -z "$SHA" ]; then
+            LINES=$(git ls-remote "$REPO_URL" "refs/heads/${REF}" "refs/tags/${REF}" "refs/tags/${REF}^{}" 2>/dev/null || true)
+            # 附注标签优先取 ^{} 解引用后的提交 SHA；否则取第一条匹配（分支或轻量标签）
+            SHA=$(printf '%s\n' "$LINES" | awk '/\^\{\}$/ {print $1; found=1} END {if (!found) exit 1}' || true)
+            if [ -z "$SHA" ]; then
+              SHA=$(printf '%s\n' "$LINES" | awk 'NF>=1 {print $1; exit}')
+            fi
+          fi
+          # 最后的兜底：短 SHA 或其他 Git 可解析引用，走公开 API（不带凭据）
+          if [ -z "$SHA" ]; then
+            ENC_REF=$(printf '%s' "$REF" | jq -sRr @uri)
+            SHA=$(curl -fsSL "https://api.github.com/repos/${DECK_REPO}/commits/${ENC_REF}" 2>/dev/null | jq -r '.sha // empty' || true)
+          fi
+          if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::无法解析 ${DECK_REPO}@${DECK_REF} 为提交 SHA（得到: '${SHA}'）"
+            exit 1
+          fi
+          SHORT=$(printf '%s' "$SHA" | cut -c1-7)
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "short=${SHORT}" >> "$GITHUB_OUTPUT"
+          echo "==> Deck 前端 ${DECK_REPO}@${DECK_REF} -> ${SHORT} (${SHA})"
+
   build:
     name: 编译构建（${{ matrix.fmt }} · ${{ matrix.arch }}）
     runs-on: ubuntu-latest
-    needs: license-report
+    needs: [ license-report, resolve-deck ]
+    env:
+      DECK_COMMIT: ${{ needs.resolve-deck.outputs.sha }}
     # stale=true 表示「本次提交已被后续提交取代」，供 release job 判断是否跳过。
     outputs:
       stale: ${{ steps.stale.outputs.stale }}
@@ -233,6 +311,18 @@ jobs:
         # v7.0.1：runs.using = node24（v5 为 node20，同样会触发 Node 20 弃用告警）
         uses: actions/checkout@v7.0.1
 
+      - name: 检出 Deck 前端仓库（luci-app-mt5700deck）
+        # 检出到工作区子目录 deck-src（不覆盖本仓库）；docker 挂载 /work 后位于
+        # /work/deck-src，由 scripts/sdk-build.sh 组装成 luci-app-mt5700deck 单包。
+        # 使用 resolve-deck 解析出的完整 SHA，保证 6 个矩阵拿到同一份前端源码。
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ env.DECK_REPO }}
+          ref: ${{ needs.resolve-deck.outputs.sha }}
+          path: deck-src
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: 下载第三方许可证清单（并入安装包）
         uses: actions/download-artifact@v8.0.2
         with:
@@ -244,6 +334,7 @@ jobs:
           mkdir -p out
           echo "==> 构建参数：OpenWrt ${{ matrix.ver }} / 架构 ${{ matrix.arch }} / 包格式 ${{ matrix.fmt }} / 目标 ${{ matrix.target }}"
           echo "==> Rust 目标三元组：${{ matrix.rust }}"
+          echo "==> Deck 前端：${{ env.DECK_REPO }} @ ${{ env.DECK_COMMIT }}（deck-src/）"
           echo "==> 工作目录：$(pwd)，SDK 镜像：openwrt/sdk:${{ matrix.image }}"
 
       # ------------------------------------------------------------------
@@ -307,6 +398,7 @@ jobs:
             -e OUT_DIR=/out \
             -e TOOLCHAIN_DIR=/opt \
             -e SDK_BUILD_PHASE=build \
+            -e DECK_COMMIT="${DECK_COMMIT}" \
             openwrt/sdk:${{ matrix.image }} \
             /work/scripts/sdk-build.sh "${{ matrix.arch }}" "${{ matrix.rust }}" "${{ matrix.ver }}" "${{ matrix.target }}" 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
@@ -333,27 +425,56 @@ jobs:
           echo "==> 架构核对通过："
           cat "out/${{ matrix.arch }}/ARCH.txt"
 
-      - name: 产物校验（单包完整性与后端二进制闸门）
+      - name: 产物校验（双前端单包完整性与后端一致性闸门）
         if: steps.stale.outputs.stale != 'true'
         run: |
           set -e
-          if [ -z "$(find "out/${{ matrix.arch }}" -type f -name 'luci-app-mt5700*' -not -name 'luci-i18n*' -print -quit)" ]; then
-            echo "::error::缺少 luci-app-mt5700 主包（arch=${{ matrix.arch }} fmt=${{ matrix.fmt }}）"
-            exit 1
-          fi
-          echo "==> out/${{ matrix.arch }} 产物："
-          ls -la "out/${{ matrix.arch }}/"
+          ARCH="${{ matrix.arch }}"
+          DIR="out/${ARCH}"
+          echo "==> ${DIR} 产物："
+          ls -la "$DIR"
 
-          # 单包必须自带后端。OpenWrt apk 非标准 tar，workflow 侧做体积闸门：
-          # 纯前端约 100-200KB，含 Rust 后端约 1MB+
-          PKG=$(find "out/${{ matrix.arch }}" -type f -name 'luci-app-mt5700*' -not -name 'luci-i18n*' -print -quit)
-          SZ=$(wc -c < "$PKG")
-          echo "==> 主包 $(basename "$PKG") 大小 ${SZ} bytes"
-          if [ "$SZ" -lt 500000 ]; then
-            echo "::error::主包过小 (${SZ}B)，可能未并入 Rust 后端"
+          # 门禁 1：标准前端包 luci-app-mt5700 与 Deck 前端包 luci-app-mt5700deck
+          # 必须同时产出，且都自带后端（含 Rust 后端的单包约 1MB+，纯前端约 100-200KB）。
+          # 注意匹配模式必须写全：luci-app-mt5700-* 不会匹配 luci-app-mt5700deck-*。
+          for pair in "luci-app-mt5700:标准前端" "luci-app-mt5700deck:Deck 前端"; do
+            p="${pair%%:*}"
+            label="${pair##*:}"
+            PKG=$(find "$DIR" -maxdepth 1 -type f \( -name "${p}-*.apk" -o -name "${p}_*.ipk" \) -print -quit)
+            if [ -z "$PKG" ]; then
+              echo "::error::缺少 ${label}单包 ${p}（arch=${ARCH} fmt=${{ matrix.fmt }}）"
+              exit 1
+            fi
+            SZ=$(wc -c < "$PKG")
+            echo "==> ${label}单包 $(basename "$PKG") 大小 ${SZ} bytes"
+            if [ "$SZ" -lt 500000 ]; then
+              echo "::error::${p} 单包过小 (${SZ}B)，可能未并入 Rust 后端"
+              exit 1
+            fi
+          done
+          echo "==> 体积校验通过（两个前端均为前后端一体单包）"
+
+          # 门禁 2：两套中文语言包也必须在场
+          for p in luci-i18n-mt5700-zh-cn luci-i18n-mt5700deck-zh-cn; do
+            if ! find "$DIR" -maxdepth 1 -type f \( -name "${p}-*.apk" -o -name "${p}_*.ipk" \) -print -quit | grep -q .; then
+              echo "::error::缺少中文语言包 ${p}（arch=${ARCH} fmt=${{ matrix.fmt }}）"
+              exit 1
+            fi
+          done
+
+          # 门禁 3：后端一致性的构建期证据。sdk-build.sh 在容器内已比对两个单包
+          # 安装树中的 /usr/bin/mt5700d sha256（不一致会让构建直接失败），并把结果
+          # 写入 ARCH.txt；这里确认记录存在且格式正确，供 Release 说明与事后追溯。
+          if ! grep -qE '^BACKEND_SHA256=[0-9a-f]{64}$' "$DIR/ARCH.txt"; then
+            echo "::error::ARCH.txt 缺少后端二进制 SHA256 记录"
+            cat "$DIR/ARCH.txt"
             exit 1
           fi
-          echo "==> 体积校验通过（单包策略）"
+          if ! grep -qE '^DECK_COMMIT=[0-9a-f]{7}' "$DIR/ARCH.txt"; then
+            echo "::error::ARCH.txt 缺少 Deck 前端提交记录"
+            exit 1
+          fi
+          echo "==> 后端一致性记录：$(grep -E '^(BACKEND_SHA256|BACKEND_SIZE|DECK_COMMIT)=' "$DIR/ARCH.txt" | tr '\n' ' ')"
 
       - name: 产物归档（上传 Actions 构件）
         if: steps.stale.outputs.stale != 'true'
@@ -377,8 +498,8 @@ jobs:
   # 资产统一加 <架构>- 前缀：不同架构的依赖包 basename 相同（如 libc-1.2.6-r5.apk），
   # 同名文件在同一 Release 内必然冲突。用 gh CLI 替代 softprops 避免元数据更新 404 竞态。
   release:
-    name: 统一发布（汇总全部架构产物并发布 Release）
-    needs: build
+    name: 统一发布（汇总双前端单包并发布 Release）
+    needs: [ build, resolve-deck ]
     # 构建被「陈旧提交」跳过时不能发布：没有产物，发布步骤必然失败
     if: needs.build.outputs.stale != 'true'
     runs-on: ubuntu-latest
@@ -454,13 +575,34 @@ jobs:
 
       # 发布一份架构选择指南：让用户可自行核对设备架构再选包，
       # 避免「架构看起来一致但装不上」这类问题反复出现。
-      - name: 生成架构选择指南
+      - name: 生成架构与前端选择指南
         run: |
           cat > dist/ARCH-GUIDE.txt <<'EOF'
-          luci-app-mt5700 架构选择指南
-          ================================
+          luci-app-mt5700 架构与前端选择指南
+          =================================
 
-          一、先确认设备声明的有效架构（不是 CPU 型号，也不是 apk --print-arch）
+          一、两个前端单包，二选一安装
+
+            同一个 Release 为每个「架构 × 包格式」组合提供两个自带后端的单包：
+
+              包名                   LuCI 前端                  菜单入口
+              luci-app-mt5700        标准原生界面（12 页）       移动网络 → 5G 模组管理
+              luci-app-mt5700deck    Deck 响应式界面             MT5700 控制台
+
+            两个包的后端完全相同：同一份 /usr/bin/mt5700d、/etc/init.d/mt5700d、
+            /etc/uci-defaults/mt5700d、hotplug 脚本、/usr/share/rpcd/ucode/mt5700.uc
+            与 /etc/config/mt5700d；只有 /www/luci-static/resources 下的前端文件、
+            menu.d 与 acl.d、语言文件不同。构建时已比对两个包内 mt5700d 的 sha256，
+            同一架构 + 同一包格式下逐字节一致。
+
+            请只安装其中一个主包（可与对应语言包一起装）：
+              · 不要同时安装 luci-app-mt5700 与 luci-app-mt5700deck：两者都带后端，
+                同时安装会文件冲突，卸载其中一个也会带走共享的后端文件。
+              · 从标准前端切换到 Deck（或反向）：先卸载已安装的主包，再安装另一个
+                主包（命令见第五节）；/etc/config/mt5700d 配置由包管理器保留，但切换
+                前建议先备份：sysupgrade -b /tmp/mt5700-backup.tar.gz。
+
+          二、先确认设备声明的有效架构（不是 CPU 型号，也不是 apk --print-arch）
 
             apk 系统（OpenWrt 25.x / ImmortalWrt SNAPSHOT / iStoreOS 25.x 等）:
                 cat /etc/apk/arch
@@ -472,16 +614,20 @@ jobs:
           注意：apk --print-arch 输出的是 apk 二进制自带的默认架构（常见为 aarch64），
           与 /etc/apk/arch 里用于安装校验的架构列表不是一回事。以 /etc/apk/arch 为准。
 
-          二、按 /etc/apk/arch 的第一行选包
+          三、按 /etc/apk/arch 的第一行选包
 
-            aarch64_cortex-a53  ->  aarch64_cortex-a53-luci-app-mt5700-*.apk
-            aarch64_generic     ->  aarch64_generic-luci-app-mt5700-*.apk
-            x86_64              ->  x86_64-luci-app-mt5700-*.apk
+            aarch64_cortex-a53  ->  aarch64_cortex-a53-luci-app-mt5700-*.apk（标准前端）
+                                    aarch64_cortex-a53-luci-app-mt5700deck-*.apk（Deck 前端）
+            aarch64_generic     ->  aarch64_generic-luci-app-mt5700-*.apk（标准前端）
+                                    aarch64_generic-luci-app-mt5700deck-*.apk（Deck 前端）
+            x86_64              ->  x86_64-luci-app-mt5700-*.apk（标准前端）
+                                    x86_64-luci-app-mt5700deck-*.apk（Deck 前端）
 
           两者都是 ARMv8-A 指令集，二进制互相兼容；装不上只是元数据里的
-          <variant> 不匹配，不是 CPU 不支持。
+          <variant> 不匹配，不是 CPU 不支持。ipk 资产命名同理（下划线分隔，
+          如 aarch64_cortex-a53-luci-app-mt5700deck_2.2.0-r1_aarch64_cortex-a53.ipk）。
 
-          三、常见报错对照
+          四、常见报错对照
 
             error: uninstallable arch: aarch64_cortex-a53
               -> 设备声明的是 aarch64_generic，请改下 aarch64_generic 的包。
@@ -499,40 +645,66 @@ jobs:
 
             luci-app-mt5700 (no such package): required by: luci-i18n-mt5700-zh-cn[...]
               -> 不是架构问题：语言包声明依赖主包，必须与主包在同一条命令里一起安装。
+                 Deck 语言包依赖的是 luci-app-mt5700deck，同理。
 
-          四、安装命令
+            ... wants to install ... but that file is already provided by package luci-app-mt5700
+              -> 同时装了标准前端与 Deck 前端两个主包。先卸载当前主包，再装另一个。
+
+          五、安装命令（两个前端二选一）
 
             主包与语言包必须一起装（语言包声明依赖主包）：
 
-            apk:
+            apk · 标准前端：
                 apk add --allow-untrusted \
                     ./<arch>-luci-app-mt5700-*.apk \
                     ./<arch>-luci-i18n-mt5700-zh-cn-*.apk
 
-            opkg:
+            apk · Deck 前端：
+                apk add --allow-untrusted \
+                    ./<arch>-luci-app-mt5700deck-*.apk \
+                    ./<arch>-luci-i18n-mt5700deck-zh-cn-*.apk
+
+            opkg · 标准前端：
                 opkg install ./<arch>-luci-app-mt5700_*.ipk \
                              ./<arch>-luci-i18n-mt5700-zh-cn_*.ipk
+
+            opkg · Deck 前端：
+                opkg install ./<arch>-luci-app-mt5700deck_*.ipk \
+                             ./<arch>-luci-i18n-mt5700deck-zh-cn_*.ipk
 
             语言包仅为简体中文；只需要中文界面时主包与语言包一起装即可。
             主包不依赖语言包，单独安装也能跑，只是界面文案沿用源码中文。
 
-          五、校验下载完整性
+          六、从标准前端切换到 Deck 前端（或反向）
+
+            先卸载当前主包与语言包，再安装另一个主包与语言包。例（apk）：
+
+                apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn
+                apk add --allow-untrusted \
+                    ./<arch>-luci-app-mt5700deck-*.apk \
+                    ./<arch>-luci-i18n-mt5700deck-zh-cn-*.apk
+
+            opkg 系统把 apk del 换成 opkg remove。卸载不会删除 /etc/config/mt5700d，
+            重新安装后配置继续生效；但仍建议切换前备份（sysupgrade -b）。
+
+          七、校验下载完整性
 
             每个 Release 都附带 SHA256SUMS。下载主包/语言包与 SHA256SUMS 后：
 
-                grep -E 'luci-app-mt5700|luci-i18n' SHA256SUMS | sha256sum -c -
+                grep -E 'luci-app-mt5700|luci-app-mt5700deck|luci-i18n' SHA256SUMS | sha256sum -c -
 
             全部显示 OK 再安装。安装包未由 OpenWrt 官方密钥签名，
             apk/opkg 的 --allow-untrusted 只跳过签名校验，不校验内容哈希。
 
-          六、安装前可先做零风险预演
+          八、安装前可先做零风险预演
 
-            用 apk --simulate 走完整架构与依赖求解，但不真正安装：
+            用 apk --simulate 走完整架构与依赖求解，但不真正安装（示例为标准前端）：
 
                 apk add --simulate --allow-untrusted ./<arch>-luci-app-mt5700-*.apk
 
-            输出形如 "(1/1) Installing luci-app-mt5700 (1.12.5-r1)" 即表示
+            输出形如 "(1/1) Installing luci-app-mt5700 (2.2.0-r1)" 即表示
             架构与依赖都已通过；若报 uninstallable arch 则说明选错了架构。
+            Deck 前端把包名换成 luci-app-mt5700deck-*.apk 即可。
           EOF
           # 去掉 heredoc 缩进，保持文本左对齐
           sed -i 's/^          //' dist/ARCH-GUIDE.txt
@@ -552,30 +724,41 @@ jobs:
           echo "==> SHA256SUMS："
           cat dist/SHA256SUMS
 
-      - name: 发布完整性校验（6 组合主包 + 架构覆盖）
+      - name: 发布完整性校验（12 个主包 = 3 架构 × apk/ipk × 双前端）
         run: |
           set -e
           ARCHES="x86_64 aarch64_cortex-a53 aarch64_generic"
-          # 主包（前端+后端合一）必须覆盖全部 6 个构建组合（3 架构 × apk/ipk）
-          count=$(find dist -type f -name '*-luci-app-mt5700*' -not -name '*luci-i18n*' | wc -l)
-          echo "==> luci-app-mt5700 主包: ${count} 个"
-          if [ "$count" -lt 6 ]; then
-            echo "::error::主包仅有 ${count} 个（期望 6 个：3 架构 × apk/ipk），拒绝发布不完整的 Release"
-            find dist -type f | sort
-            exit 1
-          fi
-          # 架构覆盖：单包内含二进制，必须每个架构都有；apk 与 ipk 都要有
+          # 每个「架构 × 包格式」必须有标准前端 luci-app-mt5700 与 Deck 前端
+          # luci-app-mt5700deck 两个自带后端的单包，合计 3×2×2=12 个主包。
+          # 注意：匹配 luci-app-mt5700 主包时必须带 - 或 _ 边界，避免把 deck 包算进来。
+          total=0
           for arch in $ARCHES; do
             for fmt in apk ipk; do
-              f=$(find dist -type f -name "${arch}-luci-app-mt5700*.${fmt}" -not -name '*luci-i18n*' -print -quit)
-              [ -n "$f" ] || { echo "::error::缺少 ${arch}-${fmt} 主包"; exit 1; }
-              echo "==> 已覆盖 ${arch}/${fmt}: $(basename "$f")"
+              for p in luci-app-mt5700 luci-app-mt5700deck; do
+                f=$(find dist -maxdepth 1 -type f \( -name "${arch}-${p}-*.${fmt}" -o -name "${arch}-${p}_*.${fmt}" \) -print -quit)
+                if [ -z "$f" ]; then
+                  echo "::error::缺少 ${arch} / ${fmt} / ${p} 主包，拒绝发布不完整的 Release"
+                  find dist -type f | sort
+                  exit 1
+                fi
+                echo "==> 已覆盖 ${arch}/${fmt}/${p}: $(basename "$f")"
+                total=$((total + 1))
+              done
             done
           done
-          # 语言包（PKGARCH=all）也应三架构齐备
+          if [ "$total" -ne 12 ]; then
+            echo "::error::主包数量异常：${total}（期望 12 = 3 架构 × apk/ipk × 标准/Deck 双前端）"
+            exit 1
+          fi
+          # 两套中文语言包：每个架构 × 包格式都应存在（缺失只告警，主包已硬门禁）
           for arch in $ARCHES; do
-            f=$(find dist -type f -name "${arch}-luci-i18n-mt5700-*.apk" -print -quit)
-            [ -n "$f" ] || echo "::warning::缺少 ${arch} 的 apk 语言包"
+            for fmt in apk ipk; do
+              for p in luci-i18n-mt5700-zh-cn luci-i18n-mt5700deck-zh-cn; do
+                if ! find dist -maxdepth 1 -type f \( -name "${arch}-${p}-*.${fmt}" -o -name "${arch}-${p}_*.${fmt}" \) -print -quit | grep -q .; then
+                  echo "::warning::缺少 ${arch}/${fmt} 的 ${p} 语言包"
+                fi
+              done
+            done
           done
 
       - name: 清理同名旧 Release
@@ -627,9 +810,12 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
           CHANNEL: ${{ steps.ver.outputs.channel }}
           PKG_REL: ${{ steps.ver.outputs.release }}
+          DECK_SHA: ${{ needs.resolve-deck.outputs.sha }}
+          DECK_SHORT: ${{ needs.resolve-deck.outputs.short }}
         run: |
           set -e
           VER=$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -1 | tr -d '[:space:]')
+          DECK_URL="${GITHUB_SERVER_URL}/${DECK_REPO}"
           # 三段式拼装：HEADER（预览版专属说明） + BODY（变更摘要 + 安装命令） → NOTES。
           # 拆开是为了让预览版说明恒定排在最前，而不必改动下面已有的摘要生成逻辑。
           NOTES=/tmp/release-notes.md
@@ -664,7 +850,7 @@ jobs:
           fi
 
           if [ -s "$BODY" ]; then
-            # 自动生成「当前版本 + 当前架构」的完整安装命令，URL 已经拼好可直接执行。
+            # 自动生成「当前版本 + 当前架构 + 前端选择」的完整安装命令，URL 已经拼好可直接执行。
             # 默认给国内加速地址（前缀 https://gh.acg2.mom/），并说明如何还原为直连。
             RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
             MIRROR="https://gh.acg2.mom"
@@ -673,26 +859,42 @@ jobs:
               echo ""
               echo "---"
               echo ""
+              echo "## 🎨 双前端单包：标准界面 / Deck 界面（二选一）"
+              echo ""
+              echo "同一个 Release 为每个「架构 × 包格式」同时提供两个**自带同一套后端**的单包，只有 LuCI 前端不同："
+              echo ""
+              echo "| 安装包 | LuCI 前端 | 菜单入口 | 说明 |"
+              echo "|:--|:--|:--|:--|"
+              echo "| \`luci-app-mt5700\` | 标准原生界面（12 页） | 移动网络 → 5G 模组管理 | 本仓库原有界面 |"
+              echo "| \`luci-app-mt5700deck\` | Deck 响应式界面 | MT5700 控制台 | 来自 [\`${DECK_REPO}\`](${DECK_URL}) @ [\`${DECK_SHORT}\`](${DECK_URL}/commit/${DECK_SHA}) |"
+              echo ""
+              echo "- **后端完全相同**：两个包都内嵌同一份 Rust 后端 \`/usr/bin/mt5700d\`（同一架构 + 同一包格式下逐字节一致，构建时已比对 sha256），并包含相同的 \`/etc/init.d/mt5700d\`、\`/etc/uci-defaults/mt5700d\`、hotplug、\`/usr/share/rpcd/ucode/mt5700.uc\` 与 \`/etc/config/mt5700d\`。"
+              echo "- **只是前端不同**：标准包的前端是 \`mt5700d/\` + \`view/mt5700d/\` + \`menu.d/luci-app-mt5700.json\` + \`acl.d/luci-app-mt5700.json\`；Deck 包换成 \`mt5700deck/\` + \`view/mt5700deck/\` + \`menu.d/luci-app-mt5700deck.json\` + \`acl.d/luci-app-mt5700deck.json\`。"
+              echo "- **二选一安装**：两个主包都带后端，请**只装其中一个**（搭配各自的 \`zh-cn\` 语言包）；不要同时安装，否则会文件冲突，卸载其中一个也会带走共享的后端文件。"
+              echo "- **切换前端**：先卸载当前主包再装另一个（例：\`apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn\` 后再装 Deck 包；opkg 用 \`opkg remove\`）。\`/etc/config/mt5700d\` 配置会保留，切换前建议 \`sysupgrade -b\` 备份。"
+              echo ""
               echo "## 安装（复制即用，${TAG}）"
               echo ""
               echo '先确认设备架构：`cat /etc/apk/arch`；opkg 系统用 `grep OPENWRT_ARCH /etc/openwrt_release`。'
               echo ""
-              # 同一架构给出两套完整命令：国内加速版与直连版，按网络情况任选一条
+              # 同一架构、每个前端各给出两套完整命令：国内加速版与直连版，按网络情况任选一条
               emit_cmd() {
-                cbase="$1"; cmain="$2"; ci18n="$3"
+                cbase="$1"; cmain="$2"; ci18n="$3"; ctag="$4"
                 if [ -n "$ci18n" ]; then
-                  echo "wget -O /tmp/mt5700.apk \"${cbase}/${cmain##*/}\" \\"
-                  echo "  && wget -O /tmp/mt5700-i18n.apk \"${cbase}/${ci18n##*/}\" \\"
-                  echo "  && apk add --allow-untrusted /tmp/mt5700.apk /tmp/mt5700-i18n.apk"
+                  echo "wget -O /tmp/${ctag}.apk \"${cbase}/${cmain##*/}\" \\"
+                  echo "  && wget -O /tmp/${ctag}-i18n.apk \"${cbase}/${ci18n##*/}\" \\"
+                  echo "  && apk add --allow-untrusted /tmp/${ctag}.apk /tmp/${ctag}-i18n.apk"
                 else
-                  echo "wget -O /tmp/mt5700.apk \"${cbase}/${cmain##*/}\" \\"
-                  echo "  && apk add --allow-untrusted /tmp/mt5700.apk"
+                  echo "wget -O /tmp/${ctag}.apk \"${cbase}/${cmain##*/}\" \\"
+                  echo "  && apk add --allow-untrusted /tmp/${ctag}.apk"
                 fi
               }
               for a in x86_64 aarch64_cortex-a53 aarch64_generic; do
                 MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700-*.apk" -print -quit)
                 [ -n "$MAIN" ] || continue
-                I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700-*.apk" -print -quit)
+                I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700-zh-cn-*.apk" -print -quit)
+                DECK_MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700deck-*.apk" -print -quit)
+                DECK_I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700deck-zh-cn-*.apk" -print -quit)
                 case "$a" in
                   x86_64) NOTE="x86 软路由 / 虚拟机" ;;
                   aarch64_cortex-a53) NOTE="ImmortalWrt、OpenWrt mediatek-filogic" ;;
@@ -701,33 +903,54 @@ jobs:
                 esac
                 echo "### ${a}（${NOTE}）"
                 echo ""
-                echo "**国内加速（推荐，前缀 \`${MIRROR}/\`）**"
+                echo "**A · 标准前端 \`luci-app-mt5700\`**"
+                echo ""
+                echo "国内加速（推荐，前缀 \`${MIRROR}/\`）："
                 echo ""
                 echo '```sh'
-                emit_cmd "$MIRRORED" "$MAIN" "$I18N"
+                emit_cmd "$MIRRORED" "$MAIN" "$I18N" "mt5700"
                 echo '```'
                 echo ""
-                echo "**直连（不带前缀）**"
+                echo "直连（不带前缀）："
                 echo ""
                 echo '```sh'
-                emit_cmd "$RELEASE_URL" "$MAIN" "$I18N"
+                emit_cmd "$RELEASE_URL" "$MAIN" "$I18N" "mt5700"
+                echo '```'
+                echo ""
+                echo "**B · Deck 前端 \`luci-app-mt5700deck\`**"
+                echo ""
+                echo "国内加速（推荐，前缀 \`${MIRROR}/\`）："
+                echo ""
+                echo '```sh'
+                emit_cmd "$MIRRORED" "$DECK_MAIN" "$DECK_I18N" "mt5700deck"
+                echo '```'
+                echo ""
+                echo "直连（不带前缀）："
+                echo ""
+                echo '```sh'
+                emit_cmd "$RELEASE_URL" "$DECK_MAIN" "$DECK_I18N" "mt5700deck"
                 echo '```'
                 echo ""
               done
-              echo "> 以上两套命令效果相同，按网络情况任选一条；加速版只是把 GitHub 原始 URL 前置了 \`${MIRROR}/\`。"
+              echo "> A 与 B 二选一（同一设备不要都装）；每组的加速版与直连版效果相同。"
+              echo "> opkg 系统（OpenWrt 24.10 及更早）：把 \`.apk\` 换成 \`.ipk\`，命令改为 \`opkg install\`。"
               echo ""
               echo "### 全部软件包下载链接"
               echo ""
-              echo "每个架构都有 4 个包（主包 / 语言包 × apk / ipk），全部列出："
+              echo "每个架构都有 8 个包（2 个前端 × 主包 / 语言包 × apk / ipk），全部列出："
               echo ""
               echo "| 架构 | 包 | apk（加速 / 直连） | ipk（加速 / 直连） |"
               echo "|:--|:--|:--|:--|"
               for a in x86_64 aarch64_cortex-a53 aarch64_generic; do
-                for pair in "luci-app-mt5700:主包" "luci-i18n-mt5700:语言包"; do
+                for pair in \
+                  "luci-app-mt5700:标准主包" \
+                  "luci-i18n-mt5700-zh-cn:标准中文语言包" \
+                  "luci-app-mt5700deck:Deck 主包" \
+                  "luci-i18n-mt5700deck-zh-cn:Deck 中文语言包"; do
                   p="${pair%%:*}"
                   label="${pair##*:}"
-                  APK=$(find dist -maxdepth 1 -type f -name "${a}-${p}*.apk" -print -quit)
-                  IPK=$(find dist -maxdepth 1 -type f -name "${a}-${p}*.ipk" -print -quit)
+                  APK=$(find dist -maxdepth 1 -type f -name "${a}-${p}-*.apk" -print -quit)
+                  IPK=$(find dist -maxdepth 1 -type f -name "${a}-${p}_*.ipk" -print -quit)
                   acell="-"
                   icell="-"
                   [ -n "$APK" ] && acell="[加速](${MIRRORED}/${APK##*/}) · [直连](${RELEASE_URL}/${APK##*/})"
@@ -736,8 +959,7 @@ jobs:
                 done
               done
               echo ""
-              echo "另有 \`ARCH-GUIDE.txt\`（架构选择与报错对照）。"
-              echo "> opkg 系统（OpenWrt 24.10 及更早）：把 \`.apk\` 换成 \`.ipk\`，命令改为 \`opkg install\`。"
+              echo "另有 \`ARCH-GUIDE.txt\`（架构与前端选择指南、切换方法与报错对照）。"
               echo "> 只想先验证不安装：在 \`apk add\` 后加 \`--simulate\`。报错对照见资产 \`ARCH-GUIDE.txt\`。"
             } >> "$BODY"
           fi
@@ -765,8 +987,9 @@ jobs:
               echo "> | 来源分支 | \`${GITHUB_REF_NAME}\` |"
               echo "> | 来源提交 | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |"
               echo "> | 版本 | \`PKG_VERSION=${VER}\` / \`PKG_RELEASE=${PKG_REL}\` |"
+              echo "> | Deck 前端 | [\`${DECK_REPO}\`@\`${DECK_SHORT}\`](${DECK_URL}/commit/${DECK_SHA}) |"
               echo "> | 构建时间 | $(date -u '+%Y-%m-%d %H:%M UTC') |"
-              echo "> | 构建矩阵 | 3 架构 ×（apk · OpenWrt 25.12.5 / ipk · OpenWrt 24.10.8） |"
+              echo "> | 构建矩阵 | 3 架构 ×（apk · OpenWrt 25.12.5 / ipk · OpenWrt 24.10.8） × 标准 / Deck 双前端单包 |"
               echo ">"
               echo "> ⚠️ 装之前请先备份配置（\`sysupgrade -b\`）；测试版不建议直接覆盖在网设备。"
               echo "> 安装方式与正式版完全相同（见下方「安装」）。"
@@ -806,13 +1029,13 @@ jobs:
           # checkout preview-<sha> 拿到的就不是被构建的那份代码。正式版通道传的是
           # 已存在的 tag，gh 会忽略该参数，因此统一加没有副作用。
           FLAGS=(--repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}")
-          TITLE="mt5700d ${TAG}"
+          TITLE="mt5700d ${TAG} · 标准 + Deck 双前端单包"
           if [ "$PRERELEASE" = "true" ]; then
             FLAGS+=(--prerelease)
             # 标题承担「版本号」职责：tag 本身只是提交短 SHA，不含 PKG_VERSION，
             # 因此这里必须写清源码版本，否则测试包无法与 Makefile 对应。
             # 同时保留警示，Releases 列表页一眼能看出这是测试版。
-            TITLE="⚠️ 预览版 ${TAG}（源码 v${{ steps.ver.outputs.version }}-r${{ steps.ver.outputs.release }} · 仅供验证）"
+            TITLE="⚠️ 预览版 ${TAG}（源码 v${{ steps.ver.outputs.version }}-r${{ steps.ver.outputs.release }} · 双前端单包 · 仅供验证）"
           fi
           if [ -n "$BODY" ] && [ -s "$BODY" ]; then
             gh release create "$TAG" "${FILES[@]}" \

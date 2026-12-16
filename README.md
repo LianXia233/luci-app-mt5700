@@ -23,6 +23,7 @@
 
 <p align="center">
   <b>📦 单包融合交付</b>：集成 12 个原生 LuCI 现代化管理页面与高性能常驻后端 <code>/usr/bin/mt5700d</code><br>
+  同一 Release 提供 <b>标准前端</b> 与 <b>Deck 前端</b> 两个自带同一后端的单包（二选一安装）<br>
   涵盖全自动 NDIS 拨号对账 · 真实射频打分看板 · 全网扫频 · 智能锁频 · 聊天式短信中心 · 交互式 AT 终端
 </p>
 
@@ -121,27 +122,49 @@
 > [!WARNING]
 > 切勿使用 `apk --print-arch` 判定。该命令返回的是 apk 工具本身的编译预设值，包管理器实际依据的是 `/etc/apk/arch` 的首行输出。
 
-### 2. 软件包下载与安装
+### 2. 软件包下载与安装（两个前端单包，二选一）
 
-前往 [GitHub Releases](https://github.com/LianXia233/luci-app-mt5700/releases) 或 [CNB 镜像 Releases](https://cnb.cool/LianXia233/luci-app-mt5700/-/releases) 下载与架构匹配的安装包（主包 + 简体中文语言包）。每个 Release 同时附带 `SHA256SUMS`，建议先校验再安装：
+同一个 Release 为每个「架构 × 包格式」提供两个**自带同一套后端**的单包，只有 LuCI 前端不同：
+
+| 安装包 | LuCI 前端 | 菜单入口 | 前端来源 |
+|:---|:---|:---|:---|
+| `luci-app-mt5700` | 标准原生界面（12 页） | 移动网络 → 5G 模组管理 | 本仓库 `htdocs/` |
+| `luci-app-mt5700deck` | Deck 响应式界面 | MT5700 控制台 | [`LianXia233/luci-app-mt5700deck`](https://github.com/LianXia233/luci-app-mt5700deck) |
+
+两个包内嵌的后端逐字节相同：同一份 Rust 后端 `/usr/bin/mt5700d`，以及相同的 `/etc/init.d/mt5700d`、`/etc/uci-defaults/mt5700d`、hotplug 脚本、`/usr/share/rpcd/ucode/mt5700.uc` 与 `/etc/config/mt5700d`。**请只安装其中一个主包**（配各自的简体中文语言包）；两个都装会文件冲突，卸载其中一个也会带走共享的后端文件。
+
+前往 [GitHub Releases](https://github.com/LianXia233/luci-app-mt5700/releases) 或 [CNB 镜像 Releases](https://cnb.cool/LianXia233/luci-app-mt5700/releases) 下载与架构匹配的安装包，建议先按 `SHA256SUMS` 校验：
 
 ```sh
 # 下载主包、语言包与 SHA256SUMS 到同一目录后
-grep -E 'luci-app-mt5700|luci-i18n' SHA256SUMS | sha256sum -c -
+grep -E 'luci-app-mt5700|luci-app-mt5700deck|luci-i18n' SHA256SUMS | sha256sum -c -
 
 # -------------------------------------------------------------
 # 【OpenWrt 25.x / ImmortalWrt SNAPSHOT / iStoreOS 25.x (apk)】
 # -------------------------------------------------------------
+# A. 标准前端
 apk add --allow-untrusted \
   ./<ARCH>-luci-app-mt5700-*.apk \
   ./<ARCH>-luci-i18n-mt5700-zh-cn-*.apk
 
+# B. Deck 前端
+apk add --allow-untrusted \
+  ./<ARCH>-luci-app-mt5700deck-*.apk \
+  ./<ARCH>-luci-i18n-mt5700deck-zh-cn-*.apk
+
 # -------------------------------------------------------------
 # 【OpenWrt 24.10 / ImmortalWrt 24.10 (opkg)】
 # -------------------------------------------------------------
+# A. 标准前端
 opkg install ./<ARCH>-luci-app-mt5700_*_<ARCH>.ipk
 opkg install ./<ARCH>-luci-i18n-mt5700-zh-cn_*.ipk
+
+# B. Deck 前端
+opkg install ./<ARCH>-luci-app-mt5700deck_*_<ARCH>.ipk
+opkg install ./<ARCH>-luci-i18n-mt5700deck-zh-cn_*.ipk
 ```
+
+> 从标准前端切换到 Deck 前端（或反向）：先卸载当前主包与语言包（`apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn`，opkg 用 `opkg remove`），再安装另一个主包与语言包；`/etc/config/mt5700d` 配置会保留，切换前建议 `sysupgrade -b` 备份。完整对照与报错排查见 Release 资产 `ARCH-GUIDE.txt`。
 
 > 安装包未由 OpenWrt 官方密钥签名，`--allow-untrusted` 只跳过签名校验，不校验内容完整性；请以 `SHA256SUMS` 为准。
 
@@ -161,7 +184,7 @@ service mt5700d restart
 ubus call service list '{"name":"mt5700d"}'
 ```
 
-进入 LuCI 侧边栏：**移动网络** → **5G 模组管理**（访问地址：`/cgi-bin/luci/admin/modem/5g`），即可开始使用。
+进入 LuCI 侧边栏：标准前端为 **移动网络** → **5G 模组管理**（`/cgi-bin/luci/admin/modem/5g`）；Deck 前端为 **MT5700 控制台**（`/cgi-bin/luci/admin/mt5700deck`），即可开始使用。
 
 > **界面语言**：简体中文为源语言，随包提供 `luci-i18n-mt5700-zh-cn` 语言包。共享组件（页面标题、卡片、按钮、表单标签、空态、下拉选项）已统一经 `mt5700.js` 的 `tr()` 调用 LuCI `_()`；新增语言只需在 `po/<lang>/` 建同名 `.po`，无需改 12 个视图。`tests/i18n-test.js` 校验 po 集合、菜单标题与组件接入。
 

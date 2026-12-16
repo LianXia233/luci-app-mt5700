@@ -140,7 +140,7 @@ assert.match(workflow, /GITHUB_STEP_SUMMARY/);
 assert.match(workflow, /--version 0\.20\.2 cargo-deny/);
 assert.match(workflow, /--version 0\.9\.3 --features cli cargo-about/);
 assert.match(buildWorkflow, /license-report:/);
-assert.match(buildWorkflow, /needs: license-report/);
+assert.match(buildWorkflow, /needs:[^\n]*license-report/);
 assert.ok(buildWorkflow.includes('cargo deny check licenses'));
 assert.ok(buildWorkflow.includes('cargo deny check sources'));
 assert.ok(buildWorkflow.includes('cargo deny check bans'));

@@ -49,6 +49,14 @@
   `Makefile` 的 `PKG_VERSION` ＝ `compat.js` 的 `MT5700_UI_VERSION` ＝ `src/rust/Cargo.toml` 的 `version` ＝ `CHANGELOG.md` 新增版本小节 ＝ `docs/release-notes/v<版本>.md`；  
   同时同步文档徽标与下载入口 —— `README.md` 头部 Version 徽标、`docs/index.html` 的 `#navVersionBadge` / `#latestReleaseTag` 与四处 `releases/download/v<版本>/…` 下载链接。下载链接的资产命名以最近一次 Release 的实际产物为准（形如 `luci-app-mt5700_<版本>-r<PKG_RELEASE>_<架构>.ipk` / `luci-app-mt5700-<版本>-r<PKG_RELEASE>.apk`），不得沿用旧后缀。
 
+### 双前端单包与 CI 打包约定
+
+- **两个前端单包、同一后端**：`build-openwrt.yml` 每次构建同时产出 `luci-app-mt5700`（本仓库标准前端）与 `luci-app-mt5700deck`（[`LianXia233/luci-app-mt5700deck`](https://github.com/LianXia233/luci-app-mt5700deck) 的 Deck 前端），每包都自带完整后端（`/usr/bin/mt5700d`、`/etc/init.d/mt5700d`、`/etc/uci-defaults/mt5700d`、hotplug、`/usr/share/rpcd/ucode/mt5700.uc`、`/etc/config/mt5700d`）。两者**二选一安装**，不要同时安装。
+- **后端二进制单一来源**：Deck 变体包不重编 Rust，`sdk-build.sh` 直接从标准包安装树复制同一个 `mt5700d` 到 `package/luci-app-mt5700deck/root/usr/bin/mt5700d`，并比对两包安装树中的 sha256，不一致即失败。不要给 Deck 包单独加 `src/` 或改动这段注入逻辑。
+- **共享生命周期钩子**：两包共用根目录 `package-hooks.mk`（以 `$(PKG_NAME)` 参数化 conffiles/preinst/postinst/prerm/postrm），由各自 Makefile 在 `include luci.mk` 之前 include；修改钩子只改这一处。
+- **Deck 变体包组装**：模板在 `packaging/deck/Makefile.in` 与 `NOTICE.txt.in`，前端源码目录默认为 `<仓库>/deck-src`（可用 `MT5700_DECK_DIR` 覆盖），由 `resolve-deck` 解析固定 SHA 后 checkout；包版本跟随后端仓库根 `Makefile` 的 `PKG_VERSION`/`PKG_RELEASE`，不单独维护。Deck 前端仓库自身的 `dist/` 与独立 `Makefile` 不进入本构建。
+- **CI 门禁**：`build-openwrt.yml` 的架构闸门、产物校验与 Release 完整性校验都要求两种前端主包 + 两套中文语言包（`luci-i18n-mt5700-zh-cn`、`luci-i18n-mt5700deck-zh-cn`）齐全，且 `ARCH.txt` 记录 `DECK_COMMIT` 与 `BACKEND_SHA256`。改包名/命名规则时必须同步更新 `scripts/sdk-build.sh`、workflow 的 `find` 匹配模式与 Release 说明脚本，注意 `luci-app-mt5700-*` 与 `luci-app-mt5700deck-*` 的匹配边界。
+
 ### 全局组件的样式归属
 
 插件有三个样式文件，性质不同，**选错文件 = 只改到一部分页面**：

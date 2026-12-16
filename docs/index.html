@@ -618,17 +618,30 @@ OK</div>
             </div>
             <div>
               <div class="code-block-head">
-                <span>第 2 步：校验 SHA256 并覆盖安装（含简体中文语言包）</span>
-                <button type="button" class="copy-btn" data-clipboard="apk add --allow-untrusted ./*luci-app-mt5700-*.apk ./*luci-i18n-mt5700-zh-cn-*.apk">复制 apk 命令</button>
+                <span>第 2 步：校验 SHA256 并安装（标准前端 / Deck 前端 二选一）</span>
+                <button type="button" class="copy-btn" data-clipboard="apk add --allow-untrusted ./*luci-app-mt5700-*.apk ./*luci-i18n-mt5700-zh-cn-*.apk">复制标准前端 apk 命令</button>
               </div>
               <pre class="code-pre"><code># 校验下载完整性
-grep -E 'luci-app-mt5700|luci-i18n' SHA256SUMS | sha256sum -c -
+grep -E 'luci-app-mt5700|luci-app-mt5700deck|luci-i18n' SHA256SUMS | sha256sum -c -
 
-# OpenWrt 25.x / ImmortalWrt SNAPSHOT (apk)
+# 每个 Release 提供两个自带同一后端的单包，只有 LuCI 前端不同，请二选一安装：
+#   A 标准前端：luci-app-mt5700       + luci-i18n-mt5700-zh-cn（菜单：移动网络 → 5G 模组管理）
+#   B Deck 前端：luci-app-mt5700deck + luci-i18n-mt5700deck-zh-cn（菜单：MT5700 控制台）
+
+# OpenWrt 25.x / ImmortalWrt SNAPSHOT (apk) · A 标准前端
 apk add --allow-untrusted ./*luci-app-mt5700-*.apk ./*luci-i18n-mt5700-zh-cn-*.apk
 
-# OpenWrt 24.10 (opkg)
-opkg install ./*luci-app-mt5700_*.ipk ./*luci-i18n-mt5700-zh-cn_*.ipk</code></pre>
+# OpenWrt 25.x / ImmortalWrt SNAPSHOT (apk) · B Deck 前端
+apk add --allow-untrusted ./*luci-app-mt5700deck-*.apk ./*luci-i18n-mt5700deck-zh-cn-*.apk
+
+# OpenWrt 24.10 (opkg) · A 标准前端
+opkg install ./*luci-app-mt5700_*.ipk ./*luci-i18n-mt5700-zh-cn_*.ipk
+
+# OpenWrt 24.10 (opkg) · B Deck 前端
+opkg install ./*luci-app-mt5700deck_*.ipk ./*luci-i18n-mt5700deck-zh-cn_*.ipk
+
+# 切换前端：先卸载当前主包与语言包，再安装另一个主包与语言包
+# apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn   （opkg 用 opkg remove）</code></pre>
             </div>
           </div>
 
@@ -730,7 +743,7 @@ src-git mt5700 https://github.com/LianXia233/luci-app-mt5700.git
           </div>
 
           <div style="margin-top:16px;padding:12px 16px;border-radius:14px;background:var(--surface-subtle);border:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;color:var(--text-soft);">
-            <span>🇨🇳 随 Release 附带简体中文语言包 <code class="inline-code">luci-i18n-mt5700-zh-cn</code> 与 <code class="inline-code">SHA256SUMS</code></span>
+            <span>🇨🇳 随 Release 附带双前端单包（<code class="inline-code">luci-app-mt5700</code> / <code class="inline-code">luci-app-mt5700deck</code>，二选一）、各自的中文语言包与 <code class="inline-code">SHA256SUMS</code></span>
             <a href="https://cnb.cool/LianXia233/luci-app-mt5700" target="_blank" rel="noopener" style="color:var(--brand);font-weight:700;">国内加速：CNB 镜像仓库 &rarr;</a>
           </div>
         </div>

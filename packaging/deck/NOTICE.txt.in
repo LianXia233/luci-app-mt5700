@@ -1,0 +1,28 @@
+luci-app-mt5700deck 前端与后端来源说明
+======================================
+
+本包（luci-app-mt5700deck）是 luci-app-mt5700 的 Deck 前端变体单包：
+后端与标准前端包 luci-app-mt5700 完全相同，只有 LuCI 前端不同。
+两个包二选一安装，请勿同时安装 luci-app-mt5700 与 luci-app-mt5700deck。
+
+- 前端来源仓库：https://github.com/LianXia233/luci-app-mt5700deck
+- 前端提交：@DECK_COMMIT_FULL@（@DECK_COMMIT@）
+- 后端来源仓库：https://github.com/LianXia233/luci-app-mt5700（v@PKG_VERSION@-r@PKG_RELEASE@）
+- 后端二进制：/usr/bin/mt5700d（与同版本 luci-app-mt5700 包内文件逐字节相同）
+- 许可证：GPL-3.0-only（完整条款见本目录 LICENSE）
+
+包内后端文件（与 luci-app-mt5700 相同）：
+  /usr/bin/mt5700d
+  /etc/init.d/mt5700d
+  /etc/config/mt5700d
+  /etc/uci-defaults/mt5700d
+  /etc/hotplug.d/iface/99-mt5700d
+  /etc/hotplug.d/usb/99-mt5700d
+  /usr/share/rpcd/ucode/mt5700.uc
+
+包内前端文件（来自 luci-app-mt5700deck）：
+  /www/luci-static/resources/mt5700deck/*
+  /www/luci-static/resources/view/mt5700deck/*
+  /usr/share/luci/menu.d/luci-app-mt5700deck.json
+  /usr/share/rpcd/acl.d/luci-app-mt5700deck.json
+  /usr/lib/lua/luci/i18n/luci-app-mt5700deck.zh-cn.lmo（由语言包 luci-i18n-mt5700deck-zh-cn 安装）

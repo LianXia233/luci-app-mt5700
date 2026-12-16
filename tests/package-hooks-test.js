@@ -18,12 +18,22 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const makefile = fs.readFileSync(path.join(__dirname, '..', 'Makefile'), 'utf8');
+const root = path.join(__dirname, '..');
+const makefile = fs.readFileSync(path.join(root, 'Makefile'), 'utf8');
+const hooksFile = path.join(root, 'package-hooks.mk');
+const hooks = fs.readFileSync(hooksFile, 'utf8');
+const deckMakefile = fs.readFileSync(path.join(root, 'packaging', 'deck', 'Makefile.in'), 'utf8');
+
+/* 0. 钩子必须集中在一份共享文件里，标准包与 Deck 变体包都在 include luci.mk 之前引入。 */
+assert(/include \$\(CURDIR\)\/package-hooks\.mk/.test(makefile), 'Makefile 必须 include $(CURDIR)/package-hooks.mk');
+assert(/include \$\(CURDIR\)\/package-hooks\.mk/.test(deckMakefile), 'Deck 变体 Makefile 必须 include $(CURDIR)/package-hooks.mk');
+assert(makefile.indexOf('package-hooks.mk') < makefile.indexOf('feeds/luci/luci.mk'), 'Makefile 必须先 include 钩子再 include luci.mk');
+assert(deckMakefile.indexOf('package-hooks.mk') < deckMakefile.indexOf('feeds/luci/luci.mk'), 'Deck Makefile 必须先 include 钩子再 include luci.mk');
 
 function hook(name) {
-	const re = new RegExp('define Package/luci-app-mt5700/' + name + '\\n([\\s\\S]*?)\\nendef');
-	const m = re.exec(makefile);
-	assert(m, 'Makefile 缺少 ' + name + ' 定义');
+	const re = new RegExp('define Package/\\$\\(PKG_NAME\\)/' + name + '\\n([\\s\\S]*?)\\nendef');
+	const m = re.exec(hooks);
+	assert(m, 'package-hooks.mk 缺少 ' + name + ' 定义');
 	return m[1];
 }
 
