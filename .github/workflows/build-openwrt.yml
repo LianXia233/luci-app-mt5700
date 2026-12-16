@@ -852,8 +852,8 @@ jobs:
           fi
 
           if [ -s "$BODY" ]; then
-            # 自动生成「当前版本 + 当前架构 + 前端选择」的完整安装命令，URL 已经拼好可直接执行。
-            # 默认给国内加速地址（前缀 https://gh.acg2.mom/），并说明如何还原为直连。
+            # Release 正文只保留「全部软件包下载链接」表：安装命令、架构选择与切换说明
+            # 统一由资产 ARCH-GUIDE.txt 承载，避免 Release 页面重复冗长命令块。
             RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
             MIRROR="https://gh.acg2.mom"
             MIRRORED="${MIRROR}/${RELEASE_URL}"
@@ -861,151 +861,7 @@ jobs:
               echo ""
               echo "---"
               echo ""
-              echo "## 🎨 双前端单包：标准界面 / Deck 界面（二选一）"
-              echo ""
-              echo "同一个 Release 为每个「架构 × 包格式」同时提供两个**自带同一套后端**的单包，只有 LuCI 前端不同："
-              echo ""
-              echo "| 安装包 | LuCI 前端 | 菜单入口 | 说明 |"
-              echo "|:--|:--|:--|:--|"
-              echo "| \`luci-app-mt5700\` | 标准原生界面（12 页） | 移动网络 → 5G 模组管理 | 本仓库原有界面 |"
-              echo "| \`luci-app-mt5700deck\` | Deck 响应式界面 | MT5700 控制台 | 来自 [\`${DECK_REPO}\`](${DECK_URL}) @ [\`${DECK_SHORT}\`](${DECK_URL}/commit/${DECK_SHA}) |"
-              echo ""
-              echo "- **后端完全相同**：两个包都内嵌同一份 Rust 后端 \`/usr/bin/mt5700d\`（同一架构 + 同一包格式下逐字节一致，构建时已比对 sha256），并包含相同的 \`/etc/init.d/mt5700d\`、\`/etc/uci-defaults/mt5700d\`、hotplug、\`/usr/share/rpcd/ucode/mt5700.uc\` 与 \`/etc/config/mt5700d\`。"
-              echo "- **只是前端不同**：标准包的前端是 \`mt5700d/\` + \`view/mt5700d/\` + \`menu.d/luci-app-mt5700.json\` + \`acl.d/luci-app-mt5700.json\`；Deck 包换成 \`mt5700deck/\` + \`view/mt5700deck/\` + \`menu.d/luci-app-mt5700deck.json\` + \`acl.d/luci-app-mt5700deck.json\`。"
-              echo "- **二选一安装**：两个主包都带后端，请**只装其中一个**（搭配各自的 \`zh-cn\` 语言包）；不要同时安装，否则会文件冲突，卸载其中一个也会带走共享的后端文件。"
-              echo "- **切换前端**：先卸载当前主包再装另一个（例：\`apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn\` 后再装 Deck 包；opkg 用 \`opkg remove\`）。\`/etc/config/mt5700d\` 配置会保留，切换前建议 \`sysupgrade -b\` 备份。"
-              echo ""
-              echo "## 📦 安装（复制即用，${TAG}）"
-              echo ""
-              echo "**① 确认架构**（SSH 执行）："
-              echo ""
-              echo '```sh'
-              echo 'cat /etc/apk/arch 2>/dev/null || grep OPENWRT_ARCH /etc/openwrt_release'
-              echo '```'
-              echo ""
-              echo "| 架构输出 | 典型设备 |"
-              echo "|:--|:--|"
-              echo "| \`x86_64\` | x86 软路由 / 虚拟机 |"
-              echo "| \`aarch64_cortex-a53\` | ImmortalWrt、OpenWrt mediatek-filogic |"
-              echo "| \`aarch64_generic\` | iStoreOS 25.x、Arm SystemReady 等 |"
-              echo ""
-              echo "**② 选择前端（二选一）**：\`A · 标准前端\` 或 \`B · Deck 前端\`，两个包后端完全相同，只是 LuCI 界面不同（对照表见上）。"
-              echo ""
-              echo "**③ 复制命令安装**：对照上表确认架构（opkg 取输出中引号内的值）。每条命令已包含主包 + 简体中文语言包；同一架构只执行 A 或 B 其中一条命令，加速与直连二选一。\`.apk\` 适用于 OpenWrt 25.12+ / ImmortalWrt SNAPSHOT；OpenWrt 24.10 及更早请展开每个架构末尾的「ipk / opkg」。"
-              echo ""
-              # emit_cmd <apk|ipk> <base_url> <main> <i18n> <tmp_tag>
-              emit_cmd() {
-                pkgfmt="$1"; cbase="$2"; cmain="$3"; ci18n="$4"; ctag="$5"
-                if [ "$pkgfmt" = "ipk" ]; then
-                  echo "wget -O /tmp/${ctag}.ipk \"${cbase}/${cmain##*/}\" \\"
-                  if [ -n "$ci18n" ]; then
-                    echo "  && wget -O /tmp/${ctag}-i18n.ipk \"${cbase}/${ci18n##*/}\" \\"
-                    echo "  && opkg install /tmp/${ctag}.ipk /tmp/${ctag}-i18n.ipk"
-                  else
-                    echo "  && opkg install /tmp/${ctag}.ipk"
-                  fi
-                else
-                  echo "wget -O /tmp/${ctag}.apk \"${cbase}/${cmain##*/}\" \\"
-                  if [ -n "$ci18n" ]; then
-                    echo "  && wget -O /tmp/${ctag}-i18n.apk \"${cbase}/${ci18n##*/}\" \\"
-                    echo "  && apk add --allow-untrusted /tmp/${ctag}.apk /tmp/${ctag}-i18n.apk"
-                  else
-                    echo "  && apk add --allow-untrusted /tmp/${ctag}.apk"
-                  fi
-                fi
-              }
-              for a in x86_64 aarch64_cortex-a53 aarch64_generic; do
-                MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700-*.apk" -print -quit)
-                [ -n "$MAIN" ] || continue
-                I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700-zh-cn-*.apk" -print -quit)
-                DECK_MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700deck-*.apk" -print -quit)
-                DECK_I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700deck-zh-cn-*.apk" -print -quit)
-                IPK_MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700_*.ipk" -print -quit)
-                IPK_I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700-zh-cn_*.ipk" -print -quit)
-                DECK_IPK_MAIN=$(find dist -maxdepth 1 -type f -name "${a}-luci-app-mt5700deck_*.ipk" -print -quit)
-                DECK_IPK_I18N=$(find dist -maxdepth 1 -type f -name "${a}-luci-i18n-mt5700deck-zh-cn_*.ipk" -print -quit)
-                case "$a" in
-                  x86_64) NOTE="x86 软路由 / 虚拟机" ;;
-                  aarch64_cortex-a53) NOTE="ImmortalWrt、OpenWrt mediatek-filogic" ;;
-                  aarch64_generic) NOTE="iStoreOS 25.x、Arm SystemReady 等" ;;
-                  *) NOTE="" ;;
-                esac
-                echo "### ${a}（${NOTE}）"
-                echo ""
-                echo "**A · 标准前端** \`luci-app-mt5700\` · 菜单：移动网络 → 5G 模组管理"
-                echo ""
-                echo "国内加速（推荐）："
-                echo ""
-                echo '```sh'
-                emit_cmd apk "$MIRRORED" "$MAIN" "$I18N" "mt5700"
-                echo '```'
-                echo ""
-                echo "<details>"
-                echo "<summary>加速地址不可用？展开 GitHub 直连命令</summary>"
-                echo ""
-                echo '```sh'
-                emit_cmd apk "$RELEASE_URL" "$MAIN" "$I18N" "mt5700"
-                echo '```'
-                echo ""
-                echo "</details>"
-                echo ""
-                echo "**B · Deck 前端** \`luci-app-mt5700deck\` · 菜单：MT5700 控制台"
-                echo ""
-                echo "国内加速（推荐）："
-                echo ""
-                echo '```sh'
-                emit_cmd apk "$MIRRORED" "$DECK_MAIN" "$DECK_I18N" "mt5700deck"
-                echo '```'
-                echo ""
-                echo "<details>"
-                echo "<summary>加速地址不可用？展开 GitHub 直连命令</summary>"
-                echo ""
-                echo '```sh'
-                emit_cmd apk "$RELEASE_URL" "$DECK_MAIN" "$DECK_I18N" "mt5700deck"
-                echo '```'
-                echo ""
-                echo "</details>"
-                echo ""
-                if [ -n "$IPK_MAIN" ] && [ -n "$DECK_IPK_MAIN" ]; then
-                  echo "<details>"
-                  echo "<summary>OpenWrt 24.10 及更早（ipk / opkg）：展开 A / B 安装命令</summary>"
-                  echo ""
-                  echo "**A · 标准前端** \`luci-app-mt5700\`"
-                  echo ""
-                  echo "国内加速（推荐）："
-                  echo ""
-                  echo '```sh'
-                  emit_cmd ipk "$MIRRORED" "$IPK_MAIN" "$IPK_I18N" "mt5700"
-                  echo '```'
-                  echo ""
-                  echo "GitHub 直连："
-                  echo ""
-                  echo '```sh'
-                  emit_cmd ipk "$RELEASE_URL" "$IPK_MAIN" "$IPK_I18N" "mt5700"
-                  echo '```'
-                  echo ""
-                  echo "**B · Deck 前端** \`luci-app-mt5700deck\`"
-                  echo ""
-                  echo "国内加速（推荐）："
-                  echo ""
-                  echo '```sh'
-                  emit_cmd ipk "$MIRRORED" "$DECK_IPK_MAIN" "$DECK_IPK_I18N" "mt5700deck"
-                  echo '```'
-                  echo ""
-                  echo "GitHub 直连："
-                  echo ""
-                  echo '```sh'
-                  emit_cmd ipk "$RELEASE_URL" "$DECK_IPK_MAIN" "$DECK_IPK_I18N" "mt5700deck"
-                  echo '```'
-                  echo ""
-                  echo "</details>"
-                  echo ""
-                fi
-              done
-              echo "> 安装完成后刷新 LuCI（\`Ctrl + F5\`）即可看到对应菜单；切换前端请先卸载当前主包与语言包，再装另一个。"
-              echo "> 安装包未由 OpenWrt 官方签名，\`--allow-untrusted\` 仅跳过签名校验，请用资产 \`SHA256SUMS\` 核对完整性；想先验证不安装可在 \`apk add\` 后加 \`--simulate\`，报错排查见 \`ARCH-GUIDE.txt\`。"
-              echo ""
-              echo "### 全部软件包下载链接"
+              echo "## 全部软件包下载链接"
               echo ""
               echo "每个架构都有 8 个包（2 个前端 × 主包 / 语言包 × apk / ipk），全部列出："
               echo ""
@@ -1029,7 +885,7 @@ jobs:
                 done
               done
               echo ""
-              echo "> 架构选择、报错排查与切换步骤详见资产 \`ARCH-GUIDE.txt\`；下载完整性请核对 \`SHA256SUMS\`。"
+              echo "> 架构选择、安装命令、切换步骤与报错排查见资产 \`ARCH-GUIDE.txt\`；下载完整性请核对 \`SHA256SUMS\`。"
             } >> "$BODY"
           fi
 
