@@ -830,8 +830,10 @@ jobs:
             cp "$HANDWRITTEN" "$BODY"
           else
             SECTION=/tmp/changelog-section.md
+            # 标题可能是 "## v2.2.0 ..."，也可能带 emoji 前缀 "## 🚀 v2.2.0 · ..."；
+            # 只匹配版本号后紧跟行尾或 " ·" 的段首，避免把 "v1.30 – v1.31" 这类区间标题当成单版本。
             awk -v ver="$VER" '
-              $0 ~ "^## v" ver "($| )" { flag = 1; next }
+              $0 ~ "^## [^v]*v" ver "($| ·)" { flag = 1; next }
               flag && /^## / { exit }
               flag { print }
             ' CHANGELOG.md > "$SECTION"
