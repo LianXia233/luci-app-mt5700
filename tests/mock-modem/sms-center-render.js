@@ -118,22 +118,40 @@ Object.defineProperty(Node.prototype, 'innerHTML', {
  * （`mt5700-sms-shell`、`mt5700-sms-hero-compact`、`is-mobile-chat`）。
  * 桩缺了这一项，页面第一行就抛 TypeError —— 那是桩不够，不是视图有问题。
  */
-Node.prototype.classList = {
-	add: function () {
-		var cs = (this.className || '').split(/\s+/).filter(Boolean);
-		for (var i = 0; i < arguments.length; i++) {
-			if (cs.indexOf(arguments[i]) < 0) cs.push(arguments[i]);
+/*
+ * classList 必须按节点取用：`this` 若是共享的 classList 对象，`this.className`
+ * 根本不在它身上，add/remove/toggle 会静默改错地方或直接抛 TypeError。
+ * 用 getter 把每个节点的 classList 代理回节点自身的 className。
+ */
+Object.defineProperty(Node.prototype, 'classList', {
+	configurable: true,
+	get: function () {
+		var node = this;
+		if (!node._classList) {
+			node._classList = {
+				add: function () {
+					var cs = (node.className || '').split(/\s+/).filter(Boolean);
+					for (var i = 0; i < arguments.length; i++) {
+						if (cs.indexOf(arguments[i]) < 0) cs.push(arguments[i]);
+					}
+					node.className = cs.join(' ');
+				},
+				remove: function () {
+					var drop = Array.prototype.slice.call(arguments);
+					node.className = (node.className || '').split(/\s+/)
+						.filter(function (c) { return c && drop.indexOf(c) < 0; }).join(' ');
+				},
+				contains: function (c) { return (node.className || '').split(/\s+/).indexOf(c) >= 0; },
+				toggle: function (c, on) {
+					if (on === undefined) on = !this.contains(c);
+					if (on) this.add(c); else this.remove(c);
+					return !!on;
+				}
+			};
 		}
-		this.className = cs.join(' ');
-	},
-	remove: function () {
-		var drop = Array.prototype.slice.call(arguments);
-		this.className = (this.className || '').split(/\s+/)
-			.filter(function (c) { return c && drop.indexOf(c) < 0; }).join(' ');
-	},
-	contains: function (c) { return (this.className || '').split(/\s+/).indexOf(c) >= 0; },
-	toggle: function (c, on) { if (on) this.classList.add(c); else this.classList.remove(c); }
-};
+		return node._classList;
+	}
+});
 Node.prototype.appendChild = function (c) { c.parentNode = this; this.childNodes.push(c); return c; };
 Node.prototype.removeChild = function (c) {
 	const i = this.childNodes.indexOf(c);

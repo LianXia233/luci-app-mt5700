@@ -76,6 +76,56 @@ function smsAvatar(isSent, sizeCls) {
 	});
 }
 
+/*
+ * 内联 SVG 图标（24 视窗、跟随 currentColor）。
+ * 之前搜索框用「⌕」这类字符字形，不同手机 ROM 字体里大小/基线差异很大，
+ * 甚至缺字显示成方块；SVG 无论桌面还是移动端都一个样。
+ * 极简 DOM 桩（单元测试）没有 createElementNS，退回空占位节点即可。
+ */
+function smsSvg(cls, inner) {
+	if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
+		var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', cls);
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('fill', 'none');
+		svg.setAttribute('stroke', 'currentColor');
+		svg.setAttribute('stroke-width', '1.8');
+		svg.setAttribute('stroke-linecap', 'round');
+		svg.setAttribute('stroke-linejoin', 'round');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.innerHTML = inner;
+		return svg;
+	}
+	return smsEl('span', { 'class': cls, 'aria-hidden': 'true' }, '');
+}
+
+var SMS_ICON_SEARCH = '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>';
+var SMS_ICON_BACK = '<path d="M14.5 6l-6 6 6 6"/>';
+var SMS_ICON_CHAT = '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.4a.5.5 0 0 1-.8-.4V16H6.5A2.5 2.5 0 0 1 4 13.5z"/><path d="M8 9h8M8 12h5"/>';
+var SMS_ICON_INBOX = '<path d="M4 13l2.4-7.2A1.5 1.5 0 0 1 7.8 5h8.4a1.5 1.5 0 0 1 1.4.8L20 13v4.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><path d="M4 13h4.5l1 2h5l1-2H20"/>';
+
+/*
+ * 短信页专用空态：圆形图标底 + 主文案 + 说明 + 可选主按钮。
+ * 比通用 Mt5700.empty（紫字、无层级）更贴合本页蓝白配色，也更能说明「下一步做什么」。
+ * kind: 'chat'（右侧会话区）| 'list'（左侧会话列表）。
+ */
+function smsEmpty(kind, icon, title, desc, actionLabel, onAction) {
+	var box = smsEl('div', { 'class': 'mt5700-sms-empty mt5700-sms-empty-' + kind });
+	box.appendChild(smsEl('span', { 'class': 'mt5700-sms-empty-art' }, [
+		smsSvg('mt5700-sms-empty-icon', icon)
+	]));
+	box.appendChild(smsEl('div', { 'class': 'mt5700-sms-empty-title' }, title));
+	if (desc) {
+		box.appendChild(smsEl('div', { 'class': 'mt5700-sms-empty-desc' }, desc));
+	}
+	if (actionLabel) {
+		var btn = Mt5700.primaryButton(actionLabel, onAction);
+		btn.classList.add('mt5700-sms-empty-btn');
+		box.appendChild(btn);
+	}
+	return box;
+}
+
 /* 字节数人话化统一走 Mt5700d.formatFlow（rpc.js 单一来源），本页不再自留一份 */
 
 return L.view.extend({
@@ -95,8 +145,11 @@ return L.view.extend({
 		var body = page._body;
 
 		var state = {
-			contacts: [],        /* [{ number, lastMessage, lastTime, messages: [] }] */
+			contacts: [],        /* [{ key, number, lastMessage, lastTime, messages: [] }] */
 			selectedContact: '',
+			/* 当前选中会话的键：归一化号码，或解析失败分组的 '__parse_error__'。
+			 * selectedContact 为空时不能只靠它判断选中态 —— 解析失败分组的号码也是 ''。 */
+			selectedKey: '',
 			messages: [],        /* 当前联系人消息 */
 			storage: { used: 0, total: 0 },
 			/* 本地归档统计：{ totalBytes, maxBytes, conversations: [...] } */
@@ -139,6 +192,14 @@ return L.view.extend({
 			storageEl
 		]));
 
+		/* 存储占用细条：光看「49 / 300」不直观，加一条 3px 进度条一眼看出还剩多少余量 */
+		var storageBarFill = smsEl('i', { 'class': 'mt5700-sms-storagebar-fill' });
+		var storageBar = smsEl('div', {
+			'class': 'mt5700-sms-storagebar',
+			'aria-hidden': 'true'
+		}, [storageBarFill]);
+		side.appendChild(storageBar);
+
 		/*
 		 * 会话搜索：只过滤左侧列表，不改动后端请求 —— 列表仍是本次从模组读回的
 		 * 全量数据，关键字仅用于界面筛选（与「无缓存」约束一致）。
@@ -153,7 +214,7 @@ return L.view.extend({
 			renderContacts();
 		});
 		side.appendChild(smsEl('div', { 'class': 'mt5700-sms-search' }, [
-			smsEl('span', { 'aria-hidden': 'true' }, '⌕'),
+			smsSvg('mt5700-sms-search-icon', SMS_ICON_SEARCH),
 			searchInput
 		]));
 
@@ -186,7 +247,8 @@ return L.view.extend({
 
 		var sideFoot = smsEl('div', { 'class': 'mt5700-sms-side-foot' });
 
-		var newBtn = Mt5700.primaryButton('+ 新短信', function () {
+		/* 新建短信：侧栏按钮与右侧空态的主按钮共用同一入口 */
+		function composeNew() {
 			var promptMask = Ui.promptModal('新短信', [
 				{ key: 'number', label: '收件人号码', placeholder: '请输入 5-19 位手机号码' }
 			], function (values) {
@@ -205,7 +267,8 @@ return L.view.extend({
 			if (promptMask && promptMask.classList) {
 				promptMask.classList.add('mt5700-sms-prompt');
 			}
-		});
+		}
+		var newBtn = Mt5700.primaryButton('+ 新短信', composeNew);
 		sideFoot.appendChild(newBtn);
 
 		/*
@@ -230,31 +293,48 @@ return L.view.extend({
 			'class': 'mt5700-sms-back',
 			title: '返回会话列表',
 			'aria-label': '返回会话列表'
-		}, '‹');
+		});
+		backBtn.appendChild(smsSvg('mt5700-sms-back-icon', SMS_ICON_BACK));
 		backBtn.addEventListener('click', function () { showChat(false); });
 
 		var headAvatar = smsAvatar(false, 'mt5700-sms-avatar-md');
 		var chatTitle = smsEl('h2', {}, '请选择联系人');
 		var chatChannel = smsEl('span', { 'class': 'mt5700-sms-channel' }, [
 			smsEl('span', { 'class': 'mt5700-sms-dot online' }),
-			smsEl('span', {}, '短信')
+			smsEl('span', { 'class': 'mt5700-sms-channel-label' }, '短信')
 		]);
 		/*
 		 * 通道状态徽章（issue #23 改动点 6）：优先模式生效期间告诉用户
 		 * 「后台暂停、剩余 Ns」，其它页面的数据转圈时有明确原因可看。
 		 * 由 statusTicker 每秒驱动；续租成功会跳回 TTL——租约确实被延长，
 		 * 这样显示是诚实的，不是做假的平滑倒数。
+		 *
+		 * 长短两套文案交给 CSS 按屏宽切换：窄屏顶栏要和「刷新 / 批量删除」
+		 * 分同一行，整句放不下会把会话标题和「短信」挤成竖排。
 		 */
-		var channelStatus = smsEl('span', { 'class': 'mt5700-sms-channel-status' }, '');
+		var channelStatusLong = smsEl('span', { 'class': 'mt5700-sms-status-long' }, '');
+		var channelStatusShort = smsEl('span', { 'class': 'mt5700-sms-status-short' }, '');
+		var channelStatus = smsEl('span', { 'class': 'mt5700-sms-channel-status' }, [
+			channelStatusLong,
+			channelStatusShort
+		]);
+		channelStatus.hidden = true;
 		chatChannel.appendChild(channelStatus);
 		var lastRenewAt = 0;
 		function refreshChannelStatus() {
 			if (!sessionId) {
-				channelStatus.textContent = '';
+				channelStatusLong.textContent = '';
+				channelStatusShort.textContent = '';
+				channelStatus.hidden = true;
+				channelStatus.setAttribute('title', '');
 				return;
 			}
 			var left = Math.max(0, Math.ceil((SMS_SESSION_TTL_MS - (Date.now() - lastRenewAt)) / 1000));
-			channelStatus.textContent = '优先模式生效中 · 后台暂停（剩余 ' + left + 's）';
+			var full = '优先模式生效中 · 后台暂停（剩余 ' + left + 's）';
+			channelStatusLong.textContent = full;
+			channelStatusShort.textContent = '优先模式 · ' + left + 's';
+			channelStatus.hidden = false;
+			channelStatus.setAttribute('title', full);
 		}
 
 		var chatHead = smsEl('div', { 'class': 'mt5700-sms-chat-head' }, [
@@ -311,7 +391,13 @@ return L.view.extend({
 		}
 
 		function renderStorage() {
-			storageEl.textContent = '存储：' + state.storage.used + ' / ' + state.storage.total;
+			var used = Number(state.storage.used) || 0;
+			var total = Number(state.storage.total) || 0;
+			storageEl.textContent = '存储：' + used + ' / ' + total;
+			var pct = total > 0 ? Math.max(0, Math.min(100, Math.round(used / total * 100))) : 0;
+			storageBarFill.style.width = pct + '%';
+			storageBar.classList.toggle('is-mid', pct >= 60 && pct < 85);
+			storageBar.classList.toggle('is-high', pct >= 85);
 		}
 
 		function renderArchive() {
@@ -410,7 +496,7 @@ return L.view.extend({
 				return m.type === 'sent';
 			}
 			if (currentTab === 'unread') {
-				return m.type === 'received' && c.number !== state.selectedContact;
+				return m.type === 'received' && c.key !== state.selectedKey;
 			}
 			return true;
 		}
@@ -442,29 +528,42 @@ return L.view.extend({
 				return matchTab(c) && matchKeyword(c);
 			});
 			if (!shown.length) {
-				convList.appendChild(Mt5700.empty(
-					state.contacts.length ? '当前筛选下没有会话' : '暂无短信'));
+				var filtering = state.contacts.length > 0;
+				convList.appendChild(smsEmpty('list',
+					filtering ? SMS_ICON_SEARCH : SMS_ICON_INBOX,
+					filtering ? '没有匹配的会话' : '暂无短信',
+					filtering ? '换个关键词，或切回「全部」看看'
+						: '点击下方「+ 新短信」开始第一条对话'));
 				return;
 			}
 			shown.forEach(function (c) {
+				/*
+				 * 选中态按 key 判定：解析失败分组的号码是空串，
+				 * 老写法 `c.number === state.selectedContact` 在「什么都没选」时
+				 * 会把它误高亮成当前会话。
+				 */
+				var active = !!c.key && c.key === state.selectedKey;
 				var item = smsEl('button', {
 					type: 'button',
+					'title': c.number || '未知号码',
 					'class': 'mt5700-sms-conv'
-						+ (c.number === state.selectedContact ? ' active' : '')
+						+ (active ? ' active' : '')
+						+ (c.parseError ? ' is-error' : '')
 				});
 				item.appendChild(smsAvatar(false, 'mt5700-sms-avatar-lg'));
 
 				var copy = smsEl('span', { 'class': 'mt5700-sms-conv-copy' });
 				copy.appendChild(smsEl('span', { 'class': 'mt5700-sms-conv-name' },
 					c.number || '未知号码'));
-				copy.appendChild(smsEl('span', { 'class': 'mt5700-sms-conv-preview' },
-					c.lastMessage || ''));
+				copy.appendChild(smsEl('span', {
+					'class': 'mt5700-sms-conv-preview' + (c.parseError ? ' mt5700-is-error' : '')
+				}, c.lastMessage || ''));
 				item.appendChild(copy);
 
 				item.appendChild(smsEl('time', { 'class': 'mt5700-sms-conv-time' },
 					shortTime(c.lastTime)));
 
-				item.addEventListener('click', function () { selectContact(c.number); });
+				item.addEventListener('click', function () { selectContact(c.number, c.key); });
 				convList.appendChild(item);
 			});
 		}
@@ -669,14 +768,20 @@ return L.view.extend({
 		}
 
 		function renderConversation() {
-			chatTitle.textContent = state.selectedContact
-				? state.selectedContact : '请选择联系人';
+			var isParseError = state.selectedKey === '__parse_error__';
+			chatTitle.textContent = isParseError ? '未知号码'
+				: (state.selectedContact ? state.selectedContact : '请选择联系人');
 			msgArea.innerHTML = '';
 			var msgs = currentMessages();
 			if (!msgs.length) {
-				msgArea.appendChild(Mt5700.empty(
-					state.selectedContact ? '暂无消息，输入内容发送'
-						: '请选择左侧会话或新建短信'));
+				if (!state.selectedKey) {
+					msgArea.appendChild(smsEmpty('chat', SMS_ICON_CHAT,
+						'选择一个会话', '从左侧列表点选联系人，或新建一条短信开始对话',
+						'＋ 新建短信', composeNew));
+				} else {
+					msgArea.appendChild(smsEmpty('chat', SMS_ICON_CHAT,
+						'暂无消息', '在下方输入内容，发送第一条短信'));
+				}
 				return;
 			}
 			var ordered = conversationOrder(msgs);
@@ -892,6 +997,7 @@ return L.view.extend({
 				var key = num || '__parse_error__';
 				if (!map[key]) {
 					map[key] = {
+						key: key,
 						number: num,
 						lastMessage: msg.content,
 						lastTime: msg.time,
@@ -923,6 +1029,7 @@ return L.view.extend({
 					? (newest.error ? '短信解析失败：' + newest.error : (newest.content || ''))
 					: '';
 				c.lastTime = newest ? (newest.time || '') : '';
+				c.parseError = !!(newest && newest.error);
 				list2.push(c);
 			}
 			/*
@@ -937,6 +1044,7 @@ return L.view.extend({
 					continue;
 				}
 				list2.push({
+					key: an,
 					number: an,
 					lastMessage: arch[i].lastContent || '',
 					lastTime: '',
@@ -960,10 +1068,10 @@ return L.view.extend({
 				return 0;
 			});
 			state.contacts = list2;
-			if (state.selectedContact) {
+			if (state.selectedKey) {
 				var sel = null;
 				for (i = 0; i < list2.length; i++) {
-					if (normalizeNumber(list2[i].number) === normalizeNumber(state.selectedContact)) {
+					if (list2[i].key === state.selectedKey) {
 						sel = list2[i];
 						break;
 					}
@@ -973,7 +1081,7 @@ return L.view.extend({
 			renderContacts();
 			renderConversation();
 			/* 列表重读后归档缓存可能刚好被作废，这里补读一次，发出的气泡才不会闪没 */
-			if (state.selectedContact) {
+			if (state.selectedKey && state.selectedKey !== '__parse_error__') {
 				loadArchived(state.selectedContact).then(function (list) {
 					if (list.length) {
 						renderConversation();
@@ -982,11 +1090,13 @@ return L.view.extend({
 			}
 		}
 
-		function selectContact(num) {
+		function selectContact(num, key) {
+			var k = key || normalizeNumber(num) || '__parse_error__';
 			state.selectedContact = num;
+			state.selectedKey = k;
 			state.messages = [];
 			for (var i = 0; i < state.contacts.length; i++) {
-				if (normalizeNumber(state.contacts[i].number) === normalizeNumber(num)) {
+				if (state.contacts[i].key === k) {
 					state.messages = state.contacts[i].messages;
 					break;
 				}
@@ -995,12 +1105,16 @@ return L.view.extend({
 			renderConversation();
 			/* 窄屏下点进会话就切到聊天区（演示稿缺这一步，手机上切不回去） */
 			showChat(true);
+			/* 解析失败分组没有号码，既发不出去也没有归档可读 */
+			if (k === '__parse_error__') {
+				return;
+			}
 			/*
 			 * 归档读完再补渲染一次：先出模组消息，界面不会因为一次文件读取而空白。
-			 * 期间用户可能已经切到别的会话，回来时比对号码，别把 A 的归档画到 B 上。
+			 * 期间用户可能已经切到别的会话，回来时比对会话键，别把 A 的归档画到 B 上。
 			 */
 			loadArchived(num).then(function () {
-				if (normalizeNumber(state.selectedContact || '') === normalizeNumber(num)) {
+				if (state.selectedKey === k) {
 					renderConversation();
 				}
 			});
@@ -1711,6 +1825,37 @@ return L.view.extend({
 		};
 		document.addEventListener('visibilitychange', onVisibility);
 
+		/*
+		 * 主题通常把「重置 / 保存 / 保存并应用」操作条与右侧快捷工具条 fixed 悬浮在
+		 * 视口上，在短信页会直接盖住输入框与发送键。CSS 已用 body:has() 隐藏；
+		 * 这里再补一层 JS 兜底（不支持 :has 的老 WebView），离开本页时恢复原样。
+		 */
+		var hiddenChrome = [];
+		function hideThemeChrome() {
+			if (typeof document.querySelectorAll !== 'function') {
+				return;
+			}
+			var nodes = document.querySelectorAll('#floating-toolbar, .floating-toolbar, #cbi-page-actions, .cbi-page-actions, .cbi-page-actions-sticky');
+			for (var i = 0; i < nodes.length; i++) {
+				var n = nodes[i];
+				hiddenChrome.push({
+					node: n,
+					display: n.style.display,
+					priority: n.style.getPropertyPriority('display')
+				});
+				n.style.setProperty('display', 'none', 'important');
+			}
+		}
+		function restoreThemeChrome() {
+			for (var i = 0; i < hiddenChrome.length; i++) {
+				var it = hiddenChrome[i];
+				try {
+					it.node.style.setProperty('display', it.display || '', it.priority || '');
+				} catch (e) {}
+			}
+			hiddenChrome = [];
+		}
+
 		/* 离开本页（hash 路由切换）时退订推送、摘除全局监听并释放短信租约。
 		 * LuCI view 没有 dispose 钩子：原先写在 _dispose 里的清理从不执行，
 		 * 租约心跳会在切走后长期续命（压制后台巡检），监听器也随反复进出累积。 */
@@ -1719,6 +1864,7 @@ return L.view.extend({
 			document.removeEventListener('visibilitychange', onVisibility);
 			window.removeEventListener('resize', refit);
 			window.removeEventListener('orientationchange', refit);
+			restoreThemeChrome();
 			closeSession();
 		});
 
@@ -1781,6 +1927,7 @@ return L.view.extend({
 		/* ================= 初始化 ================= */
 
 		Ui.startup(body, function () {
+			hideThemeChrome();
 			openSession();
 			refreshAll();
 			scheduleFit();

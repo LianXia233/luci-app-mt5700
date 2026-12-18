@@ -147,8 +147,8 @@ check('桌面 / 平板 / 手机三档响应式',
 check('尊重减少动态效果偏好', /prefers-reduced-motion[\s\S]*?\.mt5700-cmd-quick/.test(mtCss));
 
 /* ---------- 6) 缓存版本戳与行尾 ---------- */
-check('MT5700_CSS_VERSION 递增到 2.46.12',
-	/MT5700_CSS_VERSION = '2\.46\.12'/.test(mtJs));
+check('MT5700_CSS_VERSION 递增到 2.46.13',
+	/MT5700_CSS_VERSION = '2\.46\.13'/.test(mtJs));
 check('已移除「已保存命令」卡片与 localStorage 依赖',
 	terminalJs.indexOf('已保存的命令') < 0
 	&& terminalJs.indexOf('savedAtCommands') < 0
