@@ -6,8 +6,8 @@
 *12 个原生 LuCI 高性能视图 + Rust / Tokio 常驻高并发后端 · 单包融合交付*
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.2.0-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-93%20Releases-16a34a?style=flat-square" alt="Total Versions" />
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.2.1-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-94%20Releases-16a34a?style=flat-square" alt="Total Versions" />
   <img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E5%91%A8%E6%9C%9F-70%20Days-0891b2?style=flat-square" alt="Timespan" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
 </p>
@@ -17,14 +17,15 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.2.0](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.2.0)（2026-12-15）**
+> **最新正式版：[v2.2.1](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.2.1)（2026-12-19）**
 >
-> **Rust 原生后端与外部 WebSocket RPC**：脚本与 RPC 核心全面迁移至 Rust/Tokio 常驻后端（rpcd ucode 进程内 ubus、无 TCP 8765 监听），新增可选的 `axum` 明文 WebSocket 服务（默认关闭，默认端口 6767，本机/局域网范围可选）与二进制 `Snapshot`/`Delta`/`rev` 状态同步；`ubus_auth_key` 与 `websocket_auth_key` 独立配置且支持随机生成；实机修复 USB 网卡识别与卸载后 rpcd 缓存问题。升级后请按 `Ctrl + F5` 强制刷新浏览器缓存。
+> **短信中心 UI 与移动端排版优化**：隐藏主题 fixed 底部操作条与悬浮工具条，解决桌面端输入框和发送键被压住的问题；手机端（≤600px）会话窗 `100vw` 满屏并适配安全区，重排顶栏徽章与返回/搜索图标，新增空态、存储占用条与夜间模式气泡对比度修复；`MT5700_CSS_VERSION` 2.46.12 → 2.46.13。升级后请按 `Ctrl + F5` 强制刷新浏览器缓存。
 
 ### 🧭 阶段速览与导航
 
 <div align="center">
 
+[🎨 v2.2.1 短信中心界面优化](#-v221--短信中心界面与移动端排版优化) &nbsp;•&nbsp;
 [🚀 v2.2 原生后端与外部 RPC](#-v22-原生后端与外部-rpc) &nbsp;•&nbsp;
 [🚀 v1.32 工程收口](#-v132-系列--工程化收口) &nbsp;•&nbsp;
 [🎨 v1.30–v1.31 双UI与审查](#-v130--v131--双-ui-模式与全量审查) &nbsp;•&nbsp;
@@ -51,6 +52,18 @@
 
 ---
 
+## 🎨 v2.2.1 · 短信中心界面与移动端排版优化
+
+> [!NOTE]
+> v2.2.1 为界面维护版本：集中修订短信中心在桌面、平板与手机端的排版、空态展示与夜间模式可读性，协议与后端行为不变。以下按日期倒序排列。
+
+| 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
+| :--- | :---: | :--- | :--- |
+| v2.2.1 | 2026-12-19 | `🎨 界面` | **短信中心 UI 与移动端排版优化**：① 桌面+手机一律隐藏主题 fixed 的「重置 / 保存 / 保存并应用」操作条与右侧悬浮工具条（此前桌面上直接压住输入框与发送键，发送键被完全盖住），CSS `body:has()` 之外补 JS 兜底并在离开时恢复；② ≤600px 用 `100vw` 负边距越过主题 maincontent 留白让会话窗真正满屏，≤820px 去掉 `.mt5700-app` 外套内边距，输入区/底部按钮补 `safe-area-inset-bottom`；③ 会话顶栏重排：标题/通道/状态徽章可收缩省略，徽章改长短两套文案按屏宽切换（窄屏显示「优先模式 · Ns」），返回键与搜索图标改内联 SVG，修复 360–390px 下「短信」被挤成竖排、徽章与「刷新 / 批量删除」重叠；④ 新增短信页专用空态（圆形图标底 + 主副文案 + 「＋ 新建短信」主按钮）、存储占用细条、会话激活左指示条、解析失败预览预警色；⑤ 修复解析失败会话（号码为空）在未选中时被误高亮为当前会话、点开后标题仍显示「请选择联系人」的问题（改为按 `selectedKey` 判定）；⑥ 修复夜间模式发出气泡时间戳（深灰字压蓝底）读不清、发出气泡改为渐变蓝并提升时间/删除键对比度；`MT5700_CSS_VERSION` 2.46.12 → 2.46.13，同步 `usage-source-test.js` / `terminal-command-test.js` 基线，并修正 `sms-center-render.js` 的 `classList` 桩（此前 add/remove/toggle 改错对象） |
+| v2.2.1 | 2026-12-19 | `🎨 界面` `🔧 工程` | **版本号提升与发版**：版本 2.2.0 → 2.2.1（`Makefile` `PKG_VERSION`、`compat.js` `MT5700_UI_VERSION`、`Cargo.toml` / `Cargo.lock`、`README` / `CHANGELOG` 徽章、`docs/index.html` 下载矩阵与 `docs/assets/app.js` 轮播文案同步），`tests/usage-source-test.js` 版本戳断言同步；新增 `docs/release-notes/v2.2.1.md` 发版说明；推送 `v2.2.1` 标签触发 `build-openwrt.yml` 正式版云编译 |
+
+---
+
 ## 🚀 v2.2.0 · Rust 原生后端与外部 WebSocket RPC
 
 > [!NOTE]
@@ -58,7 +71,6 @@
 
 | 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
 | :--- | :---: | :--- | :--- |
-| v2.2.0 | 2026-12-19 | `🎨 界面` | **短信中心 UI 与移动端排版优化**：① 桌面+手机一律隐藏主题 fixed 的「重置 / 保存 / 保存并应用」操作条与右侧悬浮工具条（此前桌面上直接压住输入框与发送键，发送键被完全盖住），CSS `body:has()` 之外补 JS 兜底并在离开时恢复；② ≤600px 用 `100vw` 负边距越过主题 maincontent 留白让会话窗真正满屏，≤820px 去掉 `.mt5700-app` 外套内边距，输入区/底部按钮补 `safe-area-inset-bottom`；③ 会话顶栏重排：标题/通道/状态徽章可收缩省略，徽章改长短两套文案按屏宽切换（窄屏显示「优先模式 · Ns」），返回键与搜索图标改内联 SVG，修复 360–390px 下「短信」被挤成竖排、徽章与「刷新 / 批量删除」重叠；④ 新增短信页专用空态（圆形图标底 + 主副文案 + 「＋ 新建短信」主按钮）、存储占用细条、会话激活左指示条、解析失败预览预警色；⑤ 修复解析失败会话（号码为空）在未选中时被误高亮为当前会话、点开后标题仍显示「请选择联系人」的问题（改为按 `selectedKey` 判定）；⑥ 修复夜间模式发出气泡时间戳（深灰字压蓝底）读不清、发出气泡改为渐变蓝并提升时间/删除键对比度；`MT5700_CSS_VERSION` 2.46.12 → 2.46.13，同步 `usage-source-test.js` / `terminal-command-test.js` 基线，并修正 `sms-center-render.js` 的 `classList` 桩（此前 add/remove/toggle 改错对象） |
 | v2.2.0 | 2026-12-16 | `🔧 工程` | **Release 正文精简为「全部软件包下载链接」表**：按维护者要求，自动生成部分只保留 3 架构 × 8 包下载表及 `ARCH-GUIDE.txt` / `SHA256SUMS` 指引，移除「双前端单包」「安装（复制即用）」章节、A/B 命令块与折叠的 apk/ipk 命令；安装命令与切换步骤统一见资产 `ARCH-GUIDE.txt`，并同步 `docs/release-notes/v2.2.0.md` 中的引导句。**验证**：本地按正式资产列表模拟生成正文 72 行；`v2.2.0` Release 正文已更新（72 行、26 资产不变）。 |
 | v2.2.0 | 2026-12-16 | `🔧 工程` | **Release「安装（复制即用）」文案优化**：`build-openwrt.yml` 的发布说明生成段改为三步引导（① 一条命令确认架构并附输出对照表 → ② 说明 A 标准 / B Deck 前端二选一 → ③ 按架构复制命令）；每个架构只露出 A/B 两段国内加速 apk 命令，GitHub 直连命令折叠进 `<details>`；每个架构末尾新增 ipk / opkg 折叠块，提供标准 / Deck 两套可直接复制的 `wget` + `opkg install` 命令（修正原先仅提示「把 .apk 换成 .ipk」但 URL 与包名格式不同的误导）；页脚补充安装后刷新 LuCI、签名提示与 `SHA256SUMS`/`ARCH-GUIDE.txt` 指引，并去掉重复的 `--simulate` 说明。同步重建 `v2.2.0` Release 正文（资产保持 26 个不变）。**验证**：`bash -n` 发布说明脚本通过；本地按正式资产列表模拟生成的正文与手写摘要逐行一致（前 52 行），`v2.2.0` Release 更新后 363 行、26 资产，`Checks` 全绿。 |
 | v2.2.0 | 2026-12-16 | `🔧 工程` | **CI 双前端单包发布（标准前端 / Deck 前端）**：① `build-openwrt.yml` 新增 `resolve-deck` 作业，把 `LianXia233/luci-app-mt5700deck` 引用解析为固定提交 SHA（默认 `master`，`workflow_dispatch` 新增 `deck_ref` 输入），6 个矩阵 job 检出同一份前端源码到 `deck-src/`。② `scripts/sdk-build.sh` 在单次构建内先编标准包 `luci-app-mt5700`，从安装树（`.pkgdir`/ipkg）取出 `usr/bin/mt5700d` 注入 Deck 变体包 `luci-app-mt5700deck`（版本跟随后端 2.2.0-r1，前端取 deck 仓库 `htdocs/po/menu.d/acl.d`，后端取本仓库 etc/rpcd ucode/许可证），并强制比对两个包安装树内 `mt5700d` 的 sha256；`package-hooks.mk` 抽取两包共用的 conffiles/preinst/postinst/prerm/postrm；`packaging/deck/Makefile.in` 与来源说明 `DECK-FRONTEND-NOTICE.txt` 模板化生成。③ 产物白名单、架构闸门、Release 完整性门禁扩展为 12 个主包（3 架构 × apk/ipk × 双前端）+ 两套中文语言包；Release 说明与 `ARCH-GUIDE.txt` 增加双前端对照表、A/B 两套安装命令、切换步骤与「只装一个」警示。④ 同步 README、`docs/index.html`、`docs/release-notes/v2.2.0.md`、AGENTS。**验证**：`Checks` run `49731796522`（main `89b9310`）静态检查/单元测试/Rust/mock e2e/许可证审计全绿；`build-openwrt.yml` preview run `49731715262`（`0099203`）6 个矩阵构建 + 统一发布全 success，产出 26 个资产（12 个主包 + 12 个语言包 + `ARCH-GUIDE.txt` + `SHA256SUMS`），当次 resolve-deck 固定 Deck 前端为 `LianXia233/luci-app-mt5700deck@6442b9a`；随后 stable run `49733073309`（`5fc0fa4`）解析到 deck `master` 新提交 `1b421e4` 并成功重建正式版 `v2.2.0`（26 个资产、latest，Release 正文与 `ARCH-GUIDE.txt` 同步更新）；抽检 x86_64 与 aarch64_cortex-a53 的 ipk：`luci-app-mt5700` / `luci-app-mt5700deck` 内 `usr/bin/mt5700d` sha256 逐字节一致（x86_64 `919c27a7…`、aarch64_cortex-a53 `7b9e2dee…`），`Depends` 均为 `libc, ubus, netifd, firewall4, ucode-mod-ubus, ucode-mod-uci` 且不依赖另一前端主包，`conffiles`（`/etc/config/mt5700d`）与 postinst/preinst/prerm/postrm 脚本齐全、服务脚本权限 0755；apk 同组合后端 sha 一致（x86_64 `2f81fe83…`，3884752 B）。同步修复 Release 说明在预览 tag 下无法匹配带 emoji 的 CHANGELOG 标题（`## 🚀 v2.2.0 · …`）导致正文回退为空的问题。 |
