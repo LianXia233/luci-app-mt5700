@@ -3,7 +3,7 @@
  * 核心脚本权限与可执行属性回归测试（零依赖）
  *
  * 目的：防范跨平台提交（特别是 Windows 环境下编辑）导致核心服务脚本、
- * uci-defaults 首次配置、热插拔处理、构建入口、测试 harness 与 on-uplink 脚本
+ * uci-defaults 首次配置、热插拔处理、构建入口与测试 harness
  * 丢失 100755 可执行权限位，进而导致下游 OpenWrt CI 构建或真实设备运行报
  * Permission denied；同时拦截 BOM / 前导空白顶掉 `#!` 与 CRLF 污染。
  *

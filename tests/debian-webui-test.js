@@ -19,7 +19,7 @@ function walk(dir, rel) {
 	}
 	return out.sort();
 }
-for (const rel of ['at-webserver', 'view/at-webserver']) {
+for (const rel of ['mt5700d', 'view/mt5700d']) {
 	const a = path.join(root, 'htdocs/luci-static/resources', rel);
 	const b = path.join(webui, 'luci-static/resources', rel);
 	const fa = walk(a, ''), fb = walk(b, '');
@@ -28,15 +28,18 @@ for (const rel of ['at-webserver', 'view/at-webserver']) {
 }
 const shim = fs.readFileSync(path.join(webui, 'luci.js'), 'utf8');
 assert.match(shim, /window\._ = function/, '垫片必须提供 _()');
-assert.match(shim, /UCI_KEY_MAP/, '垫片必须把 websocket_* 映射到 Debian http_* 键');
+assert.doesNotMatch(shim, /UCI_KEY_MAP/, 'v2.2.1 起 websocket_auth_key 属于外部 WS RPC，不得再映射到 HTTP auth_key');
+assert.match(shim, /\/api\/net\/interfaces/, '垫片必须通过 /api/net/interfaces 提供 network 接口列表');
+assert.match(shim, /netIfaces/, 'uci.sections(\'network\',\'interface\') 必须由接口列表合成');
 assert.match(shim, /return \(result == null\) \? expect\[''\] : result/, 'expect { "": ... } 必须返回整个结果');
 assert.match(shim, /sections: function/, '垫片必须提供 uci.sections');
 const app = fs.readFileSync(path.join(webui, 'app.js'), 'utf8');
-for (const m of ['config-common','config-drawer','config-connection','config-network','config-notify','config-templates']) {
-	assert.ok(app.includes("'at-webserver/" + m + "'"), '加载顺序缺少 ' + m);
+for (const m of ['config-common','config-drawer','config-connection','config-network','config-notify','config-templates','qqqbind']) {
+	assert.ok(app.includes("'mt5700d/" + m + "'"), '加载顺序缺少 ' + m);
 }
-assert.match(app, /RESOURCE_VERSION = '1\.32\.13'/, '资源版本戳需同步 1.32.13');
+assert.match(app, /RESOURCE_VERSION = '2\.2\.1'/, '资源版本戳需同步 2.2.1');
 assert.match(app, /replace\(\/\[\^A-Za-z0-9_\$\]\/g, '_'\)/, '模块别名校验必须清洗连字符');
 const idx = fs.readFileSync(path.join(webui, 'index.html'), 'utf8');
-assert.match(idx, /mt5700\.css\?v=1\.32\.13/, 'index.html 需带 CSS 版本戳');
+assert.match(idx, /mt5700\.css\?v=2\.2\.1/, 'index.html 需带 CSS 版本戳');
+assert.ok(idx.includes('/luci-static/resources/mt5700d/at.css'), 'index.html 资源目录应为 mt5700d');
 console.log('Debian WebUI 同步检查通过：资源与 htdocs 一致，独立外壳能力齐备。');

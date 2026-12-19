@@ -1,5 +1,8 @@
 #!/bin/sh
-# 在 openwrt/sdk 容器内构建 luci-app-mt5700 + at-webserver-rust（Rust 后端）
+# 在 openwrt/sdk 容器内构建双前端单包：
+#   ① luci-app-mt5700      —— 本仓库标准 LuCI 前端 + Rust 后端 mt5700d
+#   ② luci-app-mt5700deck  —— luci-app-mt5700deck 仓库的 Deck 前端 + 同一个 mt5700d 二进制
+# 两个包都是自带后端的单包，只有 LuCI 前端不同，Release 里二选一安装。
 #
 # 用法: sdk-build.sh <EXPECTED_ARCH> <RUST_TRIPLE> <VER> [TARGET_DIR]
 #   EXPECTED_ARCH  矩阵登记的 ARCH_PACKAGES（如 aarch64_cortex-a53 / aarch64_generic）
@@ -7,6 +10,10 @@
 #   RUST_TRIPLE    Rust musl 目标三元组（x86_64-unknown-linux-musl ...）
 #   VER            OpenWrt 版本（25.12.5 / 24.10.8 ...），仅决定 SDK 回退下载路径
 #   TARGET_DIR     OpenWrt target/subtarget（x86/64、mediatek/filogic、armsr/armv8 ...），仅用于回退下载
+#
+# 可选环境变量:
+#   MT5700_DECK_DIR  Deck 前端源码目录（默认 <仓库>/deck-src；CI 由 actions/checkout 检出）
+#   DECK_COMMIT      Deck 前端完整提交 SHA（缺省时从 MT5700_DECK_DIR/.git 读取）
 #
 # 架构由谁决定：ARCH_PACKAGES = <ARCH>[_<CPU_TYPE>]，未定义 CPU_TYPE 时为 <ARCH>_generic。
 # 同一颗 Cortex-A53，在 CPU_TYPE=cortex-a53 的 target 上是 aarch64_cortex-a53，
@@ -123,7 +130,14 @@ SDK_DIR=""
 
 if phase_run build; then
   echo "==> 【构建执行 1/5】定位 OpenWrt SDK"
-  if [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
+  # 本地（无 /builder）预解压 SDK 时用 MT5700_SDK_DIR 指过去；CI 容器仍走 /builder，
+  # 不受影响。路径必须同时有 feeds.conf.default 与 Makefile，避免指到半份目录。
+  if [ -n "${MT5700_SDK_DIR:-}" ]; then
+    [ -f "$MT5700_SDK_DIR/feeds.conf.default" ] && [ -f "$MT5700_SDK_DIR/Makefile" ] \
+      || { echo "ERROR: MT5700_SDK_DIR=$MT5700_SDK_DIR 不是有效 SDK 根目录"; exit 1; }
+    SDK_DIR="$MT5700_SDK_DIR"
+    echo "==> 使用外部指定 SDK: $SDK_DIR"
+  elif [ -f /builder/feeds.conf.default ] && [ -f /builder/Makefile ]; then
     # 官方 openwrt/sdk 镜像把 SDK 直接解压在 /builder
     SDK_DIR=/builder
     echo "==> 使用镜像自带 SDK: $SDK_DIR"
@@ -281,19 +295,97 @@ if [ "$PHASE" = "deps" ]; then
 fi
 
 if phase_run build; then
-# ---------- 4) 把仓库包放入 buildroot package/ ----------
-echo "==> 【构建执行 2/5】放入软件包源码到 buildroot"
-# 单包结构：src/Makefile 让 luci.mk 在编译 LuCI 包时顺带编译 Rust 后端，
-# 并把 at-webserver-rust 二进制装进同一个包，不再有独立的 at-webserver-rust 包。
+# ---------- 4) 把两个前端变体的包源码放入 buildroot package/ ----------
+echo "==> 【构建执行 2/5】放入软件包源码到 buildroot（标准前端 + Deck 前端）"
+# 单次构建产出两个"后端相同、前端不同"的单包：
+#   ① luci-app-mt5700      —— 本仓库标准前端 + Rust 后端（src/Makefile 编译 mt5700d 并装进同包）
+#   ② luci-app-mt5700deck  —— luci-app-mt5700deck 仓库的 Deck 前端 + 上面编出的同一份 mt5700d
+# ②的后端二进制不在构建时重编，而是直接从①的安装树复制，保证两个包的后端逐字节相同。
+# 4.1 标准前端包
 rm -rf package/luci-app-mt5700
 mkdir -p package/luci-app-mt5700
-cp -r "$WORK_DIR"/Makefile "$WORK_DIR"/htdocs "$WORK_DIR"/po "$WORK_DIR"/root "$WORK_DIR"/src package/luci-app-mt5700/
-# 确保 init.d / uci-defaults / hotplug / libexec 可执行（cp -r 在部分环境可能丢 +x）
-chmod 0755 package/luci-app-mt5700/root/etc/init.d/at-webserver
-chmod 0755 package/luci-app-mt5700/root/etc/uci-defaults/at-webserver
-chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/iface/99-at-webserver
-chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/usb/99-at-webserver
-chmod 0755 package/luci-app-mt5700/root/usr/libexec/at-webserver/on-uplink.sh
+# 用 tar 管道拷贝并排除 src/rust/target：本地/CNB 工作区里那份 cargo 产物常是
+# 数 GB、十几万文件，cp -r 进来后 buildroot 的 package hash（find|xargs|mkhash）
+# 会卡在百万级文件上，表现为 make 长时间无输出而非报错。CI 全新 clone 没这个目录，
+# 一旦有人在挂载工作区里跑过 cargo 就会踩到，必须显式排除。
+tar -C "$WORK_DIR" -cf - \
+	--exclude='src/rust/target' --exclude='src/rust/target/*' \
+	Makefile package-hooks.mk htdocs po root src | tar -C package/luci-app-mt5700 -xf -
+if [ -d package/luci-app-mt5700/src/rust/target ]; then
+	echo "ERROR: 拷贝未排除 src/rust/target（会拖垮 buildroot 的包 hash）"
+	exit 1
+fi
+# 确保 init.d / uci-defaults / hotplug / libexec 可执行（拷贝可能丢 +x）
+chmod 0755 package/luci-app-mt5700/root/etc/init.d/mt5700d
+chmod 0755 package/luci-app-mt5700/root/etc/uci-defaults/mt5700d
+chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/iface/99-mt5700d
+chmod 0755 package/luci-app-mt5700/root/etc/hotplug.d/usb/99-mt5700d
+
+# 4.2 Deck 前端包骨架：前端取自 luci-app-mt5700deck 仓库，后端取自本仓库，
+#     二进制在标准包编译完成后注入（见 6.3）。版本号跟随后端仓库根 Makefile。
+DECK_DIR="${MT5700_DECK_DIR:-$WORK_DIR/deck-src}"
+if [ ! -f "$DECK_DIR/Makefile" ] || [ ! -d "$DECK_DIR/htdocs" ] \
+	|| [ ! -f "$DECK_DIR/po/zh_Hans/luci-app-mt5700deck.po" ] \
+	|| [ ! -f "$DECK_DIR/root/usr/share/luci/menu.d/luci-app-mt5700deck.json" ] \
+	|| [ ! -f "$DECK_DIR/root/usr/share/rpcd/acl.d/luci-app-mt5700deck.json" ]; then
+	echo "ERROR: 未找到完整的 luci-app-mt5700deck 前端源码（DECK_DIR=$DECK_DIR）"
+	echo "        CI 由 actions/checkout 检出到 \$GITHUB_WORKSPACE/deck-src；"
+	echo "        本地请先: git clone https://github.com/LianXia233/luci-app-mt5700deck.git deck-src"
+	echo "        或用 MT5700_DECK_DIR=/path/to/luci-app-mt5700deck 指定源码目录"
+	exit 1
+fi
+SRC_PKG_VERSION=$(sed -n 's/^PKG_VERSION:=//p' "$WORK_DIR/Makefile" | head -1 | tr -d '[:space:]')
+SRC_PKG_RELEASE=$(sed -n 's/^PKG_RELEASE:=//p' "$WORK_DIR/Makefile" | head -1 | tr -d '[:space:]')
+[ -n "$SRC_PKG_VERSION" ] && [ -n "$SRC_PKG_RELEASE" ] || {
+	echo "ERROR: 无法从 $WORK_DIR/Makefile 读取 PKG_VERSION / PKG_RELEASE"
+	exit 1
+}
+DECK_SHA_FULL="${DECK_COMMIT:-}"
+if [ -z "$DECK_SHA_FULL" ]; then
+	DECK_SHA_FULL=$(git -c safe.directory='*' -C "$DECK_DIR" rev-parse HEAD 2>/dev/null || true)
+fi
+[ -n "$DECK_SHA_FULL" ] || {
+	echo "ERROR: 无法确定 Deck 前端提交 SHA（设置 DECK_COMMIT 或保留 $DECK_DIR/.git）"
+	exit 1
+}
+DECK_SHA_SHORT=$(printf '%s' "$DECK_SHA_FULL" | cut -c1-7)
+
+DECK_PKG=package/luci-app-mt5700deck
+rm -rf "$DECK_PKG"
+mkdir -p "$DECK_PKG/root/usr/share/luci/menu.d" \
+	"$DECK_PKG/root/usr/share/rpcd/acl.d" \
+	"$DECK_PKG/root/usr/share/licenses/luci-app-mt5700"
+cp -R "$DECK_DIR/htdocs" "$DECK_PKG/htdocs"
+cp -R "$DECK_DIR/po" "$DECK_PKG/po"
+cp "$DECK_DIR/root/usr/share/luci/menu.d/luci-app-mt5700deck.json" "$DECK_PKG/root/usr/share/luci/menu.d/"
+cp "$DECK_DIR/root/usr/share/rpcd/acl.d/luci-app-mt5700deck.json" "$DECK_PKG/root/usr/share/rpcd/acl.d/"
+cp "$WORK_DIR/package-hooks.mk" "$DECK_PKG/package-hooks.mk"
+# 后端负载：与标准包同源（etc 服务脚本/默认配置 + rpcd ucode + 许可证），
+# 刻意不复制 root/usr/share/luci/menu.d/luci-app-mt5700.json 与
+# root/usr/share/rpcd/acl.d/luci-app-mt5700.json —— 那两份属于标准前端。
+cp -R "$WORK_DIR/root/etc" "$DECK_PKG/root/etc"
+mkdir -p "$DECK_PKG/root/usr/share/rpcd/ucode"
+cp "$WORK_DIR/root/usr/share/rpcd/ucode/mt5700.uc" "$DECK_PKG/root/usr/share/rpcd/ucode/"
+cp -R "$WORK_DIR/root/usr/share/licenses/luci-app-mt5700/." "$DECK_PKG/root/usr/share/licenses/luci-app-mt5700/"
+chmod 0755 "$DECK_PKG/root/etc/init.d/mt5700d"
+chmod 0755 "$DECK_PKG/root/etc/uci-defaults/mt5700d"
+chmod 0755 "$DECK_PKG/root/etc/hotplug.d/iface/99-mt5700d"
+chmod 0755 "$DECK_PKG/root/etc/hotplug.d/usb/99-mt5700d"
+sed -e "s/@PKG_VERSION@/${SRC_PKG_VERSION}/g" \
+	-e "s/@PKG_RELEASE@/${SRC_PKG_RELEASE}/g" \
+	-e "s/@DECK_COMMIT@/${DECK_SHA_SHORT}/g" \
+	"$WORK_DIR/packaging/deck/Makefile.in" > "$DECK_PKG/Makefile"
+sed -e "s/@DECK_COMMIT_FULL@/${DECK_SHA_FULL}/g" \
+	-e "s/@DECK_COMMIT@/${DECK_SHA_SHORT}/g" \
+	-e "s/@PKG_VERSION@/${SRC_PKG_VERSION}/g" \
+	-e "s/@PKG_RELEASE@/${SRC_PKG_RELEASE}/g" \
+	"$WORK_DIR/packaging/deck/NOTICE.txt.in" > "$DECK_PKG/root/usr/share/licenses/luci-app-mt5700/DECK-FRONTEND-NOTICE.txt"
+if grep -q '@[A-Z_]*@' "$DECK_PKG/Makefile" "$DECK_PKG/root/usr/share/licenses/luci-app-mt5700/DECK-FRONTEND-NOTICE.txt"; then
+	echo "ERROR: Deck 模板仍有未替换的 @...@ 占位符"
+	exit 1
+fi
+echo "==> Deck 前端包骨架就绪：$DECK_DIR @ ${DECK_SHA_SHORT}（包版本跟随后端 $SRC_PKG_VERSION-r$SRC_PKG_RELEASE，待注入后端二进制）"
+ls -la "$DECK_PKG"
 
 echo "==> 【构建执行 3/5】初始化 luci feeds"
 # ---------- 5) feeds（确保 luci feed 的 luci.mk 可用；只更新 luci，避免多 feed 元数据重复导致递归依赖） ----------
@@ -311,13 +403,12 @@ rm -rf tmp
 # 关键：显式选中包。SDK 的 defconfig 不会自动选中后复制到 package/ 的包，
 # 未选中时 `make package/<pkg>/compile` 只打印 "Nothing to be done" 并返回 0，
 # 于是包被静默跳过（v1.0.0 Release 就因此只发出 LuCI 前端包，缺失后端）。
+# 两个前端单包与其中文语言包共 4 个包，一次 defconfig 全部选中。
 touch .config
-for p in luci-app-mt5700; do
+for p in luci-app-mt5700 luci-app-mt5700deck luci-i18n-mt5700-zh-cn luci-i18n-mt5700deck-zh-cn; do
 	grep -v "^CONFIG_PACKAGE_${p}=" .config > .config.new || true
 	mv .config.new .config
 	echo "CONFIG_PACKAGE_${p}=m" >> .config
-	# 中文语言包与主包一起发布；po/ 已随源码复制进 package 目录。
-	echo "CONFIG_PACKAGE_luci-i18n-mt5700-zh-cn=m" >> .config
 done
 
 # 关闭前端 JS 压缩：CONFIG_LUCI_JSMIN 控制 luci.mk 安装阶段的 jsmin 处理，
@@ -348,29 +439,33 @@ fi
 echo "==> package 目录："
 ls -d package/* 2>/dev/null || true
 echo "==> 选中状态："
-grep -E '^CONFIG_PACKAGE_(luci-app-mt5700|luci-i18n-mt5700-zh-cn)=' .config || true
+grep -E '^CONFIG_PACKAGE_(luci-app-mt5700|luci-app-mt5700deck|luci-i18n-mt5700-zh-cn|luci-i18n-mt5700deck-zh-cn)=' .config || true
 echo "==> packageinfo 中的本项目包："
-grep -cE '^(Source-)?Package: luci-app-mt5700$' tmp/.packageinfo 2>/dev/null || true
+grep -cE '^(Source-)?Package: luci-app-mt5700(deck)?$' tmp/.packageinfo 2>/dev/null || true
 # 未选中必须立刻失败，绝不能静默产出空包集合
-grep -qE '^CONFIG_PACKAGE_luci-app-mt5700=[my]$' .config \
-	|| { echo "ERROR: luci-app-mt5700 未被 .config 选中"; exit 1; }
+for p in luci-app-mt5700 luci-app-mt5700deck luci-i18n-mt5700-zh-cn luci-i18n-mt5700deck-zh-cn; do
+	grep -qE "^CONFIG_PACKAGE_${p}=[my]$" .config \
+		|| { echo "ERROR: ${p} 未被 .config 选中"; grep -E "CONFIG_PACKAGE_(luci-app-mt5700|luci-i18n-mt5700)" .config || true; exit 1; }
+done
 
 # RUST_TRIPLE 传给 src/Makefile（子 make 拿不到顶层 ARCH 映射时用得上）
 export RUST_TRIPLE
 
-echo "==> 编译单包（LuCI 前端 + Rust 后端，target=$RUST_TRIPLE arch=$ARCH_PKGS）"
+echo "==> 编译标准前端单包（luci-app-mt5700：标准 LuCI 前端 + Rust 后端，target=$RUST_TRIPLE arch=$ARCH_PKGS）"
 make package/luci-app-mt5700/compile V=s
 
 # 校验后端二进制确实被打包进主包（.pkgdir 是最终进包目录）。
 # 注意：LuCI 编译完成后会清理 build_dir 下的 src/ 源码目录（含 cargo target），
-# 所以不能找 src/target/.../release/at-webserver，改找 .pkgdir 里的安装文件
-# at-webserver-rust（这正是 install 步骤 cp 的产物，也对应包内路径 usr/bin/at-webserver-rust）。
+# 所以不能找 src/target/.../release/mt5700d，改找 .pkgdir 里的安装文件
+# mt5700d（这正是 install 步骤 cp 的产物，也对应包内路径 usr/bin/mt5700d）。
 BIN_PATH=""
-BIN_PATH=$(find build_dir -type f -name 'at-webserver-rust' -print -quit 2>/dev/null)
+# 必须限定 usr/bin/mt5700d：包里的 UCI 默认配置也叫 mt5700d（etc/config/mt5700d），
+# 只按文件名找会先命中那份文本文件，后面的 ELF 架构核对必然误判为「宿主架构兜底」。
+BIN_PATH=$(find build_dir -type f -path '*/usr/bin/mt5700d' -print -quit 2>/dev/null)
 [ -n "$BIN_PATH" ] || {
-	echo "ERROR: 未找到打包产物 at-webserver-rust"
-	echo "--- 全盘搜索 at-webserver* ---"
-	find build_dir -name 'at-webserver*' 2>/dev/null | head -10
+	echo "ERROR: 未找到打包产物 mt5700d"
+	echo "--- 全盘搜索 mt5700d* ---"
+	find build_dir -name 'mt5700d*' 2>/dev/null | head -10
 	echo "--- .pkgdir usr/bin ---"
 	ls -la build_dir/target-*_musl/luci-app-mt5700/.pkgdir/*/usr/bin/ 2>/dev/null | head -10
 	exit 1
@@ -399,13 +494,53 @@ if [ -n "$EXPECT_ELF" ] && command -v file >/dev/null 2>&1; then
 	fi
 fi
 
+# ---------- 6.3) 注入同一份后端二进制并编译 Deck 前端单包 ----------
+MAIN_BIN_SHA=$(sha256sum "$BIN_PATH" | awk '{print $1}')
+MAIN_BIN_SIZE=$(wc -c < "$BIN_PATH")
+echo "==> 标准包后端二进制: sha256=${MAIN_BIN_SHA} (${MAIN_BIN_SIZE} bytes)"
+DECK_BIN_STAGE="$DECK_PKG/root/usr/bin/mt5700d"
+mkdir -p "$(dirname "$DECK_BIN_STAGE")"
+cp "$BIN_PATH" "$DECK_BIN_STAGE"
+chmod 0755 "$DECK_BIN_STAGE"
+[ "$(sha256sum "$DECK_BIN_STAGE" | awk '{print $1}')" = "$MAIN_BIN_SHA" ] \
+	|| { echo "ERROR: 注入 Deck 包的后端二进制与标准包不一致"; exit 1; }
+
+echo "==> 编译 Deck 前端单包（luci-app-mt5700deck：Deck 前端 + 同一后端二进制）"
+make "package/luci-app-mt5700deck/clean" V=s >/dev/null 2>&1 || true
+make "package/luci-app-mt5700deck/compile" V=s
+
+# 后端一致性硬闸门：Deck 包安装树里的 /usr/bin/mt5700d 必须与标准包逐字节相同。
+DECK_BIN_PATH=""
+DECK_BIN_PATH=$(find build_dir -type f -path '*/luci-app-mt5700deck/ipkg-*/*/usr/bin/mt5700d' -print -quit 2>/dev/null || true)
+if [ -z "$DECK_BIN_PATH" ]; then
+	DECK_BIN_PATH=$(find build_dir -type f -path '*/luci-app-mt5700deck/.pkgdir/*/usr/bin/mt5700d' -print -quit 2>/dev/null || true)
+fi
+if [ -z "$DECK_BIN_PATH" ]; then
+	DECK_BIN_PATH=$(find build_dir -type f -path '*/luci-app-mt5700deck/*/usr/bin/mt5700d' ! -path '*/root/usr/bin/mt5700d' -print -quit 2>/dev/null || true)
+fi
+[ -n "$DECK_BIN_PATH" ] || {
+	echo "ERROR: 未找到 Deck 包的安装树后端二进制 usr/bin/mt5700d"
+	find build_dir -path '*luci-app-mt5700deck*' -name 'mt5700d' 2>/dev/null | head -20
+	exit 1
+}
+DECK_BIN_SHA=$(sha256sum "$DECK_BIN_PATH" | awk '{print $1}')
+echo "==> Deck 包后端产物: $DECK_BIN_PATH"
+echo "==> Deck 包后端 sha256=${DECK_BIN_SHA}"
+if [ "$DECK_BIN_SHA" != "$MAIN_BIN_SHA" ]; then
+	echo "ERROR: Deck 包与标准包的后端二进制不一致（backend mismatch）"
+	exit 1
+fi
+echo "==> 后端一致性核对通过：两个单包内嵌的 /usr/bin/mt5700d 逐字节相同"
+
 echo "==> 【构建执行 5/5】收集与校验产物"
 # ---------- 7) 收集产物到 $OUT_DIR/<真实架构>/（白名单：只收本项目包）----------
 # 系统库（libc/libgcc1/libstdcpp6/libatomic1/libquadmath1/libpthread/librt 等）由 opkg/apk
 # 在安装时按依赖自动解决，不应出现在 Release 资产里。
+# 注意 luci-app-mt5700* 同时覆盖标准包与 Deck 包（luci-app-mt5700deck），
+# i18n 语言包则必须把两套前缀都列上（luci-i18n-mt5700* 不含 luci-i18n-mt5700deck*）。
 mkdir -p "$OUT_DIR/${ARCH_PKGS}"
 find bin -type f \( -name '*.apk' -o -name '*.ipk' \) \
-	\( -name 'luci-app-mt5700*' -o -name 'luci-i18n-mt5700*' \) \
+	\( -name 'luci-app-mt5700*' -o -name 'luci-i18n-mt5700*' -o -name 'luci-i18n-mt5700deck*' \) \
 	-exec cp {} "$OUT_DIR/${ARCH_PKGS}/" \;
 echo "==> 产物（仅本项目包）："
 ls -la "$OUT_DIR/${ARCH_PKGS}/"
@@ -424,54 +559,59 @@ TARGET_SUBTARGET=${TGT_SUB:-unknown}
 OPENWRT_VER=${VER}
 RUST_TRIPLE=${RUST_TRIPLE}
 APK_TOOLS=${APK_VER:-none}
+PKG_VERSION=${SRC_PKG_VERSION}
+PKG_RELEASE=${SRC_PKG_RELEASE}
+DECK_REPO=https://github.com/LianXia233/luci-app-mt5700deck
+DECK_COMMIT=${DECK_SHA_SHORT}
+DECK_COMMIT_FULL=${DECK_SHA_FULL}
+BACKEND_SHA256=${MAIN_BIN_SHA}
+BACKEND_SIZE=${MAIN_BIN_SIZE}
 EOF
 cat "$OUT_DIR/${ARCH_PKGS}/ARCH.txt"
 
-# 产物完整性闸门：缺任一必需包就让构建失败，避免再次发布不可安装的 Release
-for p in luci-app-mt5700; do
-	if [ -z "$(find "$OUT_DIR/${ARCH_PKGS}" -type f -name "${p}*" -print -quit)" ]; then
+# 产物完整性闸门：标准前端包、Deck 前端包及两者的中文语言包缺一不可。
+# 命名对照：
+#   apk: luci-app-mt5700-<ver>-r<rel>.apk / luci-app-mt5700deck-<ver>-r<rel>.apk
+#   ipk: luci-app-mt5700_<ver>-r<rel>_<arch>.ipk / luci-app-mt5700deck_...
+for p in luci-app-mt5700 luci-app-mt5700deck luci-i18n-mt5700-zh-cn luci-i18n-mt5700deck-zh-cn; do
+	if [ -z "$(find "$OUT_DIR/${ARCH_PKGS}" -maxdepth 1 -type f \( -name "${p}-*.apk" -o -name "${p}_*.ipk" \) -print -quit)" ]; then
 		echo "ERROR: $OUT_DIR/${ARCH_PKGS} 缺少 ${p} 包产物（arch=${ARCH_PKGS}）"
+		ls -la "$OUT_DIR/${ARCH_PKGS}"
 		exit 1
 	fi
 done
 
 # 单包必须内含后端二进制。
 # OpenWrt 24.10+ .apk 不是标准 tar.gz（file 显示 data），不能用 tar 列目录。
-# 校验策略：ipk 用 tar 列文件；apk 用「安装树 + 包体体积」判定。
-PKG_FILE=$(find "$OUT_DIR/${ARCH_PKGS}" -type f -name 'luci-app-mt5700*' -print -quit)
-[ -n "$PKG_FILE" ] || { echo "ERROR: 未找到 luci-app-mt5700 主包"; exit 1; }
-PKG_SZ=$(wc -c < "$PKG_FILE")
-echo "==> 校验主包: $(basename "$PKG_FILE") (${PKG_SZ} bytes)"
-
-STAGE_BIN=$(find build_dir -type f -path '*/luci-app-mt5700/ipkg-*/luci-app-mt5700/usr/bin/at-webserver-rust' -print -quit 2>/dev/null)
-if [ -n "$STAGE_BIN" ]; then
-	echo "==> 安装树已含后端: $STAGE_BIN ($(wc -c < "$STAGE_BIN") bytes)"
-fi
-
-case "$PKG_FILE" in
-	*.ipk)
-		if tar -xzOf "$PKG_FILE" ./data.tar.gz 2>/dev/null | tar -tzf - 2>/dev/null | grep -qE '(^|/)usr/bin/at-webserver-rust$'; then
-			echo "==> 已确认 ipk 内含 usr/bin/at-webserver-rust"
-		elif [ -n "$STAGE_BIN" ] && [ "$PKG_SZ" -gt 500000 ]; then
-			echo "==> ipk 列表未列出但安装树含后端且包体 ${PKG_SZ}B，判定通过"
-		else
-			echo "ERROR: ipk 缺少 at-webserver-rust"
-			exit 1
-		fi
-		;;
-	*.apk)
-		# 纯前端约 100-200KB；含 Rust musl 后端约 1MB+
-		if [ -n "$STAGE_BIN" ] && [ "$PKG_SZ" -gt 500000 ]; then
-			echo "==> apk 安装树含后端且包体 ${PKG_SZ}B，判定为前后端一体单包"
-		elif [ "$PKG_SZ" -gt 500000 ]; then
-			echo "==> apk 包体 ${PKG_SZ}B（未找到安装树路径，按体积判定通过）"
-		else
-			echo "ERROR: apk 过小 (${PKG_SZ}B) 或安装树缺后端，疑似只有前端"
-			exit 1
-		fi
-		;;
-esac
-echo "==> SDK 构建完成（arch=${ARCH_PKGS}）"
+# 校验策略：ipk 用 tar 列文件；apk 用「安装树（前面已做过逐字节比对）+ 包体体积」判定。
+for p in luci-app-mt5700 luci-app-mt5700deck; do
+	PKG_FILE=$(find "$OUT_DIR/${ARCH_PKGS}" -maxdepth 1 -type f \( -name "${p}-*.apk" -o -name "${p}_*.ipk" \) -print -quit)
+	[ -n "$PKG_FILE" ] || { echo "ERROR: 未找到 ${p} 主包"; exit 1; }
+	PKG_SZ=$(wc -c < "$PKG_FILE")
+	echo "==> 校验主包 $(basename "$PKG_FILE") (${PKG_SZ} bytes)"
+	case "$PKG_FILE" in
+		*.ipk)
+			if tar -xzOf "$PKG_FILE" ./data.tar.gz 2>/dev/null | tar -tzf - 2>/dev/null | grep -qE '(^|/)usr/bin/mt5700d$'; then
+				echo "==> 已确认 ipk 内含 usr/bin/mt5700d"
+			elif [ "$PKG_SZ" -gt 500000 ]; then
+				echo "==> ipk 压缩包列表未命中，但包体 ${PKG_SZ}B 且安装树已校验，判定通过"
+			else
+				echo "ERROR: ${p} ipk 缺少 mt5700d"
+				exit 1
+			fi
+			;;
+		*.apk)
+			# 纯前端约 100-200KB；含 Rust musl 后端约 1MB+
+			if [ "$PKG_SZ" -gt 500000 ]; then
+				echo "==> apk 包体 ${PKG_SZ}B，判定为前后端一体单包"
+			else
+				echo "ERROR: ${p} apk 过小 (${PKG_SZ}B)，疑似只有前端"
+				exit 1
+			fi
+			;;
+	esac
+done
+echo "==> SDK 构建完成（arch=${ARCH_PKGS}，标准 + Deck 双前端单包，后端相同）"
 
 echo "==> 【构建执行】阶段完成（arch=${ARCH_PKGS}）"
 fi

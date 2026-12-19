@@ -31,8 +31,10 @@
 # 不含：tests/iface/ 的执行（依赖目标设备环境）。其入口脚本仍受门禁约束：
 #      权限位与登记完整性由 static-check 第 5 项校验；Shebang / LF / BOM 由
 #      tests/script-mode-test.js 校验（static-check 不做 Shebang 判定）。
-#      tests/mock-modem/uci 是指向 mock-uci 的符号链接（120000），由
-#      run-e2e.sh 运行时重建，不纳入 100755 清单。
+#      tests/mock-modem/mock-uci 是 e2e 的配置夹具；后端已改为纯 Rust 读取 UCI，
+#      run-e2e.sh 在运行时把它的输出转成真实配置文件并用 MT5700_UCI_DIR 注入，
+#      另落一份 system 时区夹具覆盖 localtime 的原生 UCI 读取，
+#      不再向 PATH 放假的 `uci` 可执行文件。
 #
 # 本工作流只读仓库，不需要 contents: write；与构建工作流互不干扰。
 #
@@ -56,7 +58,7 @@
 #      辅助模块（如 exec-mode.js），不匹配 *-test.js，不会被直接执行。
 #
 #   4) 作者署名约定：`LianXia233` 是本项目指定的作者署名标识。
-#      · 页面 `admin/modem/5g/config`（视图 view/at-webserver/service.js）底部的
+#      · 页面 `admin/modem/5g/config`（视图 view/mt5700d/service.js）底部的
 #        署名「© 2026 LianXia233 · 开发与维护」、许可证标识
 #        「GPL-3.0-only」及其 GitHub 链接
 #        https://github.com/LianXia233/luci-app-mt5700 属于明确要求保留的页面元素；
@@ -147,8 +149,10 @@ jobs:
               *.sh) files+=("$f"); continue ;;
             esac
             first=$(head -n 1 "$f" 2>/dev/null || true)
+            # init.d 的 shebang 是 `#!/bin/sh /etc/rc.common`（带参数），
+            # 旧模式 '#!'*'/sh' 要求整行以 /sh 结尾，会把它漏掉。
             case "$first" in
-              '#!'*'/sh'|'#!'*'/ash') files+=("$f") ;;
+              '#!'*'/sh'|'#!'*'/sh '*|'#!'*'/ash'|'#!'*'/ash '*) files+=("$f") ;;
             esac
           done < <(git ls-files)
           echo "共 ${#files[@]} 个 Shell 脚本"
@@ -175,7 +179,12 @@ jobs:
           done
 
   rust-unit:
-    name: Rust 单元测试与 Clippy
+    # 作业显示名 = 分支保护要求的必需检查 context。main 的 required status checks 是
+    # 「静态检查与单元测试」「Rust 单元测试」，此前这里叫「Rust 单元测试与 Clippy」，
+    # 名字对不上 → 必需检查永远不出现，PR 恒为 blocked，四项 CI 全绿也合不了。
+    # 以后想在这个名字里加词，先改分支保护的要求名，再改这里，别只改一边。
+    # Clippy 仍在本作业内执行（见下方「Clippy」步骤），名字短不代表不带它。
+    name: Rust 单元测试
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

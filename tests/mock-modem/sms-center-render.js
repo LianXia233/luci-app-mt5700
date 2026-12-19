@@ -54,7 +54,7 @@ function check(name, actual, expected) {
 /* ==================== 1. 装载 parse.js（剥 LuCI 语法糖） ==================== */
 
 function loadParse(ls) {
-	const src = fs.readFileSync(path.join(RES, 'at-webserver/parse.js'), 'utf8');
+	const src = fs.readFileSync(path.join(RES, 'mt5700d/parse.js'), 'utf8');
 	let code = src.replace("'require baseclass';", '');
 	const tail = code.indexOf('var ParseClass = L.Class.extend(Parse);');
 	if (tail < 0) throw new Error('parse.js 尾部包装未找到，剥离逻辑需要更新');
@@ -118,22 +118,40 @@ Object.defineProperty(Node.prototype, 'innerHTML', {
  * （`mt5700-sms-shell`、`mt5700-sms-hero-compact`、`is-mobile-chat`）。
  * 桩缺了这一项，页面第一行就抛 TypeError —— 那是桩不够，不是视图有问题。
  */
-Node.prototype.classList = {
-	add: function () {
-		var cs = (this.className || '').split(/\s+/).filter(Boolean);
-		for (var i = 0; i < arguments.length; i++) {
-			if (cs.indexOf(arguments[i]) < 0) cs.push(arguments[i]);
+/*
+ * classList 必须按节点取用：`this` 若是共享的 classList 对象，`this.className`
+ * 根本不在它身上，add/remove/toggle 会静默改错地方或直接抛 TypeError。
+ * 用 getter 把每个节点的 classList 代理回节点自身的 className。
+ */
+Object.defineProperty(Node.prototype, 'classList', {
+	configurable: true,
+	get: function () {
+		var node = this;
+		if (!node._classList) {
+			node._classList = {
+				add: function () {
+					var cs = (node.className || '').split(/\s+/).filter(Boolean);
+					for (var i = 0; i < arguments.length; i++) {
+						if (cs.indexOf(arguments[i]) < 0) cs.push(arguments[i]);
+					}
+					node.className = cs.join(' ');
+				},
+				remove: function () {
+					var drop = Array.prototype.slice.call(arguments);
+					node.className = (node.className || '').split(/\s+/)
+						.filter(function (c) { return c && drop.indexOf(c) < 0; }).join(' ');
+				},
+				contains: function (c) { return (node.className || '').split(/\s+/).indexOf(c) >= 0; },
+				toggle: function (c, on) {
+					if (on === undefined) on = !this.contains(c);
+					if (on) this.add(c); else this.remove(c);
+					return !!on;
+				}
+			};
 		}
-		this.className = cs.join(' ');
-	},
-	remove: function () {
-		var drop = Array.prototype.slice.call(arguments);
-		this.className = (this.className || '').split(/\s+/)
-			.filter(function (c) { return c && drop.indexOf(c) < 0; }).join(' ');
-	},
-	contains: function (c) { return (this.className || '').split(/\s+/).indexOf(c) >= 0; },
-	toggle: function (c, on) { if (on) this.classList.add(c); else this.classList.remove(c); }
-};
+		return node._classList;
+	}
+});
 Node.prototype.appendChild = function (c) { c.parentNode = this; this.childNodes.push(c); return c; };
 Node.prototype.removeChild = function (c) {
 	const i = this.childNodes.indexOf(c);
@@ -215,7 +233,7 @@ const pduList = fixtures.buildConversations();
 const cmgl = fixtures.cmglText(pduList);
 
 function loadView(Parse, ls, opts) {
-	const src = fs.readFileSync(path.join(RES, 'view/at-webserver/sms_center.js'), 'utf8');
+	const src = fs.readFileSync(path.join(RES, 'view/mt5700d/sms_center.js'), 'utf8');
 	/* 去掉 LuCI 的 `'require x/y';` 头部与 'use strict'，剩下就是标准 JS */
 	const body = src
 		.replace(/^'require [^']*';\s*$/gm, '')
@@ -274,6 +292,9 @@ function loadView(Parse, ls, opts) {
 			root.className = 'mt5700-page';
 			root._body = new Node('div');
 			root._hero = new Node('div');
+			/* 真实 Mt5700.page() 会挂 _heroArgs（见 mt5700.js），视图据此压 compact hero。
+			 * 桩缺它会让 sms_center.js 第一行 `page._heroArgs.extraClass=…` 抛 TypeError。 */
+			root._heroArgs = { title: '', subtitle: '', badge: '' };
 			return root;
 		},
 		/*
@@ -330,7 +351,7 @@ function loadView(Parse, ls, opts) {
 	 */
 	const options = opts || {};
 	const STORAGE = { used: 6, total: 50, mem1: 'SM', mem2: 'SM', mem3: 'ME' };
-	const AtWs = {
+	const Mt5700d = {
 		client: {
 			sendCommand: (cmd) => {
 				calls.cmds.push(cmd);
@@ -372,7 +393,7 @@ function loadView(Parse, ls, opts) {
 				 */
 				if (action === 'store_stats') {
 					return Promise.resolve({ success: true, result: {
-						dir: '/etc/at-webserver/SMS', totalBytes: 0, maxBytes: 2097152, conversations: []
+						dir: '/etc/mt5700d/SMS', totalBytes: 0, maxBytes: 2097152, conversations: []
 					} });
 				}
 				if (action === 'store_read') {
@@ -415,7 +436,7 @@ function loadView(Parse, ls, opts) {
 	};
 
 	const factory = new Function(
-		'L', 'E', 'Mt5700', 'Ui', 'Parse', 'AtWs', 'document', 'localStorage', 'window', 'console',
+		'L', 'E', 'Mt5700', 'Ui', 'Parse', 'Mt5700d', 'document', 'localStorage', 'window', 'console',
 		body
 	);
 
@@ -440,7 +461,7 @@ function loadView(Parse, ls, opts) {
 		scrollTo: () => {}
 	};
 	const view = factory(
-		L, E, Mt5700, Ui, Parse, AtWs, documentStub, ls || makeLocalStorage(), windowStub, console
+		L, E, Mt5700, Ui, Parse, Mt5700d, documentStub, ls || makeLocalStorage(), windowStub, console
 	);
 	const page = view.render.call(view);
 	return { page, calls, toasts, doc: documentStub };

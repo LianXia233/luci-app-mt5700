@@ -18,7 +18,7 @@
 //! | 场景 | 落点 | 重启后 |
 //! |:--|:--|:--|
 //! | 持久化关（默认） | `/tmp/mt5700-usage.json`（tmpfs，纯内存） | 丢失，从零开始 |
-//! | 持久化开 | 额外写 `/var/lib/mt5700/usage.json`，每 10 分钟最多一次 | 恢复 |
+//! | 持久化开 | 额外写 `/etc/mt5700d-usage.json`（overlay），每 10 分钟最多一次 | 恢复 |
 //!
 //! - **清零按钮**：无论持久化开关状态如何，都强制重写两个文件（持久化开时把落盘
 //!   文件一并清零，持久化关时删掉落盘文件），不会留下旧值。
@@ -34,7 +34,7 @@
 //!
 //! # 统计来源（可手动切换）
 //!
-//! `at-webserver.config.usage_source` 决定累计用量的取值口径：
+//! `mt5700d.config.usage_source` 决定累计用量的取值口径：
 //!
 //! | 取值 | 数据源 | AT 通道代价 |
 //! |:--|:--|:--|
@@ -70,6 +70,8 @@ use tokio::sync::{watch, Mutex, RwLock};
 /// 内存态状态文件（tmpfs，重启即失）。
 pub const USAGE_VOL_PATH: &str = "/tmp/mt5700-usage.json";
 /// 持久化状态文件（overlay，跨重启保留）。
+/// 持久化落点（Debian）：`/var/lib/mt5700` 由 systemd unit 放行写权限，
+/// 与发行包安装脚本创建的目录一致（main 分支为 /etc/mt5700d-usage.json）。
 pub const USAGE_FLASH_PATH: &str = "/var/lib/mt5700/usage.json";
 
 /// 统计记录文件大小上限（字节）。
@@ -151,105 +153,14 @@ pub struct UsageState {
     pub last_flash: i64,
 }
 
-/// 读单个字节计数器；失败返回 `None`（不静默补 0，避免算出假增量）。
-fn read_counter(path: &str) -> Option<u64> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    raw.trim().parse::<u64>().ok()
-}
+use crate::system::network::{
+    bound_outside_lan, lan_devices, net_class_root, netdev_counter_usable_at,
+    parse_uci_show, read_netdev_counter_at, resolve_netdev, usb_netdev, zone_ifaces,
+};
 
 /// 网卡是否存在且计数器可读。
 fn netdev_usable(dev: &str) -> bool {
-    !dev.is_empty()
-        && std::path::Path::new(&format!("/sys/class/net/{dev}/statistics/rx_bytes")).exists()
-}
-
-/// 解析 `uci show` 取值：标量 `'eth2'`、列表 `'a' 'b'` 都还原成逐项 token。
-///
-/// 这一层是纯字符串处理，与平台无关，可在 Windows / macOS 上直接跑单测；
-/// 真正读 sysfs 的部分只在 OpenWrt 设备侧调用。
-fn uci_values(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = raw
-        .split('\'')
-        .enumerate()
-        .filter(|(i, _)| i % 2 == 1)
-        .map(|(_, s)| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if out.is_empty() {
-        // 少数版本对标量值不带引号，按空白取首项即可
-        if let Some(v) = raw.split_whitespace().next() {
-            out.push(v.to_string());
-        }
-    }
-    out
-}
-
-/// `section -> option -> values`，由一次 `uci show <pkg>` 的输出解析而来。
-type UciShow = std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>;
-
-fn parse_uci_show(text: &str) -> UciShow {
-    let mut out = UciShow::new();
-    for line in text.lines() {
-        let Some((key, raw)) = line.split_once('=') else {
-            continue;
-        };
-        let mut parts = key.splitn(3, '.');
-        let (Some(_pkg), Some(section), Some(option)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        out.entry(section.to_string())
-            .or_default()
-            .insert(option.to_string(), uci_values(raw));
-    }
-    out
-}
-
-/// 取指定防火墙区域（`wan` / `lan`）登记的逻辑接口名，顺序稳定。
-fn zone_ifaces(cfg: &UciShow, zone: &str) -> Vec<String> {
-    let mut sections: Vec<&String> = cfg
-        .iter()
-        .filter(|(_, opts)| {
-            opts.get("name")
-                .and_then(|v| v.first())
-                .map(|s| s.as_str())
-                == Some(zone)
-        })
-        .map(|(sec, _)| sec)
-        .collect();
-    // HashMap 迭代顺序不稳定，按 section 名排序以保证结果可复现
-    sections.sort();
-
-    let mut out = Vec::new();
-    for sec in sections {
-        if let Some(list) = cfg.get(sec).and_then(|o| o.get("network")) {
-            for name in list {
-                if !out.contains(name) {
-                    out.push(name.clone());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 逻辑接口 → 物理网卡；`@alias` 递归解析（最多 4 层，防配置成环）。
-fn resolve_netdev(iface: &str, net: &UciShow) -> Option<String> {
-    let mut cur = iface.to_string();
-    for _ in 0..4 {
-        let opts = net.get(&cur)?;
-        let dev = opts
-            .get("device")
-            .or_else(|| opts.get("ifname"))
-            .and_then(|v| v.first())?;
-        if let Some(alias) = dev.strip_prefix('@') {
-            cur = alias.to_string();
-            continue;
-        }
-        return Some(dev.clone());
-    }
-    None
+    netdev_counter_usable_at(&net_class_root(), dev)
 }
 
 /// LAN 侧网卡判定：硬排除 `br-lan` / VLAN 子接口 / `lo`，以及 LAN 区域解析出的网卡。
@@ -258,39 +169,6 @@ fn is_lan_side(dev: &str, lan_devs: &std::collections::HashSet<String>) -> bool 
         || LAN_EXCLUDED.contains(&dev)
         || LAN_EXCLUDED_PREFIXES.iter().any(|p| dev.starts_with(p))
         || lan_devs.contains(dev)
-}
-
-/// 挂在 USB 总线上的模组网卡（口径与 init.d 的 `detect_usb_netdev` 一致）。
-///
-/// 只判定「是不是 USB 网卡」，不假定任何具体网卡名。
-fn usb_netdev() -> Option<String> {
-    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .ok()?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "lo" && !n.starts_with("br-"))
-        .collect();
-    names.sort();
-    names.into_iter().find(|name| {
-        std::fs::canonicalize(format!("/sys/class/net/{name}/device"))
-            .map(|p| p.to_string_lossy().contains("usb"))
-            .unwrap_or(false)
-    })
-}
-
-/// 网卡是否被「非 LAN 区域」的 network 接口绑定。
-///
-/// 只在「WAN 区域候选全无」的兜底路径里，用来确认 USB 网卡确实位于 WAN 侧。
-fn bound_outside_lan(netdev: &str, net: &UciShow, lan_ifaces: &[String]) -> bool {
-    net.iter().any(|(section, opts)| {
-        if lan_ifaces.contains(section) {
-            return false;
-        }
-        opts.get("device")
-            .or_else(|| opts.get("ifname"))
-            .map(|v| v.iter().any(|d| d == netdev))
-            .unwrap_or(false)
-    })
 }
 
 /// 选出流量统计用的唯一物理网卡：**只认 WAN 区域，绝不回退 LAN / br-lan**。
@@ -312,10 +190,7 @@ fn select_wan_netdev(
     let net = parse_uci_show(net_text);
 
     let lan_ifaces = zone_ifaces(&fw, "lan");
-    let lan_devs: std::collections::HashSet<String> = lan_ifaces
-        .iter()
-        .filter_map(|i| resolve_netdev(i, &net))
-        .collect();
+    let lan_devs = lan_devices(&net, &lan_ifaces);
 
     let mut wan_ifaces = zone_ifaces(&fw, "wan");
     if wan_ifaces.is_empty() {
@@ -358,7 +233,7 @@ fn select_wan_netdev(
     if let Some(usb_dev) = usb {
         if !is_lan_side(usb_dev, &lan_devs)
             && usable(usb_dev)
-            && bound_outside_lan(usb_dev, &net, &lan_ifaces)
+            && bound_outside_lan(&net, usb_dev, &lan_ifaces)
         {
             return Some(usb_dev.to_string());
         }
@@ -366,26 +241,36 @@ fn select_wan_netdev(
     None
 }
 
-/// 一次 `uci show <pkg>`；比旧实现逐个 `uci get` 起子进程更省。
-fn uci_show(pkg: &str) -> String {
-    std::process::Command::new("uci")
-        .args(["-q", "show", pkg])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+/// 写一项配置并落盘（Debian：写入 `/etc/mt5700/config.json`）；内存态热更新由调用方自己做。
+async fn persist_config(key: &str, value: &str) -> Result<(), String> {
+    let mut patch = crate::configstore::ConfigMap::new();
+    patch.insert(key.to_string(), value.to_string());
+    crate::configstore::update(patch)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("写入 {key} 失败: {e}"))
 }
 
-/// 设备侧入口：每次采样重新解析，用户改动接口绑定后下一轮即生效。
-fn wan_netdev() -> Option<String> {
+/// 设备侧入口：解析流量统计用的承载网卡（Debian 没有 UCI / WAN 防火墙区域）。
+///
+/// 优先级：配置里的手动网卡（`netdev`，须当前可用）→ 环境变量 `MT5700_NETDEV`
+/// （仅排障/测试用）→ 自动探测：只认非 LAN 归属的 USB 模组网卡。
+/// 不解析 OpenWrt 的 firewall/network UCI 包 —— Debian 上根本没有这些文件，
+/// 纯逻辑的 [`select_wan_netdev`] 仍保留并参与选择（传入空文本即可），
+/// 这样「绝不回退 LAN / br-lan」的约束与 main 分支共用同一份实现与单测。
+fn wan_netdev(manual: &str) -> Option<String> {
+    let manual = manual.trim();
+    if !manual.is_empty() && netdev_usable(manual) {
+        return Some(manual.to_string());
+    }
+    if let Ok(env) = std::env::var("MT5700_NETDEV") {
+        let env = env.trim();
+        if !env.is_empty() && netdev_usable(env) {
+            return Some(env.to_string());
+        }
+    }
     let usb = usb_netdev();
-    select_wan_netdev(
-        &uci_show("firewall"),
-        &uci_show("network"),
-        usb.as_deref(),
-        netdev_usable,
-    )
+    select_wan_netdev("", "", usb.as_deref(), netdev_usable)
 }
 
 /// 解析 `^DSFLOWQRY` 应答，取 DS 累计接收 / 发送字节数。
@@ -471,42 +356,21 @@ fn remove_file(path: &str) {
     }
 }
 
-/// Debian 承载网卡选择：配置 netdev → 环境变量 → USB 网卡 → OpenWrt WAN 区域兜底。
-fn resolve_debian_netdev(manual: &str) -> Option<String> {
-    if netdev_usable(manual) {
-        return Some(manual.to_string());
-    }
-    if let Ok(env) = std::env::var("MT5700_NETDEV") {
-        let env = env.trim();
-        if netdev_usable(env) {
-            return Some(env.to_string());
-        }
-    }
-    if let Some(dev) = usb_netdev() {
-        return Some(dev);
-    }
-    // 仅 OpenWrt 有 uci；Debian 上直接跳过，避免每秒 fork 两个必然失败的命令。
-    if std::path::Path::new("/etc/openwrt_release").exists() {
-        return wan_netdev();
-    }
-    None
-}
-
 /// [`UsageTracker::read_counters_netdev`] 的阻塞实现，只在 blocking 池里运行。
 ///
 /// 单独抽成自由函数是为了能整段交给 `spawn_blocking`：它不借用 `self`，
 /// 也不持有任何异步锁，从而不必为了「看起来异步」在锁内再包一层。
 fn read_counters_netdev_blocking(manual: &str) -> Option<(String, u64, u64)> {
-    let dev = match resolve_debian_netdev(manual) {
+    let dev = match wan_netdev(manual) {
         Some(d) => d,
         None => {
             log_debug!("未识别到承载网卡，本轮不采样（不回退 LAN/br-lan）");
             return None;
         }
     };
-    let base = format!("/sys/class/net/{dev}/statistics");
-    let rx = read_counter(&format!("{base}/rx_bytes"));
-    let tx = read_counter(&format!("{base}/tx_bytes"));
+    let root = net_class_root();
+    let rx = read_netdev_counter_at(&root, &dev, "rx_bytes");
+    let tx = read_netdev_counter_at(&root, &dev, "tx_bytes");
     match (rx, tx) {
         (Some(rx), Some(tx)) => Some((dev, rx, tx)),
         _ => {
@@ -523,7 +387,7 @@ pub struct UsageTracker {
     reset_day: AtomicU32,
     /// 统计来源（`netdev` / `modem`），可由前端热切换。
     source: RwLock<String>,
-    /// Debian：配置里显式指定的承载网卡；空串表示自动探测。
+    /// 配置里指定的承载网卡（`netdev`，Debian 无 UCI，由启动接线处注入）。
     manual_device: RwLock<String>,
     /// 模组来源取数用的异步状态缓存；`netdev` 来源下完全不触碰。
     cache: Option<Arc<crate::state::StateCache>>,
@@ -548,7 +412,7 @@ impl UsageTracker {
         })
     }
 
-    /// 注入配置里的承载网卡（Debian 无 uci，由启动接线处调用）。
+    /// 注入配置里的承载网卡（Debian 无 UCI，由启动接线处调用）。
     ///
     /// 网卡不可用（名字错 / 尚未枚举）时保留自动探测，避免一处配置错误让统计永久停摆。
     pub async fn set_device(&self, dev: &str) {
@@ -612,11 +476,12 @@ impl UsageTracker {
         }
     }
 
-    /// 物理网卡来源：只认 WAN 区域自动识别出的模组网口。
+    /// 物理网卡来源：配置的 `netdev`，留空时自动探测 USB 模组网口。
     ///
-    /// [`wan_netdev`] 要 fork 两次 `uci show` 并读 sysfs 与 `/proc/net/dev`，
-    /// 全是阻塞调用；本函数在常驻采样循环里每秒跑一次，留在 reactor 线程上
-    /// 会直接拖慢同一运行时里的 AT/RPC 任务调度，因此整段搬到 blocking 池。
+    /// [`wan_netdev`] 每轮要读配置网卡可用性并读 sysfs 网卡计数，全是阻塞调用；
+    /// 本函数在常驻采样循环里每秒跑一次，留在
+    /// reactor 线程上会直接拖慢同一运行时里的 AT/RPC 任务调度，因此整段搬到
+    /// blocking 池。
     async fn read_counters_netdev(&self) -> Option<(String, u64, u64)> {
         let manual = self.manual_device.read().await.clone();
         match tokio::task::spawn_blocking(move || read_counters_netdev_blocking(&manual)).await {
@@ -743,17 +608,7 @@ impl UsageTracker {
         let now = nettime::now_ts();
         let (dev, rx, tx) = self.counters().await.unwrap_or((String::new(), 0, 0));
         let mut st = self.state.lock().await;
-        st.total_rx = 0;
-        st.total_tx = 0;
-        st.peak_rx = 0;
-        st.peak_tx = 0;
-        st.start_ts = now;
-        st.last_ts = now;
-        if !dev.is_empty() {
-            st.device = dev;
-            st.last_rx = rx;
-            st.last_tx = tx;
-        }
+        reset_state(&mut st, &dev, rx, tx, now);
         let snapshot = st.clone();
         drop(st);
         self.persist(&snapshot, true).await;
@@ -773,20 +628,16 @@ impl UsageTracker {
         self.snapshot().await
     }
 
-    /// 修改自动清零日（每月几号）：写 UCI（跨重启生效）+ 热更新内存值。
+    /// 修改自动清零日（每月几号）：写配置（跨重启生效）+ 热更新内存值。
     pub async fn set_reset_day(&self, day: u32) -> Result<u32, String> {
         let day = crate::monthly::normalize_day(day);
-        {
-        let mut patch = crate::configstore::ConfigMap::new();
-        patch.insert("usage_reset_day".to_string(), day.to_string());
-        crate::configstore::update(patch).await?;
-    }
+        persist_config("usage_reset_day", &day.to_string()).await?;
         self.reset_day.store(day, Ordering::Relaxed);
         log_info!("使用量自动清零已改为 {}", crate::monthly::describe(day));
         Ok(day)
     }
 
-    /// 切换统计来源：写 UCI（跨重启生效）+ 热更新内存值。
+    /// 切换统计来源：写配置（跨重启生效）+ 热更新内存值。
     ///
     /// 只接受 `netdev` / `modem`；切换后 `device` 标签随之改变，
     /// [`accumulate`] 会自动重新基线，累计值保留，不会把两套计数器的
@@ -796,14 +647,33 @@ impl UsageTracker {
         if source == SOURCE_MODEM && self.cache.is_none() {
             return Err("模组数据来源不可用（状态缓存未初始化）".into());
         }
-        {
-        let mut patch = crate::configstore::ConfigMap::new();
-        patch.insert("usage_source".to_string(), source.to_string());
-        crate::configstore::update(patch).await?;
-    }
+        persist_config("usage_source", source).await?;
         *self.source.write().await = source.to_string();
         log_info!("使用量统计来源已切换为 {}", if source == SOURCE_MODEM { "模组 AT^DSFLOWQRY" } else { "WAN 物理网卡" });
         Ok(self.snapshot().await)
+    }
+}
+
+/// 清零时的状态重置。
+///
+/// 读到计数器就立即重建基线；读不到（dev 为空）则**作废基线**（last_ts=0），
+/// 让下一次成功采样走「只建基线不累加」分支。否则旧基线保留、总量却已清零，
+/// 下次采样会把旧基线以来的全部流量当成增量加回，出现「清零后流量复活」。
+fn reset_state(st: &mut UsageState, dev: &str, rx: u64, tx: u64, now: i64) {
+    st.total_rx = 0;
+    st.total_tx = 0;
+    st.peak_rx = 0;
+    st.peak_tx = 0;
+    st.start_ts = now;
+    if dev.is_empty() {
+        st.last_rx = 0;
+        st.last_tx = 0;
+        st.last_ts = 0;
+    } else {
+        st.device = dev.to_string();
+        st.last_rx = rx;
+        st.last_tx = tx;
+        st.last_ts = now;
     }
 }
 
@@ -822,11 +692,13 @@ fn accumulate(st: &mut UsageState, dev: &str, rx: u64, tx: u64, now: i64) {
         return;
     }
     if st.last_ts <= 0 {
-        // 首次采样：只建立基线，不累加
+        // 首次采样（或清零时计数器不可读而作废了基线）：只建立基线，不累加
         st.last_rx = rx;
         st.last_tx = tx;
         st.last_ts = now;
-        st.start_ts = now;
+        if st.start_ts <= 0 {
+            st.start_ts = now;
+        }
         return;
     }
 
@@ -1106,6 +978,37 @@ mod tests {
         assert_eq!(st.total_tx, 0);
         assert_eq!(st.last_rx, 12345);
         assert_eq!(st.start_ts, 100);
+    }
+
+    #[test]
+    fn reset_with_unreadable_counters_invalidates_baseline() {
+        // 清零时读不到计数器：基线必须作废，下次采样只建基线，
+        // 不能把旧基线以来的流量加回已清零的总量。
+        let mut st = base();
+        reset_state(&mut st, "", 0, 0, 200);
+        assert_eq!(st.total_rx, 0);
+        assert_eq!(st.last_ts, 0, "基线应作废");
+        assert_eq!(st.start_ts, 200);
+        accumulate(&mut st, "eth2", 5000, 4000, 205);
+        assert_eq!(st.total_rx, 0, "首次成功采样只建基线");
+        assert_eq!(st.total_tx, 0);
+        assert_eq!(st.last_rx, 5000);
+        assert_eq!(st.start_ts, 200, "清零时刻不被采样时刻覆盖");
+        accumulate(&mut st, "eth2", 5100, 4050, 210);
+        assert_eq!(st.total_rx, 100);
+        assert_eq!(st.total_tx, 50);
+    }
+
+    #[test]
+    fn reset_with_counters_rebaselines_immediately() {
+        let mut st = base();
+        reset_state(&mut st, "eth2", 5000, 4000, 200);
+        assert_eq!(st.total_rx, 0);
+        assert_eq!(st.last_rx, 5000);
+        assert_eq!(st.last_ts, 200);
+        accumulate(&mut st, "eth2", 5100, 4050, 205);
+        assert_eq!(st.total_rx, 100);
+        assert_eq!(st.total_tx, 50);
     }
 
     #[test]

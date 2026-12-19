@@ -6,11 +6,52 @@
 > 变更记录见 `main` 分支的 `CHANGELOG.md`。自 v1.32.13 起，本分支与 `main` 版本号对齐；
 > 历史 v2.x 记录保留在下方。
 >
-> **版本号来源**：后端 `src/rust/Cargo.toml` 的 `version` 即 deb 包版本（当前 `1.32.13`），
+> **版本号来源**：后端 `src/rust/Cargo.toml` 的 `version` 即 deb 包版本（当前 `2.2.1`），
 > 由 `debian/build-deb.sh` 单点读取；Release 标签统一用 `debian-v*` 前缀
-> （当前发布：`debian-v1.32.13`，含 amd64 / arm64 两个 deb）。
+> （当前发布：`debian-v2.2.1`，含 amd64 / arm64 两个 deb）。
 >
 > **详细说明**：逐版本的完整设计说明与实测记录见 `docs/release-notes/`。
+
+## v2.2.1 (2026-12-19)
+
+### 全量同步 main v2.2.1（自 v1.32.13 起 542+ 提交）并重新移植 Debian 层
+
+沿用「先取 main 代码树，再重做 Debian 独立层」的做法，把 v1.32.13 之后主线全部更新移植到
+Debian 分支（JSON 配置 / HTTP 服务 / 无 UCI / systemd / deb 打包）。
+
+- **sync** 代码树整体切到 main v2.2.1（新增 `system/` 抽象层、`ws_rpc.rs`、`qqqr.rs`、
+  `serialwatch.rs`、双前端资源目录 `mt5700d/`、`docs/ws-rpc-api.md` 等）；保留 `debian/`、
+  `webui/` 外壳、`docs/release-notes/debian-*` 与 `tests/debian-webui-test.js`。
+- **port(backend)** 移除 OpenWrt 专属模块（`dns.rs` / `migrate.rs` / `modemif.rs` /
+  `poststart.rs` / `ubus_rpc.rs` / `uplink.rs`），Debian 层继续提供 `configstore.rs`
+  （JSON 扁平键值）与 `httpserver.rs`（HTTP API + `/ws` + 静态 WebUI，crate 名 `at-webserver`）。
+- **port(backend)** `httpserver.rs` 改为统一转调 `RpcServer::dispatch_ws_call`：`/api/at`、
+  `/api/events`、`/api/logs`、`/api/netrate`、`/api/usb` 以及全部 `/api/rpc/mt5700/<method>`
+  （含 `batch` / `sms` / `usage` / `usage_ctl` / `notify_test` / `qq_bind_status` / `qq_menu` /
+  `qq_qr_start|poll|cancel` / `task_*`）与 main 的 ubus 对象同名同参；AT 应答自动带 `at_ms`。
+  短信失败保持 HTTP 200 + `success:false`，任务不存在返回 404。新增 `/api/net/interfaces`
+  与服务页 `/usr/bin/mt5700d` → `/usr/bin/at-webserver` 路径映射；`/api/rpc/service/list`
+  同时返回 `mt5700d` 与 `at-webserver` 两键。
+- **port(backend)** 无 UCI 适配：时区读 `/etc/timezone`；usage 手动 `netdev` + 环境变量
+  `MT5700_NETDEV` + netdev 自动识别，持久化 `/var/lib/mt5700/usage.json`；`usage_ctl`
+  兼容 `day`/`days`；QQ 绑定/扫码凭据、定时锁频、短信存储区、通知配置均写 JSON 配置；
+  qqqr 落盘后收紧权限 0600；`derive_admin_url` 用 `http_port` + `ip route` 源地址；
+  拨号就绪改为执行 `/etc/mt5700/on-uplink.sh`。
+- **port(backend)** 保留 main 的外部 WebSocket RPC（`ws_rpc.rs`，`ws_rpc_enabled` 默认关闭、
+  `127.0.0.1:6767/ws`、`ws_rpc_scope=local|lan`、`websocket_auth_key` 与 `ubus_auth_key`
+  解耦）；`debian/config.json` 补 `ws_rpc_enabled/ws_rpc_port/ws_rpc_scope/ubus_auth_key` 并移除
+  已废弃的 `websocket_port`。
+- **port(frontend)** `htdocs` 资源整包同步到 `webui/`：资源目录 `at-webserver` → `mt5700d`，
+  加载顺序加入 `qqqbind`，`RESOURCE_VERSION`/`index.html` 缓存戳升到 `2.2.1`；`luci.js`
+  垫片移除 `websocket_*`→`http_*` 键映射（`websocket_auth_key` 现属外部 WS RPC，与 HTTP
+  `auth_key` 独立），新增 `L.uci.load('network')` / `sections('network','interface')` 由
+  `/api/net/interfaces` 合成接口列表；`debian/sync-webui.sh` 指向 `mt5700d`。
+- **port(service)** 服务配置页继续托管 systemd（`service/list|set|delete`、`rc/init` 兼容），
+  外部 WS RPC 与配套前端控件随 main 前端生效。
+- **port(tests)** `tests/debian-webui-test.js` 更新到 2.2.1 资源目录/版本/垫片断言；
+  `rust-version-test` / `license-metadata-test` 的 crate 名改为 `at-webserver`；
+  `usage-source-test` 对 Debian 无 `dns.rs` 的情形改断言 `on-uplink.sh` 与 systemd 单元。
+- **docs** 新增 `docs/release-notes/debian-v2.2.1.md`，README 更新为 2.2.1 状态。
 
 ## v1.32.13 (2026-11-24)
 

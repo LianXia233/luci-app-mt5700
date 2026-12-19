@@ -39,7 +39,7 @@
 
 | 属性 | 内容与说明 |
 | :--- | :--- |
-| **覆盖范围** | `Makefile`、`src/`（Rust / Tokio 后端）、`root/`、`htdocs/`（`at-webserver/mascot.png` 与 `at-webserver/bg/character-*.webp` 除外）、`po/`、`scripts/`、`tests/`，以及 `docs/` 中的原创文字 |
+| **覆盖范围** | `Makefile`、`src/`（Rust / Tokio 后端）、`root/`、`htdocs/`（`mt5700d/mascot.png` 与 `mt5700d/bg/character-*.webp` 除外）、`po/`、`scripts/`、`tests/`，以及 `docs/` 中的原创文字 |
 | **开源许可证** | GNU General Public License v3.0 only |
 | **SPDX 标识** | `GPL-3.0-only`（依据：根目录 `LICENSE` 为 GPLv3 全文；源码头未声明「or any later version」，按 GPLv3 第 14 条锁定为 v3.0） |
 | **版权所属** | `Copyright (C) 2026 LianXia233` |
@@ -88,11 +88,11 @@
 
 | 文件路径 | 尺寸 / 格式 | 角色设定 / 界面用途 | SHA-256（前 16 位） |
 | :--- | :--- | :--- | :---: |
-| `htdocs/luci-static/resources/at-webserver/bg/character-pc-dark.webp` | 1000×1000，WebP 单帧，98,340 B | 普拉娜 · 普通模式桌面深色背景 | `8c5bd7aa2f53bf52` |
-| `htdocs/luci-static/resources/at-webserver/bg/character-pc-light.webp` | 1000×1000，WebP 单帧，106,368 B | 阿罗娜 · 普通模式桌面浅色背景 | `91f5831319570014` |
-| `htdocs/luci-static/resources/at-webserver/bg/character-mobile-dark.webp` | 840×1120，WebP 单帧，87,770 B | 普拉娜 · 普通模式移动端深色背景 | `fc4aa644dcf5ab78` |
-| `htdocs/luci-static/resources/at-webserver/bg/character-mobile-light.webp` | 840×1120，WebP 单帧，93,070 B | 阿罗娜 · 普通模式移动端浅色背景 | `4d820a655c2cfed2` |
-| `htdocs/luci-static/resources/at-webserver/mascot.png` | 320×320，PNG RGBA，162,214 B | 薄荷 · 英雄卡片圆形头像 | `b3b74e811f954d71` |
+| `htdocs/luci-static/resources/mt5700d/bg/character-pc-dark.webp` | 1000×1000，WebP 单帧，98,340 B | 普拉娜 · 普通模式桌面深色背景 | `8c5bd7aa2f53bf52` |
+| `htdocs/luci-static/resources/mt5700d/bg/character-pc-light.webp` | 1000×1000，WebP 单帧，106,368 B | 阿罗娜 · 普通模式桌面浅色背景 | `91f5831319570014` |
+| `htdocs/luci-static/resources/mt5700d/bg/character-mobile-dark.webp` | 840×1120，WebP 单帧，87,770 B | 普拉娜 · 普通模式移动端深色背景 | `fc4aa644dcf5ab78` |
+| `htdocs/luci-static/resources/mt5700d/bg/character-mobile-light.webp` | 840×1120，WebP 单帧，93,070 B | 阿罗娜 · 普通模式移动端浅色背景 | `4d820a655c2cfed2` |
+| `htdocs/luci-static/resources/mt5700d/mascot.png` | 320×320，PNG RGBA，162,214 B | 薄荷 · 英雄卡片圆形头像 | `b3b74e811f954d71` |
 | `docs/images/mascot.png` | 320×320，PNG RGBA | 上者的文档站副本（同一文件） | `b3b74e811f954d71` |
 | `docs/images/*.png` | 界面截图 | README 与 Release 说明中的界面展示（含上述角色形象） | 随截图更新 |
 
@@ -164,6 +164,11 @@ mascot.png                  b3b74e811f954d7126c161944348af6653a05136c3bb3f701802
 - **动态图谱**：依赖条目数量随 `Cargo.toml`、目标平台、功能特性和传递依赖变化；请以当前 `Cargo.lock` 与 CI 生成的许可证报告为准，不在此处维护容易过期的固定数量。锁定图可能包含仅用于特定操作系统、架构或构建条件的依赖，**不等于最终固件实际打包的依赖数量**。
 - **策略审查 (cargo-deny)**：[`deny.toml`](deny.toml) 是依赖策略的检查入口。CI 执行 cargo-deny 的 `licenses`、`sources` 与 `bans` 检查：仅允许明确列出的许可证表达式和 crates.io registry，未知许可证、未知 registry 或未知 Git 来源会使检查失败；通配符依赖会被拒绝，重复版本会产生审查警告。新增许可证或来源必须先核实再加入策略。
 - **CA 根证书数据许可 (CDLA)**：`webpki-roots` `0.26.11` 与 `1.0.9` 携带 Mozilla CA 根证书数据，锁定元数据声明为 `CDLA-Permissive-2.0`；它们由 `tokio-tungstenite` 与 `ureq` 的 TLS 根证书功能引入。该协议第 2.1 条要求分享数据时一并提供协议文本，因此完整协议已随本包安装到 `/usr/share/licenses/luci-app-mt5700/CDLA-Permissive-2.0.txt`。
+- **扫码绑定新增依赖**：`aes-gcm 0.10.x`（`Apache-2.0 OR MIT`，含 `aes` / `ghash` / `polyval` / `subtle` / `zeroize` 等 RustCrypto 传递依赖）用于解密 QQ 开放平台回传的 AppSecret；`qrcodegen 1.8.x`（`MIT`）只用于生成二维码矩阵，不启用其图像/SVG 后端。两者均为纯 Rust 实现，不引入 C/OpenSSL 编译依赖；许可证表达式均落在 `deny.toml` 与 `about.toml` 现有白名单内，未新增许可类型。
+- **ubus 原生访问新增依赖**：`ubus 0.99.x`（`BSD-2-Clause`）是 OpenWrt ubus 协议的纯 Rust 客户端/服务端实现，用于 `src/rust/src/system/ubus.rs` 直连 ubusd 的 unix socket，不链接 libubus / libubox，无 C 编译依赖。仅声明在 `[target.'cfg(target_os = "linux")'.dependencies]` 下，Windows 宿主不编译该模块。它引入的 `thiserror` 与 `serde` / `serde_json` 原本已在依赖图中，未新增其他 crate 或许可类型。
+- **rtnetlink 新增依赖**：`netlink-sys 0.9.0`（`MIT`）仅用于 `src/rust/src/system/route.rs` 的 `NETLINK_ROUTE` 同步 socket 收发，不引入异步 executor，也不链接 `libnl` / `libmnl`。它传递引入 `bytes`、`log`（均为既有依赖）与 `libc`；未新增许可证类型。已使用仓库 `deny.toml` 对精确版本及传递依赖执行 `licenses`、`sources`、`bans`，结果均为 ok；`Cargo.lock` 已同步。
+- **外部 WebSocket RPC 新增依赖**：`axum 0.8.x`（`MIT`）提供明文 WebSocket 服务端与路由；直接引入 `bytes 1.x`（`MIT`）、`tracing 0.1.x`（`MIT`）与 `tracing-subscriber 0.3.x`（`MIT`）用于零拷贝帧载荷与结构化日志桥接。`axum` 的 `ws` 特性启用 `tokio-tungstenite` / `tungstenite 0.29.x`（`MIT`，同步替换原 `tokio-tungstenite 0.24`，并与 `ureq` 共用 `webpki-roots 0.26.11 / 1.0.9` CA 数据链条），其传递依赖（`sha1`、`base64`、`http`、`hyper`、`tower` 等）均为纯 Rust 实现且许可证落在 `deny.toml` / `about.toml` 现有白名单内，不引入 C/OpenSSL 构建依赖，未新增许可类型。`Cargo.lock` 已同步。
+- **版本锁定口径**：上述两个新增依赖在 `src/rust/Cargo.toml` 中以 `=0.99.0` / `=0.9.0` 精确锁定，保证 `Cargo.lock`、本声明与 `cargo-deny` 审计针对的是同一份代码。尤其 `ubus` 的 blob 帧布局被 `system/ubus.rs` 的深度扫描直接使用，升级前须重新核对布局并重跑许可证审计，不接受 caret 范围内的静默升级。
 - **报告生成 (cargo-about)**：[`src/rust/about.toml`](src/rust/about.toml) 与 [`src/rust/about.hbs`](src/rust/about.hbs) 用于生成逐项依赖许可证报告。检查工作流会将报告写入 GitHub Actions **Summary**；正式构建工作流会在打包前生成 `RUST-DEPENDENCIES.md`，并随 APK/IPK 安装到 `/usr/share/licenses/luci-app-mt5700/RUST-DEPENDENCIES.md`，其中包含 crate、版本、许可证及许可证文本。
 - **协议分类明确**：`CDLA-Permissive-2.0` 属于数据许可，不应误记为项目源代码许可证；其完整文本保存在 `root/usr/share/licenses/luci-app-mt5700/CDLA-Permissive-2.0.txt`，并随 OpenWrt 软件包安装。
 - **人工审计边界**：自动化结果是审计辅助依据，不代表已对每个上游项目完成法律审查。分发前仍须核对对应锁定版本的上游许可证、版权声明、NOTICE 文件及再分发义务；不得把项目自身 GPL 声明套用到第三方依赖。
@@ -171,7 +176,7 @@ mascot.png                  b3b74e811f954d7126c161944348af6653a05136c3bb3f701802
 ### 6.2 Node.js 测试工具
 
 - `tests/mock-modem/package.json` 是独立测试工具的包清单，其自身声明许可证为 `ISC`。
-- 锁文件将 `ws` 固定为 `8.21.3`，其锁定元数据声明许可证为 `MIT`；该许可证属于 `ws` 本身，不能由测试工具的 `ISC` 声明代替。上游版权声明与许可证全文见 [`ws@8.21.3/LICENSE`](https://github.com/websockets/ws/blob/8.21.3/LICENSE)。
+- 锁文件将 `ws` 固定为 `8.23.0`，其锁定元数据声明许可证为 `MIT`；该许可证属于 `ws` 本身，不能由测试工具的 `ISC` 声明代替。上游版权声明与许可证全文见 [`ws@8.23.0/LICENSE`](https://github.com/websockets/ws/blob/8.23.0/LICENSE)。
 - npm tarball 使用官方 `registry.npmjs.org` 地址，并保留锁文件中的完整性校验值。
 - `tests/mock-modem/` 不属于 Rust 后端的 Cargo 依赖图，也不应据此改变主项目的 `GPL-3.0-only` 声明。
 

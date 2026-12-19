@@ -254,14 +254,12 @@ pub struct Sample {
     pub band: Option<u32>,
 }
 
-/// 把 MONSC 的字符串字段解析成数值；空串、非数字、0 都视为「无读数」。
+/// 把 MONSC 的字符串字段解析成数值；空串与非数字视为「无读数」。
+/// **0 必须保留为真实数值**：SINR=0 是合法读数（对应「频发重传」档），
+/// 旧写法在这里一律丢 0，导致 SINR 永远拿不到 0。RSRP/RSRQ 的「0=无读数」
+/// 语义由调用方的负值区间过滤承担（二者恒为负），不在这里一刀切。
 fn parse_db(s: &str) -> Option<f64> {
-    let v = s.trim().trim_matches('"').parse::<f64>().ok()?;
-    if v == 0.0 {
-        None
-    } else {
-        Some(v)
-    }
+    s.trim().trim_matches('"').parse::<f64>().ok()
 }
 
 /// 采样一次完整信号状态（自由函数版本：巡检与定时推送共用）。
@@ -273,7 +271,8 @@ fn parse_db(s: &str) -> Option<f64> {
 pub async fn sample_signal(client: &Arc<AtClient>, ctx: &watch::Receiver<bool>) -> Option<Sample> {
     let monsc = query_monsc(client, ctx).await;
     let mut rat = monsc.rat.clone();
-    // RSRP/RSRQ 恒为负值；0 与空串都表示「无有效读数」而不是真实值。
+    // RSRP/RSRQ 恒为负值；0 与空串都表示「无有效读数」而不是真实值
+    // （parse_db 保留 0，由这里的负值区间挡掉）。
     // 区间边界取自《AT 命令手册》13.9.3：LTE RSRP -140~-44、NR RSRP -156~-31
     // （无效值 -1256）、NR RSRQ -43~20（无效值 -348）、SINR -23~40（无效值 -188），
     // 下面的宽裕区间把三制式与无效值一并挡掉，无效读数会回退到 ^HCSQ。
@@ -840,15 +839,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_db_treats_zero_and_blank_as_missing() {
-        // MONSC 在未注册时会把数值字段填 0 或留空，二者都不是真实读数
+    fn parse_db_keeps_zero_and_rejects_blank() {
+        // SINR=0 是合法读数，必须保留；空串/非数字才是「无读数」。
+        // RSRP/RSRQ 的 0 由调用方负值区间过滤，不在 parse_db 里丢。
         assert_eq!(parse_db("-62"), Some(-62.0));
         assert_eq!(parse_db(" 28 "), Some(28.0));
         assert_eq!(parse_db("-10.5"), Some(-10.5));
+        assert_eq!(parse_db("0"), Some(0.0));
         assert_eq!(parse_db(""), None);
-        assert_eq!(parse_db("0"), None);
         assert_eq!(parse_db("--"), None);
-        assert_eq!(parse_db("\"\"") , None);
+        assert_eq!(parse_db("\"\""), None);
+        // SINR 区间 [-30,50] 必须放行 0（旧行为在 parse_db 层就丢了 0）
+        let sinr = parse_db("0").filter(|v| *v >= -30.0 && *v <= 50.0);
+        assert_eq!(sinr, Some(0.0));
+        // RSRP/RSRQ 的负值区间必须挡掉 0
+        assert_eq!(parse_db("0").filter(|v| *v < 0.0 && *v > -200.0), None);
     }
 
     #[test]

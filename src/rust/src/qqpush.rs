@@ -326,8 +326,11 @@ impl QqSender {
     /// 1. Markdown + 键盘（若启用了键盘）；
     /// 2. Markdown 去掉键盘（键盘形状不被平台接受时，富文本本身仍要送达）；
     /// 3. 仅 Auto 格式：回落纯文本（记录冷却，随后一段时间直接发纯文本）。
+    ///
+    /// 冷却只对 Auto 生效：用户显式选了 Markdown，就不能因为上一条失败而
+    /// 静默改发纯文本（那会让「我明明选了富文本」变成无法解释的现象）。
     async fn send_markdown(&self, content: &str) -> Result<(), String> {
-        if self.md_cooling() {
+        if self.format == QqMsgFormat::Auto && self.md_cooling() {
             return self.send_text(&md_to_plain(content)).await;
         }
         let kb = self.keyboard_json();
@@ -684,8 +687,9 @@ fn md_to_plain(md: &str) -> String {
     out.join("\n")
 }
 
-/// 从本机地址与 WebUI 端口推导管理页地址（Debian 无 uci）。
+/// 从 LAN IP 推导管理页地址（`network.lan.ipaddr`）。
 fn derive_admin_url() -> Option<String> {
+    // Debian 无 uci / network.lan.ipaddr：取配置里的 WebUI 端口 + 默认路由源地址。
     let map = crate::configstore::read_map_sync();
     let port = map
         .get("http_port")
@@ -793,7 +797,8 @@ fn post_qq(url: &str, token: &str, body: &str) -> Result<(), String> {
             let snippet: String = text.chars().take(300).collect();
             Err(format!("HTTP {code}: {snippet}"))
         }
-        Err(e) => Err(e.to_string()),
+        // ureq 的 Transport 错误会把整个 URL（含 openid）带进 Display，先脱敏
+        Err(e) => Err(crate::notify::redact_url(&e.to_string())),
     }
 }
 

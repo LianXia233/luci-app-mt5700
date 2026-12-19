@@ -2,8 +2,9 @@
 /**
  * e2e-test.js：对真实 Rust 后端做端到端链路验证（LuCI RPC 协议）。
  *
- * 链路：TCP newline-JSON 客户端（等价 rpcd ucode 插件 mt5700.uc 的转发行为）
- *       → Rust 后端(127.0.0.1:8765) → mock 模组(TCP 20249)
+ * 链路：TCP newline-JSON 测试客户端（仅当 MT5700_TEST_RPC_PORT 显式启用时存在）
+ *       → Rust 后端(127.0.0.1:<port>) → mock 模组(TCP 20249)
+ * 生产 RPC 只走 ubus 对象 mt5700d；此处的 TCP 通道仅用于无 ubusd 的端到端测试。
  *
  * 验证项：
  *  1. 认证：错误密钥被拒；正确密钥通过
@@ -23,7 +24,7 @@
 
 const net = require('net');
 
-const PORT = parseInt(process.argv[2], 10) || 8765;
+const PORT = parseInt(process.argv[2], 10) || 18765;
 const AUTH_KEY = process.argv[3] || 'test-key-123';
 
 const results = [];

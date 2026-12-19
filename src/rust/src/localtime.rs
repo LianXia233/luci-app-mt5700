@@ -219,8 +219,9 @@ fn pick_offset(libc_secs: Option<i32>, parsed: Option<PosixTz>) -> (i32, bool) {
 /// 顺序即「谁更权威」：
 ///   1. `TZ` 环境变量 —— 运维显式覆盖，优先级最高；
 ///   2. `/etc/TZ` —— OpenWrt 由 UCI 派生出的标准落点，也是 libc 直接读的位置；
-///   3. `uci get system.@system[0].timezone` —— `/etc/TZ` 被误删时的最后一道；
-///   4. 都没有 → 交给调用方用北京时间兜底。
+///   3. `/etc/timezone` —— Debian / 通用 Linux 的 IANA 时区名；
+///   4. `uci get system.@system[0].timezone` —— OpenWrt 上 `/etc/TZ` 被误删时的兜底；
+///   5. 都没有 → 交给调用方用北京时间兜底。
 fn system_tz_string() -> (Option<String>, &'static str) {
     if let Ok(v) = std::env::var("TZ") {
         let v = v.trim().to_string();
@@ -235,13 +236,20 @@ fn system_tz_string() -> (Option<String>, &'static str) {
     if let Some(v) = read_etc_timezone() {
         return (Some(v), "/etc/timezone");
     }
-    // OpenWrt 专有路径；Debian 上没有 uci，跳过子进程调用。
+    // OpenWrt 专有路径；Debian 上没有 OpenWrt，跳过 UCI 读取。
     if std::path::Path::new("/etc/openwrt_release").exists() {
         if let Some(v) = read_uci_timezone() {
             return (Some(v), "uci system.@system[0].timezone");
         }
     }
     (None, "无任何时区配置")
+}
+
+/// 读 Debian 的 `/etc/timezone`（IANA 名称，如 `Asia/Shanghai`）。
+fn read_etc_timezone() -> Option<String> {
+    let raw = std::fs::read_to_string("/etc/timezone").ok()?;
+    let first = raw.lines().next().unwrap_or("").trim().to_string();
+    if first.is_empty() { None } else { Some(first) }
 }
 
 /// 读 OpenWrt 的 `/etc/TZ`。内容形如 `CST-8`，末尾可能有换行。
@@ -256,35 +264,18 @@ fn read_etc_tz() -> Option<String> {
     }
 }
 
-
-/// 读 Debian 的 `/etc/timezone`（IANA 名称，如 `Asia/Shanghai`）。
-fn read_etc_timezone() -> Option<String> {
-    let raw = std::fs::read_to_string("/etc/timezone").ok()?;
-    let first = raw.lines().next().unwrap_or("").trim().to_string();
-    if first.is_empty() { None } else { Some(first) }
-}
-
-/// `uci get system.@system[0].timezone`。找不到 uci 或选项为空时返回 `None`。
+/// `uci get system.@system[0].timezone`（纯 Rust 读取，不再 fork `uci`）。
 ///
 /// 这是**一次性**调用（在 `OnceLock` 初始化里），不会出现在热路径上。
-/// 路径写绝对优先：procd 给守护进程的 `PATH` 极简，裸 `uci` 未必能命中。
 fn read_uci_timezone() -> Option<String> {
-    for bin in ["/sbin/uci", "/usr/bin/uci", "uci"] {
-        let Ok(out) = std::process::Command::new(bin)
-            .args(["-q", "get", "system.@system[0].timezone"])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !v.is_empty() {
-            return Some(v);
-        }
+    let mut uci = crate::system::uci::Uci::new().ok()?;
+    let value = uci.get("system.@system[0].timezone").ok()??;
+    let v = value.as_single()?.trim().to_string();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
     }
-    None
 }
 
 /// 从 libc 取「此刻」的 UTC 偏移秒数。非 Unix 宿主直接返回 `None`。

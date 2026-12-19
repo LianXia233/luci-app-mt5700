@@ -760,6 +760,41 @@ impl Notifier {
         }
     }
 
+    /// 扫码绑定成功后热替换 QQ 通道：凭据与目标来自刚刚写回 UCI 的值，其余策略
+    /// （消息格式 / 节流 / 键盘 / 菜单）沿用启动时的配置快照，省掉一次整服务重启。
+    ///
+    /// 返回 `false` 表示通道没有真正启用（`qq_enabled=0`，或凭据仍不完整）：
+    /// 此时配置已经落盘，用户勾选开关并保存后由正常启动链路建通道。
+    /// 注意：`from_config` 在推导管理页地址时会 fork `uci`，调用方必须放进
+    /// `spawn_blocking`，不得在 `async fn` 里直接调。
+    pub fn rebind_qq(&self, app_id: &str, app_secret: &str, target_id: &str) -> bool {
+        if !self.cfg.qq.enabled {
+            log_warn!("QQ 扫码绑定：凭据已写入 UCI，但 QQ 推送开关未开启，暂不启用通道");
+            return false;
+        }
+        let mut cfg = self.cfg.qq.clone();
+        cfg.app_id = app_id.trim().to_string();
+        cfg.app_secret = app_secret.trim().to_string();
+        // 只有真的拿到 openid 才改目标类型：只授权了机器人、没带扫码者身份时
+        // 保持原有 group/channel 目标，否则会拼出「c2c + 群 openid」这种必失败的组合
+        if target_id.trim().is_empty() {
+            log_warn!("QQ 扫码绑定：本次未取到 openid，保留原有推送目标 {}", cfg.target_type);
+        } else {
+            cfg.target_type = "c2c".into();
+            cfg.target_id = target_id.trim().to_string();
+        }
+        match QqSender::from_config(&cfg) {
+            Some(s) => {
+                self.set_qq(Some(s));
+                true
+            }
+            None => {
+                log_warn!("QQ 扫码绑定：凭据不完整（AppID/AppSecret/目标为空），通道未启用");
+                false
+            }
+        }
+    }
+
     /// QQ 自定义菜单管理（LuCI `qq_menu` RPC）：set=覆盖配置默认菜单，get=查询当前菜单。
     ///
     /// 自定义菜单仅 C2C（单聊）场景生效（官方限制），对所有用户生效；
@@ -971,12 +1006,56 @@ async fn send_webhook(hook: &str, content: &str, fmt: crate::config::WechatMsgFo
     Err(format!("重试 {NOTIFY_MAX_RETRIES} 次均失败（详见日志）"))
 }
 
+/// 日志脱敏：抹掉 URL 的查询串 / 片段。
+///
+/// 企业微信 webhook 的密钥就在 `?key=...` 里，ureq 的 Transport 错误会把整个
+/// URL 带进 Display；直接 log 出来等于把凭据写进 syslog 与前端日志页。
+/// 这里保留 scheme://host/path（排障需要知道打到哪个接口），只抹掉参数。
+pub(crate) fn redact_url(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut rest = text;
+	while let Some(pos) = rest.find(['?', '#']) {
+		let head = &rest[..pos];
+		if head.contains("://") {
+			out.push_str(head);
+			out.push_str("?…");
+			let tail = &rest[pos + 1..];
+			let end = tail
+				.find(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+				.unwrap_or(tail.len());
+			rest = &tail[end..];
+		} else {
+			out.push_str(&rest[..pos + 1]);
+			rest = &rest[pos + 1..];
+		}
+	}
+	out.push_str(rest);
+	out
+}
+
+/// 日志脱敏：openid / group_openid 这类用户标识只留首尾。
+///
+/// 完整 openid 是可关联到个人的身份凭据，不该进日志；留首尾三位既能对得上
+/// 「是不是同一个目标」，又不泄露完整值。
+pub(crate) fn mask_id(id: &str) -> String {
+	let n = id.chars().count();
+	if n == 0 {
+		return "-".to_string();
+	}
+	if n <= 6 {
+		return "***".to_string();
+	}
+	let head: String = id.chars().take(3).collect();
+	let tail: String = id.chars().skip(n - 3).collect();
+	format!("{head}…{tail}")
+}
+
 fn post_webhook(hook: &str, body: &str) -> Result<(), String> {
     let resp = ureq::post(hook)
         .timeout(Duration::from_secs(10))
         .set("Content-Type", "application/json")
         .send_string(body)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| redact_url(&e.to_string()))?;
 
     if resp.status() != 200 {
         return Err(format!("HTTP {}", resp.status()));
@@ -1026,7 +1105,7 @@ pub fn now_string() -> String {
 }
 
 /// 号码归一化：剥掉前导 `+` 与国家码 `86`，与前端 `Parse.normalizePhoneNumber`
-/// （`htdocs/.../at-webserver/parse.js`）**保持同一规则**。
+/// （`htdocs/.../mt5700d/parse.js`）**保持同一规则**。
 ///
 /// 为什么必须统一：同一个联系人会以三种面貌出现 ——
 /// 短信 PDU 里的 `8613800138000`、`+CLIP` 里的 `+8613800138000`、
@@ -2186,5 +2265,42 @@ mod tests {
         let req2 = tokio::time::timeout(Duration::from_secs(5), server2).await
             .expect("限频开启时测试推送仍必须直发（绕过门控）").expect("任务应完成");
         assert!(req2.contains("测试消息"));
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::{mask_id, redact_url};
+
+    #[test]
+    fn webhook_key_is_stripped_from_transport_error() {
+        let raw = "Transport(Error { kind: TimedOut, url: \"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=SECRET-KEY-123\" })";
+        let out = redact_url(raw);
+        assert!(!out.contains("SECRET-KEY-123"), "凭据不得进日志: {out}");
+        assert!(out.contains("qyapi.weixin.qq.com/cgi-bin/webhook/send"), "接口路径要保留便于排障: {out}");
+        assert!(out.contains("TimedOut"), "错误类型要保留: {out}");
+    }
+
+    #[test]
+    fn openid_in_url_path_is_not_a_query_but_token_url_is_masked() {
+        // 查询串形态（access_token）必须抹掉
+        let raw = "url: \"https://api.bot.qq.com/v2/users/ABC/messages?access_token=TOK123\"";
+        let out = redact_url(raw);
+        assert!(!out.contains("TOK123"), "{out}");
+        // 无查询串时原样保留，不能误伤
+        let plain = "HTTP 400: bad request";
+        assert_eq!(redact_url(plain), plain);
+        // 普通文本里的问号不是 URL，不该被抹
+        let q = "失败原因是什么? 请检查配置";
+        assert_eq!(redact_url(q), q);
+    }
+
+    #[test]
+    fn mask_id_keeps_head_and_tail_only() {
+        assert_eq!(mask_id(""), "-");
+        assert_eq!(mask_id("ABC123"), "***");
+        let out = mask_id("0123456789ABCDEF");
+        assert_eq!(out, "012…DEF");
+        assert!(!out.contains("3456789ABC"));
     }
 }

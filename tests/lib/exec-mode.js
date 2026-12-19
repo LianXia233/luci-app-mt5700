@@ -15,16 +15,15 @@ const ROOT = path.join(__dirname, '..', '..');
 /*
  * 这些脚本由 procd（init.d）、uci-defaults、hotplug、CI 构建入口、测试 harness
  * 或按路径直接调用，一旦在 git 索引里丢失 100755 就会 Permission denied
- * （曾发生：跨平台补 SPDX 头时把 on-uplink.sh 提交成 100644）。
+ * （曾发生：跨平台补 SPDX 头时把关键入口提交成 100644）。
  * 覆盖仓库全部 100755 入口；执行入口目录内的新增文件由 EXEC_ONLY_DIRS
  * 反向断言强制登记，不依赖人工自觉。
  */
 const REQUIRED_EXECUTABLES = [
-	'root/etc/init.d/at-webserver',
-	'root/etc/uci-defaults/at-webserver',
-	'root/etc/hotplug.d/iface/99-at-webserver',
-	'root/etc/hotplug.d/usb/99-at-webserver',
-	'root/usr/libexec/at-webserver/on-uplink.sh',
+	'root/etc/init.d/mt5700d',
+	'root/etc/uci-defaults/mt5700d',
+	'root/etc/hotplug.d/iface/99-mt5700d',
+	'root/etc/hotplug.d/usb/99-mt5700d',
 	'scripts/sdk-build.sh',
 	'tests/iface/interface-selection.sh',
 	'tests/mock-modem/e2e-test.js',
@@ -53,7 +52,7 @@ const SHELL_SCRIPTS = REQUIRED_EXECUTABLES.filter(function (f) {
 /*
  * 这些目录下的文件按定义就是执行入口（procd init.d / uci-defaults 首次配置 /
  * hotplug / libexec 调用脚本）。反向断言：目录内每个 git blob 都必须登记进
- * REQUIRED_EXECUTABLES。本仓库执行位回退已发生多次（init.d 两次、on-uplink.sh
+ * REQUIRED_EXECUTABLES。本仓库执行位回退已发生多次（init.d 两次、历史迁移脚本
  * 一次），「新增时记得登记」的注释约束正是历史上失效的那种，因此把登记完整性
  * 本身也变成断言：新增同类脚本忘记登记会直接失败，而不是静默漏过。
  */

@@ -6,7 +6,7 @@
 
 **专为 Debian / Ubuntu Linux 打造的 MT5700M 5G 模组独立管理套件与系统级守护服务**
 
-[![Version](https://img.shields.io/badge/Version-debian--v1.32.13-3b82f6?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-debian--v2.2.1-3b82f6?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md)
 [![Debian CI](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/build-deb.yml?branch=Debian&label=Debian%20Build%20(deb)&style=flat-square&logo=debian&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/build-deb.yml)
 [![Static Checks](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/checks.yml?branch=Debian&label=Checks&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/checks.yml)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
@@ -23,8 +23,9 @@
 [![CNB Mirror](https://img.shields.io/badge/镜像仓库-CNB-2F54EB?style=flat-square)](https://cnb.cool/LianXia233/luci-app-mt5700)
 
 <p align="center">
-  <b>🐧 脱离 OpenWrt 专有组件</b>：将 12 个现代化管理视图与高性能常驻后端完整迁移至通用 Linux<br>
-  无缝替代 LuCI / ubus / UCI · 纯 Rust 异步并发后端 · systemd 原生守护 · 串口独占优先级调度 · 官方 amd64/arm64 deb 云编译
+  <b>🐧 脱离 OpenWrt 专有组件</b>：将 12 个现代化管理视图、Rust/Tokio 原生后端与外部 WebSocket RPC 完整迁移至通用 Linux<br>
+  无缝替代 LuCI / ubus / UCI · 纯 Rust 异步并发后端 · systemd 原生守护 · 串口独占优先级调度 · 官方 amd64/arm64 deb 云编译<br>
+  <b>v2.2.1</b>：同步 main v2.2.1（Rust 原生后端、外部 WebSocket RPC、QQ 扫码绑定、AT 权威时刻 <code>at_ms</code>、短信中心移动端排版优化）
 </p>
 
 <p align="center">
@@ -66,7 +67,9 @@
 | 🔍 **全网扫频与锁频** | 异步全网盲扫任务（支持进度实时回显与随时中断取消）、日夜双策略定时频段倒换编排 |
 | 💬 **短信中心与交互** | 现代化对话式短信收发/批量删除/导出、SMSC 短信中心设置、USSD 交互指令 |
 | 🔔 **多通道智能告警** | 短信/来电/信号异常事件捕获，支持 **企业微信 WebHook** 与 **QQ 机器人（官方 API v2）** 实时推送 |
-| 🛠️ **模组维护与终端** | 在线 FOTA 固件升级、Web 交互式 AT 调试终端、实时运行日志滚屏、journalctl 系统日志一键回溯 |
+| 🛠️ **模组维护与终端** | 在线 FOTA 固件升级、AT 调试终端（9 条常用只读命令卡片 + 8 组折叠命令库）、实时运行日志滚屏（21 类分类筛选）、journalctl 系统日志一键回溯 |
+| 🔑 **QQ 扫码绑定** | 手机 QQ 扫码一次取回 AppID / AppSecret / openid，AES-256-GCM 本地解密后写入配置并热替换通道，凭据文件权限收紧 0600 |
+| 🔌 **外部 WebSocket RPC** | 供第三方服务接入的二进制协议 WS RPC（默认关闭，`127.0.0.1:6767/ws`，`ws_rpc_scope=local\|lan`），独立握手令牌 `websocket_auth_key`，含 `/healthz` |
 
 ---
 
@@ -77,7 +80,10 @@ Debian 分支采用高内聚、低耦合的松散分层架构设计，实现了�
 ```
 浏览器 (客户端) ──────── HTTP (:9000) ────────> at-webserver (Rust + Tokio)
       │                                                ├── httpserver.rs    HTTP RESTful API + WebSocket + 静态 WebUI
-      │                                                ├── rpcserver.rs     TCP newline-JSON RPC (保留，用于 e2e/内部调试)
+      │                                                ├── rpcserver.rs     统一业务分发 RpcServer (HTTP / WS RPC / 回环测试共用)
+      │                                                ├── ws_rpc.rs        外部 WebSocket RPC (axum 0.8，默认关闭，:6767/ws)
+      │                                                ├── qqqr.rs          QQ 扫码绑定 (建任务/出码/轮询/AES-256-GCM 解密)
+      │                                                ├── system/          纯 Rust 系统抽象 (UCI 解析/ubus/rtnetlink/uevent/串口扫描)
       │                                                ├── atclient.rs      AT 客户端 (串口/TCP 独占管道 + 双级优先级队列)
       │                                                ├── schedule.rs      定时锁频调度编排
       │                                                ├── urc.rs           主动上报分发总线 (短信/来电/URC 事件分发)
@@ -110,10 +116,11 @@ Debian 分支采用高内聚、低耦合的松散分层架构设计，实现了�
 │   ├── luci.js                    # LuCI 兼容垫片 (桥接 L.rpc / L.uci / L.fs / E)
 │   ├── shell.css                  # Debian 独立外壳框架样式
 │   ├── _layout-test/              # 离线布局回归测试与静态栅格预览
-│   └── luci-static/               # 与 main 分支 htdocs 保持同源逐字节同步
+│   └── luci-static/               # 与 main 分支 htdocs 保持同源逐字节同步（v2.x 资源目录 mt5700d/）
 ├── src/rust/src/                  # 后端核心源码 (Rust + Tokio)
-│   ├── httpserver.rs              # [新增] HTTP REST API + WebSocket 服务
-│   ├── configstore.rs             # [新增] JSON 配置存储引擎 (完全替代 UCI)
+│   ├── httpserver.rs              # [Debian 专属] HTTP API + /ws + 静态 WebUI（统一转调 dispatch_ws_call）
+│   ├── ws_rpc.rs                  # [main v2.2.0] 外部 WebSocket RPC 服务
+│   ├── configstore.rs             # [Debian 专属] JSON 配置存储引擎 (完全替代 UCI)
 │   ├── config.rs                  # 扁平化配置解析 (沿用 UCI 语义键名)
 │   ├── rpcserver.rs               # TCP RPC 兼容服务与核心业务管道
 │   └── ...                        # AT 队列 / 调度器 / URC 事件总线
@@ -144,10 +151,10 @@ Debian 分支采用高内聚、低耦合的松散分层架构设计，实现了�
 
 ```bash
 # 适用于树莓派 4/5、ARM 工业网关 (aarch64 / arm64)
-sudo apt install ./at-webserver_1.32.13-1_arm64.deb
+sudo apt install ./at-webserver_2.2.1-1_arm64.deb
 
 # 适用于 PC、x86 软路由、云服务器、虚拟机 (x86_64 / amd64)
-sudo apt install ./at-webserver_1.32.13-1_amd64.deb
+sudo apt install ./at-webserver_2.2.1-1_amd64.deb
 ```
 
 > [!TIP]
@@ -235,7 +242,8 @@ debian/build-deb.sh --revision 2
 http://<设备IP>:9000
 ```
 
-- **默认侦听端口**：`0.0.0.0:9000`
+- **默认侦听端口**：`0.0.0.0:9000`（配置键 `http_port` / `http_bind` / `web_root` / `auth_key`）
+- **外部 WebSocket RPC**：默认关闭；在「服务配置 → 连接 → RPC 服务」或 `/etc/mt5700/config.json` 中设置 `ws_rpc_enabled=1`、`ws_rpc_port=6767`、`ws_rpc_scope=local|lan` 与独立令牌 `websocket_auth_key`（与 HTTP `auth_key`、`ubus_auth_key` 互不复用）
 - **串口探测模式**：默认 `auto`（智能识别 PCUI 串口，优先探测 `/dev/ttyUSB1`）
 - **默认波特率**：`115200`
 - **访问认证**：默认空（无须鉴权，可在配置中启用 `auth_key`）
@@ -317,7 +325,10 @@ Debian 分支提供了标准的 RESTful 与全双工通信接口，支持自动�
 | `POST` | `/api/rpc/mt5700/notify_test` | 企业微信 WebHook / QQ 机器人推送通道快速连通性测试 |
 | `POST` | `/api/rpc/mt5700/qq_bind_status` | 查询 QQ 官方开放平台机器人的账号绑定状态与菜单配置 |
 | `POST` | `/api/rpc/mt5700/task_status` | 查询/列出/取消正在后台执行的长时间异步任务（如全网扫频） |
-| `POST` | `/api/rpc/service/list\|set` | 服务管理与兼容接口映射 |
+| `POST` | `/api/rpc/mt5700/qq_qr_start\|poll\|cancel` | QQ 机器人扫码绑定（出码 / 轮询 / 取消） |
+| `POST` | `/api/rpc/mt5700/events\|logs\|netrate\|usb\|usage_ctl` | 其余业务方法统一走 `/api/rpc/mt5700/<method>`，与 main 的 ubus 对象 `mt5700d` 同名同参（含 `at_ms` 权威时刻） |
+| `GET` | `/api/net/interfaces` | 本机网络接口名列表（服务配置页接口下拉数据源） |
+| `POST` | `/api/rpc/service/list\|set\|delete`、`/api/rpc/rc/init` | 服务管理与 systemd 兼容接口映射 |
 
 ### 3. 配置管理与全双工推送
 
@@ -331,6 +342,8 @@ Debian 分支提供了标准的 RESTful 与全双工通信接口，支持自动�
 | `GET` | `/ws` | **WebSocket 全双工端点**：实时监听短信息、来电呼入、扫频实时进度与模组 URC |
 
 > [!NOTE]
+> **外部 WebSocket RPC**：启用 `ws_rpc_enabled=1` 后监听 `ws://127.0.0.1:6767/ws`（`ws_rpc_scope=lan` 时监听 `0.0.0.0`），握手令牌为 `websocket_auth_key`（`?token=` 或 `Authorization: Bearer`），协议与帧格式见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)；`/healthz` 返回协议版本与状态修订号。
+>
 > **API 鉴权规范**：当在配置中设置了 `auth_key` 时：
 > - HTTP 请求头须携带：`X-Auth-Key: <your_key>`；
 > - WebSocket 连接须在 Query 中携带：`ws://<ip>:9000/ws?key=<your_key>`。
@@ -346,15 +359,16 @@ Debian 分支提供了标准的 RESTful 与全双工通信接口，支持自动�
 | **操作系统** | OpenWrt 24.10 / 25.x、ImmortalWrt | Debian 13+ (Trixie)、Ubuntu 24.04 LTS+ |
 | **服务守护** | procd (`/etc/init.d/at-webserver`) | systemd (`at-webserver.service`) |
 | **前端呈现** | 原生 LuCI 页面框架（由 `uhttpd` 服务） | 独立轻量 WebUI（Rust 后端自托管在端口 9000） |
-| **前后端通道** | `ubus` → `ucode` 转换中间件 → TCP RPC | 标准 HTTP RESTful API + 全双工 WebSocket |
-| **配置存储** | UCI 扁平文件（`/etc/config/at-webserver`） | 现代 JSON 配置（`/etc/mt5700/config.json`） |
+| **前后端通道** | rpcd `ubus` 进程内对象 `mt5700d`（ucode 代理）+ 可选外部 WS RPC | 标准 HTTP API（`/api/rpc/mt5700/<method>` 统一分发）+ `/ws` 事件推送 + 可选外部 WS RPC（`ws_rpc.rs`，默认关闭） |
+| **配置存储** | UCI 扁平文件（`/etc/config/mt5700d`） | 现代 JSON 配置（`/etc/mt5700/config.json`） |
+| **原生后端模块** | `system/` UCI/ubus/firewall/rtnetlink/uevent/serial 全量启用 | 保留 `system/` 抽象（仅解析/串口扫描等无副作用部分），OpenWrt 专属 `dns/migrate/modemif/poststart/ubus_rpc/uplink` 不编译 |
 | **网口状态机**| netifd / hotplug / ifup 协同 | `on-uplink.sh` DHCP 自动挂载钩子 |
 | **系统日志** | syslogd / `logread` | systemd `journalctl` |
 | **软件打包** | `.ipk` / `.apk`（OpenWrt SDK 交叉编译） | `.deb` 标准包（支持 apt 安装管理与版本升级） |
 | **编译机制** | 依赖对应架构的 OpenWrt SDK | 原生 `cargo build` 或一键 `build-deb.sh` |
 | **前端资源** | 可在构建期执行压缩（`LUCI_MINIFY_JS`） | **保持源码直出不压缩**，极其利于排查与二开 |
 | **CI 云编译** | GitHub Actions 矩阵构建 ipk/apk | GitHub 官方原生 x86_64 与 arm64 双 runner 构建 deb |
-| **发布标签** | `v*`（如 `v1.32.13`） | 空间完全隔离的 `debian-v*`（如 `debian-v1.32.13`） |
+| **发布标签** | `v*`（如 `v2.2.1`） | 空间完全隔离的 `debian-v*`（如 `debian-v2.2.1`） |
 
 ---
 
@@ -364,7 +378,7 @@ Debian 分支提供了标准的 RESTful 与全双工通信接口，支持自动�
 
 | 资源类别 | 对应路径文件 | 同步与处理策略 |
 | :--- | :--- | :--- |
-| **主线同源继承** | `htdocs/luci-static/resources/**` 全部资源 | 由 `debian/sync-webui.sh` 脚本全量拉取，`tests/debian-webui-test.js` 逐字节校验 |
+| **主线同源继承** | `htdocs/luci-static/resources/mt5700d/**` 与 `view/mt5700d/**` | 由 `debian/sync-webui.sh` 脚本全量拉取，`tests/debian-webui-test.js` 逐字节校验 |
 | **Debian 特有外壳** | `webui/luci.js`<br>`webui/app.js`<br>`webui/shell.css`<br>`webui/index.html` | **严禁被覆盖**！包含 LuCI 垫片、hash 路由加载器与独立版布局外壳 |
 | **后端实现** | `src/rust/` | 同步主线 AT 状态机、通知系统、扫频等核心，附加专属 `httpserver.rs` 与 `configstore.rs` |
 | **Debian 套件** | `debian/**` | 独立维护 systemd 单元、deb 打包、on-uplink 脚本与 CI 校验 |
@@ -441,6 +455,7 @@ http://<host>:9000/_layout-test/status-mock.html
 WebUI 界面保留了以下角色的二次创作装饰素材，**均不属于 GPL-3.0-only 授权范围**：
 - **头像图标** `mascot.png`：《异环》（NTE）「薄荷」，著作权归苏州幻塔网络科技有限公司（Hotta Studio）/ 完美世界游戏所有。
 - **全屏背景** `bg/character-*.webp`：《蔚蓝档案》（Blue Archive）「阿罗娜 / 彩奈」与「普拉娜」，权利归属 `© NEXON Games Co., Ltd. & Yostar, Inc.`。
+- **授权状态**：本仓库尚未取得权利人的书面许可，也未留存可核验的官方开放许可；项目开源或非商业使用的描述均不构成权利人的授权。
 - **免责与合规声明**：上述素材仅用于个人开源项目的界面美化，不代表权利人任何形式的商业授权。若权利人提出合规要求，维护者将即时移除或替换。素材指纹与处置方案详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 ### 第三方组件依赖许可

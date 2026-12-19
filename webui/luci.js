@@ -2,7 +2,7 @@
 /*
  * LuCI 兼容垫片（Debian 独立 WebUI 专用）。
  *
- * 目标：让 LuCI 风格视图代码（at-webserver/* 与 view/at-webserver/*）在不修改
+ * 目标：让 LuCI 风格视图代码（mt5700d/* 与 view/mt5700d/*）在不修改
  * 业务逻辑的前提下直接运行。仅实现本项目实际用到的那一小部分 LuCI API：
  *
  *   L.Class.extend / L.view.extend   —— 类与视图基类
@@ -165,7 +165,6 @@
 				else if (params.cats) q += '&cats=' + encodeURIComponent(params.cats);
 				return httpJson('/api/logs?' + q);
 			}
-			if (method === 'logs') return httpJson('/api/logs?since=' + encodeURIComponent(params.since || 0) + '&limit=' + encodeURIComponent(params.limit || 300));
 			if (method === 'netrate') return httpJson('/api/netrate?device=' + encodeURIComponent(params.device || ''));
 			if (method === 'usb') return httpJson('/api/usb');
 			/* 语义化 RPC（与通用转发等价，显式列出便于核对）：
@@ -203,19 +202,14 @@
 
 	var uciCache = {};      /* 最近一次从后端拉到的键值 */
 	var uciStaged = {};     /* set() 暂存、待 save() 落盘 */
-	var uciLoaded = {};
 
-	/* main 的服务配置页沿用 OpenWrt 的 websocket_* 键；Debian 独立版实际是
-	 * HTTP 服务，配置键为 http_port/http_bind/auth_key。这里做双向映射，
-	 * 页面无需改代码就能读写正确的 Debian 配置。 */
-	var UCI_KEY_MAP = {
-		websocket_port: 'http_port',
-		websocket_bind: 'http_bind',
-		websocket_auth_key: 'auth_key'
-	};
-	function mapKey(k) {
-		return UCI_KEY_MAP[k] || k;
-	}
+	/* v2.2.1 起 main 前端直接读写 ws_rpc_enabled / ws_rpc_port / ws_rpc_scope /
+	 * websocket_auth_key（外部 WebSocket RPC）与 ubus_auth_key；Debian 独立版
+	 * 的 HTTP 服务认证键是 config.json 的 auth_key，与它们互相独立、不再做映射。 */
+	var uciLoaded = {};
+	/* 服务配置页通过 L.uci.load('network') + sections('network','interface') 取
+	 * 本机接口名（OpenWrt 上来自 /etc/config/network，Debian 上读 /sys/class/net）。 */
+	var netIfaces = [];
 
 	function normalizeVal(v) {
 		return (v == null) ? null : String(v);
@@ -223,6 +217,12 @@
 
 	var uci = {
 		load: function (name) {
+			if (name === 'network') {
+				return httpJson('/api/net/interfaces').then(function (r) {
+					netIfaces = (r && Array.isArray(r.interfaces)) ? r.interfaces : [];
+					return { interfaces: netIfaces };
+				}).catch(function () { netIfaces = []; return { interfaces: [] }; });
+			}
 			return httpJson('/api/config').then(function (map) {
 				uciCache = map || {};
 				uciLoaded[name || 'at-webserver'] = true;
@@ -231,27 +231,34 @@
 		},
 		get: function (conf, section, option) {
 			void conf; void section; /* Debian 后端为扁平键值，等价 config 段 */
-			var k = mapKey(option);
-			if (uciStaged.hasOwnProperty(k)) return normalizeVal(uciStaged[k]);
-			if (uciCache.hasOwnProperty(k)) return normalizeVal(uciCache[k]);
+			if (uciStaged.hasOwnProperty(option)) return normalizeVal(uciStaged[option]);
+			if (uciCache.hasOwnProperty(option)) return normalizeVal(uciCache[option]);
 			return null;
 		},
 		set: function (conf, section, option, value) {
 			void conf; void section;
-			uciStaged[mapKey(option)] = normalizeVal(value);
+			uciStaged[option] = normalizeVal(value);
 			return Promise.resolve(true);
 		},
 		unset: function (conf, section, option) {
 			void conf; void section;
-			delete uciStaged[mapKey(option)];
+			delete uciStaged[option];
 			return Promise.resolve(true);
 		},
 		changes: function () {
 			var keys = Object.keys(uciStaged);
 			return Promise.resolve(keys.map(function (k) { return { key: k }; }));
 		},
-		/* 独立版配置是扁平键值，没有 UCI section；网络接口下拉由 /dev 与内置空表兜底。 */
-		sections: function () { return []; },
+		/* 独立版配置是扁平键值（单 section `config`）；仅 network/interface 一节
+		 * 由后端 /api/net/interfaces 合成，供服务配置页的接口下拉使用。 */
+		sections: function (conf, type) {
+			if (conf === 'network' && type === 'interface') {
+				return netIfaces.map(function (n) {
+					return { '.name': n, '.type': 'interface', 'device': n };
+				});
+			}
+			return [];
+		},
 		delete: function (conf, section, option) { return this.unset(conf, section, option); },
 		save: function () {
 			if (!Object.keys(uciStaged).length) {
@@ -310,7 +317,7 @@
 		rpc: rpc,
 		uci: uci,
 		fs: fsApi,
-		env: { resource_version: 'debian-1.32.13' },
+		env: { resource_version: 'debian-2.2.1' },
 		url: function (path) { return path; },
 		resolveDefault: function (v, def) { return (v == null) ? def : v; },
 		bind: function (fn, ctx) {

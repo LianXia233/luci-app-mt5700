@@ -4,22 +4,23 @@
 //! 与 TCP RPC（rpcserver.rs，用于 mock-modem e2e 与本地调试）共享同一套
 //! 核心组件：AT 队列、事件总线、后台任务、状态缓存、定时锁频调度。
 //!
-//! API 一览：
-//!   POST /api/at            {cmd}                  执行 AT 命令（High 优先级）
+//! API 一览（业务 RPC 全部转调 `RpcServer::dispatch_ws_call`，与 main 的 ubus 对象同源）：
+//!   POST /api/at            {cmd}                  执行 AT 命令（含 at_ms 权威时刻）
 //!   GET  /api/events?since  增量事件（事件总线，seq 单调递增）
-//!   GET  /api/logs?since&limit   后端运行日志
-//!   GET  /api/netrate?device     接口累计字节数（sysfs，不占 AT 通道）
+//!   GET  /api/logs?since&limit&cats   后端运行日志（含 categories/plugin_file）
+//!   GET  /api/netrate            实时速率计数器（usage.counters，与统计口径一致）
 //!   GET  /api/usb                模组 USB 链路速率（sysfs，不占 AT 通道）
 //!   GET  /api/syslog?lines       系统日志（journalctl -t at-webserver）
+//!   GET  /api/net/interfaces     本机网络接口名列表（服务配置页接口下拉）
 //!   GET/POST /api/config         配置读取 / 合并落盘（JSON 扁平键值）
 //!   POST /api/config/apply       热应用；结构性变更返回 restart_required
 //!   GET  /api/service/status     版本/PID/运行时长/串口清单
 //!   POST /api/service/restart    延时后退出进程（systemd 自动拉起）
 //!   GET/POST /api/file/read|write|list|stat   受限文件访问（日志文件等）
-//!   POST /api/rpc/mt5700/usage                流量使用量快照（常驻采样，从 main 同步）
-//!   POST /api/rpc/mt5700/usage_ctl            使用量控制：reset / persist_on / persist_off / set_reset_day / set_source
-//!   POST /api/rpc/mt5700/notify_test          推送通道测试（企业微信 / QQ，可选 channel）
-//!   POST /api/rpc/mt5700/sms                  短信事务（list/send/delete/容量/存储/短信中心/会话租约）
+//!   POST /api/rpc/service/list|set|delete      procd 兼容（systemd 托管）
+//!   POST /api/rpc/rc/init                       rc 兼容
+//!   POST /api/rpc/mt5700/<method>  统一 RPC 分发（batch/events/logs/sms/netrate/
+//!                                  usage/usage_ctl/usb/notify_test/qq_*/task_id 等）
 //!   GET  /ws                     WebSocket 事件推送（每 400ms 批量增量；每 30s ping 保活）
 //!
 //! 认证：配置 auth_key 后，/api 与 /ws 需携带 X-Auth-Key 头（/ws 可用 ?key=）；
@@ -27,7 +28,7 @@
 
 use crate::config::{Config, DEFAULT_WEB_ROOT};
 use crate::configstore;
-use crate::rpcserver::RpcServer;
+use crate::rpcserver::{RpcCallError, RpcServer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,8 +47,8 @@ const RESTART_KEYS: &[&str] = &[
     "enabled", "connection_type", "network_host", "network_port", "network_timeout",
     "serial_port", "serial_port_custom", "serial_baudrate", "serial_timeout",
     "autodial_enable", "autodial_mode",
-    "http_port", "http_bind", "web_root", "auth_key", "websocket_auth_key",
-    "cellscan_timeout", "netdev", "uplink_hook",
+    "http_port", "http_bind", "web_root", "auth_key", "websocket_auth_key", "ubus_auth_key",
+    "ws_rpc_enabled", "ws_rpc_port", "ws_rpc_scope", "cellscan_timeout", "netdev", "uplink_hook",
     "notify_sms", "notify_call", "notify_memory_full", "notify_signal",
     "wechat_webhook", "log_file",
     // 通知总开关与模板：Notifier 在启动时拷走一份
@@ -72,10 +73,6 @@ pub struct HttpServer {
     cur_map: Arc<RwLock<configstore::ConfigMap>>,
     /// 保存时实际发生变更的结构性键（apply 时据此判定 restart_required）。
     pending_restart: Arc<RwLock<Vec<String>>>,
-    /// 流量使用量统计器（usage / usage_ctl RPC，从 main 分支同步）。
-    usage: Arc<crate::usage::UsageTracker>,
-    /// 通知器（notify_test 推送通道测试，从 main 分支同步）。
-    notifier: Arc<crate::notify::Notifier>,
     started: Instant,
     ctx: tokio::sync::watch::Receiver<bool>,
 }
@@ -114,13 +111,26 @@ fn err_json(status: u16, msg: &str) -> Response {
     Response::json(status, &json!({ "error": msg }))
 }
 
+/// 统一 RPC 结果 → HTTP 应答：业务结果 200；参数错误 400 / 不存在 404 / 其它 500。
+fn rpc_http(res: Result<Value, RpcCallError>) -> Response {
+    match res {
+        Ok(v) => ok_json(v),
+        Err(e) => {
+            let status = match e.code {
+                -32602 => 400,
+                -32002 => 404,
+                _ => 500,
+            };
+            err_json(status, &e.message)
+        }
+    }
+}
+
 impl HttpServer {
     pub fn new(
         rpc: Arc<RpcServer>,
         cfg: Arc<RwLock<Config>>,
         cur_map: configstore::ConfigMap,
-        usage: Arc<crate::usage::UsageTracker>,
-        notifier: Arc<crate::notify::Notifier>,
         ctx: tokio::sync::watch::Receiver<bool>,
     ) -> HttpServer {
         HttpServer {
@@ -128,8 +138,6 @@ impl HttpServer {
             cfg,
             cur_map: Arc::new(RwLock::new(cur_map)),
             pending_restart: Arc::new(RwLock::new(Vec::new())),
-            usage,
-            notifier,
             started: Instant::now(),
             ctx,
         }
@@ -170,8 +178,6 @@ impl HttpServer {
             cfg: self.cfg.clone(),
             cur_map: self.cur_map.clone(),
             pending_restart: self.pending_restart.clone(),
-            usage: self.usage.clone(),
-            notifier: self.notifier.clone(),
             started: self.started,
             ctx: self.ctx.clone(),
         }
@@ -269,44 +275,38 @@ impl HttpServer {
                 if cmd.is_empty() {
                     return err_json(400, "缺少参数 cmd");
                 }
-                let resp = self.rpc.run_command(cmd).await;
-                let mut body = json!({
-                    "success": resp.success,
-                    "data": resp.data,
-                    "error": resp.error,
-                });
-                /* main 前端 sendCommand 依赖 cause 区分超时/熔断（rpcserver 同款判空，
-                 * 避免 JSON 显式出现 cause:null）。 */
-                if let Some(cause) = resp.cause {
-                    body["cause"] = Value::String(cause);
-                }
-                ok_json(body)
+                /* 统一走业务分发：与 main 的 ubus `at` 方法同源（含 at_ms 权威时刻、
+                 * IMEI 写入防护的业务失败对象）。 */
+                rpc_http(self.rpc.dispatch_ws_call("at", json!({ "cmd": cmd })).await)
             }
             ("GET", "/api/events") => {
                 let since = req.query.get("since").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                let (seq, events) = self.rpc.events_since(since).await;
+                let (seq, events) = self.rpc.events_since(since);
                 ok_json(json!({ "seq": seq, "events": events }))
             }
             ("GET", "/api/logs") => {
                 let since = req.query.get("since").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
                 let limit = req.query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(300);
-                let cats: Option<Vec<String>> = req.query.get("cats").map(|s| {
-                    crate::logger::parse_cat_filter(s)
-                });
-                let (seq, entries) = crate::logger::snapshot_cats(since, limit.min(1200), cats.as_deref());
-                let (file_on, file_path, file_cap) = crate::logger::plugin_file_info();
-                ok_json(json!({
-                    "seq": seq,
-                    "entries": entries,
-                    "categories": crate::logcat::table(),
-                    "plugin_file": { "enabled": file_on, "path": file_path, "max_bytes": file_cap }
-                }))
+                let mut params = json!({ "since": since, "limit": limit });
+                if let Some(cats) = req.query.get("cats") {
+                    if !cats.trim().is_empty() {
+                        params["cats"] = Value::String(cats.clone());
+                    }
+                }
+                rpc_http(self.rpc.dispatch_ws_call("logs", params).await)
             }
-            ("GET", "/api/netrate") => self.netrate(req.query.get("device").map(|s| s.as_str())).await,
-            ("GET", "/api/usb") => ok_json(usb_info()),
+            ("GET", "/api/netrate") => {
+                rpc_http(self.rpc.dispatch_ws_call("netrate", json!({})).await)
+            }
+            ("GET", "/api/usb") => {
+                rpc_http(self.rpc.dispatch_ws_call("usb", json!({})).await)
+            }
             ("GET", "/api/syslog") => {
                 let lines = req.query.get("lines").and_then(|v| v.parse::<usize>().ok()).unwrap_or(200).min(2000);
                 ok_json(syslog(lines).await)
+            }
+            ("GET", "/api/net/interfaces") => {
+                ok_json(json!({ "interfaces": net_interfaces() }))
             }
             ("GET", "/api/config") => {
                 let map = self.cur_map.read().await.clone();
@@ -362,9 +362,22 @@ impl HttpServer {
             ("GET", "/api/file/list") => file_list(req.query.get("path").map(|s| s.as_str()).unwrap_or("")),
             ("GET", "/api/file/stat") => file_stat(req.query.get("path").map(|s| s.as_str()).unwrap_or("")),
             // procd/ubus 兼容：服务状态 / 启停（Debian 由 systemd 托管，进程退出后自动拉起）。
+            // main v2.x 前端用服务名 `mt5700d` 与二进制 `/usr/bin/mt5700d`；
+            // 这里同时提供 mt5700d 与 at-webserver 两个键，命令路径保留前端期望的 mt5700d（file/stat 映射到实际二进制）。
             ("POST", "/api/rpc/service/list") => {
                 let pid = std::process::id();
                 ok_json(json!({
+                    "mt5700d": {
+                        "instances": {
+                            "instance1": {
+                                "running": true,
+                                "pid": pid,
+                                "command": ["/usr/bin/mt5700d"],
+                                "respawn": { "threshold": 3600, "timeout": 5, "retry": 5 },
+                                "respawn_count": 0
+                            }
+                        }
+                    },
                     "at-webserver": {
                         "instances": {
                             "instance1": {
@@ -402,175 +415,35 @@ impl HttpServer {
                     ok_json(json!({ "ok": false, "error": "Debian 版请用 systemctl stop at-webserver" }))
                 }
             }
-            // 批量 AT：前端 status 页一轮查询合并成一次请求。
-            ("POST", "/api/rpc/mt5700/batch") => {
-                let body = match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => return err_json(400, &format!("请求体不是有效 JSON: {e}")),
-                };
-                let cmds = body.get("cmds").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let mut items = Vec::with_capacity(cmds.len());
-                for v in cmds {
-                    let cmd = v.as_str().unwrap_or("");
-                    let resp = self.rpc.run_command(cmd).await;
-                    let mut item = json!({
-                        "cmd": cmd,
-                        "success": resp.success,
-                        "data": resp.data,
-                        "error": resp.error,
-                    });
-                    if let Some(cause) = resp.cause {
-                        item["cause"] = Value::String(cause);
-                    }
-                    items.push(item);
+            // 统一 RPC 分发：/api/rpc/mt5700/<method> → RpcServer::dispatch_ws_call。
+            // 与 main 的 ubus 对象 mt5700d 同名同参同结果（batch/qq_bind_status/qq_menu/
+            // qq_qr_*/usage/usage_ctl/notify_test/sms/task_*/events/logs/netrate/usb 等）。
+            ("POST", p) if p.starts_with("/api/rpc/mt5700/") => {
+                let method = &p["/api/rpc/mt5700/".len()..];
+                let mut body = serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
+                if !body.is_object() {
+                    body = json!({});
                 }
-                ok_json(json!({ "success": true, "items": items }))
-            }
-            // QQ 绑定进度 / 自定义菜单（config-notify 页）。
-            ("POST", "/api/rpc/mt5700/qq_bind_status") => {
-                ok_json(self.rpc.qq_bind_status().await)
-            }
-            ("POST", "/api/rpc/mt5700/qq_menu") => {
-                let body = serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
-                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("set");
-                match self.rpc.qq_menu(action).await {
-                    Ok(mut result) => {
-                        result["success"] = json!(true);
-                        ok_json(result)
-                    }
-                    Err(e) => ok_json(json!({ "success": false, "action": action, "error": e })),
-                }
-            }
-            // 使用量快照（从 main 分支同步：常驻采样，与页面是否打开无关）。
-            ("POST", "/api/rpc/mt5700/usage") => {
-                let snap = self.usage.snapshot().await;
-                ok_json(serde_json::to_value(&snap).unwrap_or(json!({})))
-            }
-            // 使用量控制：reset / persist_on / persist_off / set_reset_day。
-            ("POST", "/api/rpc/mt5700/usage_ctl") => {
-                let body = match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => return err_json(400, &format!("请求体不是有效 JSON: {e}")),
-                };
-                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
-                match action {
-                    "reset" => {
-                        let snap = self.usage.reset().await;
-                        ok_json(serde_json::to_value(&snap).unwrap_or(json!({})))
-                    }
-                    "persist_on" => {
-                        let snap = self.usage.set_persist(true).await;
-                        ok_json(serde_json::to_value(&snap).unwrap_or(json!({})))
-                    }
-                    "persist_off" => {
-                        let snap = self.usage.set_persist(false).await;
-                        ok_json(serde_json::to_value(&snap).unwrap_or(json!({})))
-                    }
-                    "set_reset_day" => {
-                        /* 前端 rpcUsageCtl 声明 params: ['action', 'days'] 且按位置传参，
-                         * 垫片序列化为 {"action", "days"}；历史/命名对象调用则为 "day"。
-                         * 两个键都认，day 优先，避免清零日永远拿到 0 而保存失败。 */
-                        let day = body.get("day")
-                            .or_else(|| body.get("days"))
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0) as u32;
-                        match self.usage.set_reset_day(day).await {
-                            Ok(d) => {
-                                let snap = self.usage.snapshot().await;
-                                ok_json(serde_json::to_value(&snap).unwrap_or(json!({ "reset_day": d })))
+                /* 旧 Debian 前端 rpcUsageCtl 声明的是 `days`，新前端是 `day`：
+                 * day 优先，缺省时把 days 归一化过去。 */
+                if method == "usage_ctl" {
+                    if let Some(obj) = body.as_object_mut() {
+                        if !obj.contains_key("day") {
+                            if let Some(d) = obj.get("days").cloned() {
+                                obj.insert("day".to_string(), d);
                             }
-                            Err(e) => err_json(500, &e),
                         }
                     }
-                    // 统计来源切换（main 前端 network_status「流量统计来源」）：
-                    // 只接受 netdev / modem，归一化与配置写入在 usage 模块。
-                    "set_source" => {
-                        let source = body.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                        match self.usage.set_source(source).await {
-                            Ok(_) => {
-                                let snap = self.usage.snapshot().await;
-                                ok_json(serde_json::to_value(&snap).unwrap_or(json!({})))
-                            }
-                            Err(e) => err_json(500, &e),
-                        }
-                    }
-                    other => err_json(400, &format!("未知的 usage_ctl 动作: {other}")),
                 }
-            }
-            // 推送通道测试（从 main 分支同步）：固定文案直发指定通道。
-            // 请求体可选 {"channel":"wechat"|"qq"}，缺省为企业微信（兼容旧前端）。
-            ("POST", "/api/rpc/mt5700/notify_test") => {
-                let body = serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
-                let channel = body
-                    .get("channel")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("wechat")
-                    .to_string();
-                match self.notifier.notify_test(&channel).await {
-                    Ok(()) => ok_json(json!({ "success": true })),
-                    Err(e) => ok_json(json!({ "success": false, "error": e })),
+                match method {
+                    /* 短信失败统一平铺成 {"success": false, "error": "..."} 且保持 200：
+                     * 「模组回 ERROR」不等于「后端不可用」，用 5xx 会被前端熔断器误判。 */
+                    "sms" => match self.rpc.dispatch_ws_call(method, body).await {
+                        Ok(v) => ok_json(v),
+                        Err(e) => ok_json(json!({ "success": false, "error": e.message })),
+                    },
+                    _ => rpc_http(self.rpc.dispatch_ws_call(method, body).await),
                 }
-            }
-            // 短信事务（列表/发送/删除/容量/存储/短信中心/会话租约）。
-            // 前端 rpc.js 的 sms 按名传参，请求体本身就是参数字典（含 action）。
-            // 失败统一平铺成 {"success": false, "error": "..."} 且保持 200：
-            // 「模组回 ERROR」不等于「后端不可用」，用 5xx 会被前端熔断器误判。
-            ("POST", "/api/rpc/mt5700/sms") => {
-                let body = match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => return err_json(400, &format!("请求体不是有效 JSON: {e}")),
-                };
-                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
-                if action.is_empty() {
-                    return err_json(400, "缺少参数 action");
-                }
-                match self.rpc.sms_action(action, &body).await {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "success": false, "error": e })),
-                }
-            }
-            ("POST", "/api/rpc/mt5700/task_status") => {
-                let body = match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => return err_json(400, &format!("请求体不是有效 JSON: {e}")),
-                };
-                let tid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                match self.rpc.task_status(tid).await {
-                    Some(info) => ok_json(json!({
-                        "id": info.id, "kind": info.kind, "state": info.state.as_str(),
-                        "progress": info.progress, "error": info.error, "result": info.result,
-                        "created_at": info.created_at, "started_at": info.started_at, "finished_at": info.finished_at,
-                    })),
-                    None => err_json(404, &format!("任务不存在: {tid}")),
-                }
-            }
-            ("POST", "/api/rpc/mt5700/task_cancel") => {
-                let body = match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => return err_json(400, &format!("请求体不是有效 JSON: {e}")),
-                };
-                let tid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if self.rpc.task_cancel(tid).await {
-                    ok_json(json!({ "cancelled": true, "id": tid }))
-                } else {
-                    err_json(404, &format!("任务不存在: {tid}"))
-                }
-            }
-            ("POST", "/api/rpc/mt5700/task_list") => {
-                let items: Vec<Value> = self
-                    .rpc
-                    .task_list()
-                    .await
-                    .into_iter()
-                    .map(|info| {
-                        json!({
-                            "id": info.id, "kind": info.kind, "state": info.state.as_str(),
-                            "progress": info.progress, "error": info.error, "result": info.result,
-                            "created_at": info.created_at, "started_at": info.started_at, "finished_at": info.finished_at,
-                        })
-                    })
-                    .collect();
-                ok_json(json!({ "tasks": items }))
             }
             _ => err_json(404, &format!("未知端点: {} {}", req.method, req.path)),
         }
@@ -617,38 +490,6 @@ impl HttpServer {
                 "restart_keys": restart_keys,
             })),
         }
-    }
-
-    async fn netrate(&self, device: Option<&str>) -> Response {
-        let dev = match device.filter(|s| !s.is_empty()) {
-            Some(d) => d.to_string(),
-            None => {
-                let netdev = configstore::get_str("netdev", "").await;
-                if !netdev.is_empty() {
-                    netdev
-                } else {
-                    match detect_modem_netdev() {
-                        Some(d) => d,
-                        None => return ok_json(json!({ "success": false, "error": "未检测到模组网络接口，可在配置中设置 netdev" })),
-                    }
-                }
-            }
-        };
-        let base = PathBuf::from(format!("/sys/class/net/{dev}/statistics"));
-        let rx = read_sysfs_u64(&base.join("rx_bytes"));
-        let tx = read_sysfs_u64(&base.join("tx_bytes"));
-        if rx.is_none() && tx.is_none() {
-            return Response::json(
-                200,
-                &json!({ "success": false, "device": dev, "error": "读不到接口计数器，设备可能不存在或未 up" }),
-            );
-        }
-        ok_json(json!({
-            "success": true,
-            "device": dev,
-            "rx_bytes": rx.unwrap_or(0),
-            "tx_bytes": tx.unwrap_or(0),
-        }))
     }
 
     async fn service_status(&self) -> Value {
@@ -708,68 +549,19 @@ fn map_to_json(map: configstore::ConfigMap) -> Response {
 
 /* ================= 系统信息（sysfs 直读，全程不发 AT） ================= */
 
-fn read_sysfs_u64(p: &Path) -> Option<u64> {
-    std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok()
-}
-
-/// 自动识别承载 5G 流量的 USB 网络接口：
-/// 在 /sys/class/net 里找带物理设备（device 链接）且其父路径含 usb 的接口。
-fn detect_modem_netdev() -> Option<String> {
-    let dir = Path::new("/sys/class/net");
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut candidates: Vec<String> = Vec::new();
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name == "lo" {
-            continue;
-        }
-        let dev = e.path().join("device");
-        if !dev.exists() {
-            continue; /* 无 device 链接多为虚拟接口（bridge/veth 等） */
-        }
-        let link = std::fs::read_link(&dev).unwrap_or_else(|_| dev.clone());
-        let link_str = link.to_string_lossy().to_string();
-        /* 仅认 USB 物理设备（PCI 网卡如 eth0/enp*s0 的路径不含 usb） */
-        if link_str.contains("usb") {
-            candidates.push(name);
+/// 本机网络接口名列表（服务配置页「网络接口」下拉的数据源）。
+fn net_interfaces() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n != "lo" {
+                out.push(n);
+            }
         }
     }
-    candidates.sort();
-    candidates.into_iter().next()
-}
-
-/// 模组 USB 链路信息：直读 /sys/bus/usb/devices，返回速率 / 产品名 / 版本。
-fn usb_info() -> Value {
-    let dir = Path::new("/sys/bus/usb/devices");
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return json!({ "success": false, "error": "无法读取 USB 设备列表" }),
-    };
-    let mut devices: Vec<String> = Vec::new();
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.contains(':') {
-            continue; /* 跳过接口子目录（如 2-1:1.0） */
-        }
-        devices.push(name);
-    }
-    devices.sort();
-    for name in devices {
-        let base = dir.join(&name);
-        let vendor = std::fs::read_to_string(base.join("idVendor")).unwrap_or_default();
-        if vendor.trim().eq_ignore_ascii_case("1d6b") {
-            continue; /* 跳过 xHCI 根集线器 */
-        }
-        let product = std::fs::read_to_string(base.join("product")).unwrap_or_default().trim().to_string();
-        if product.is_empty() {
-            continue;
-        }
-        let speed = std::fs::read_to_string(base.join("speed")).unwrap_or_default().trim().to_string();
-        let version = std::fs::read_to_string(base.join("version")).unwrap_or_default().trim().to_string();
-        let mbps = speed.parse::<u64>().unwrap_or(0);
-        return json!({ "success": true, "speed_mbps": mbps, "product": product, "version": version });
-    }
-    json!({ "success": false, "error": "未检测到 USB 模组设备" })
+    out.sort();
+    out
 }
 
 /// 系统日志：通过 journalctl 读取 at-webserver 标识的最近若干行。
@@ -897,7 +689,11 @@ fn file_list(path: &str) -> Response {
     if let Ok(rd) = std::fs::read_dir(path) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let kind = if e.path().is_dir() { "directory" } else { "file" };
+            let kind = match e.path().symlink_metadata() {
+                Ok(md) if md.file_type().is_symlink() => "link",
+                Ok(md) if md.is_dir() => "directory",
+                _ => "file",
+            };
             entries.push(json!({ "name": name, "type": kind }));
         }
     }
@@ -1155,7 +951,7 @@ async fn ws_serve(
 ) -> Result<(), String> {
     crate::log_debug!("WebSocket 客户端接入");
     /* 首次对齐到当前最新序号，不重放历史事件 */
-    let (latest, _) = rpc.events_since(0).await;
+    let (latest, _) = rpc.events_since(0);
     let mut seq = latest;
 
     let mut ctx_c = ctx.clone();
@@ -1172,7 +968,7 @@ async fn ws_serve(
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(400)) => {
-                let (latest, events) = rpc.events_since(seq).await;
+                let (latest, events) = rpc.events_since(seq);
                 if latest > seq {
                     seq = latest;
                 }

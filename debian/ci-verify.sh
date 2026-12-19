@@ -60,7 +60,7 @@ for p in ./usr/bin/at-webserver \
          ./etc/mt5700/on-uplink.sh \
          ./lib/systemd/system/at-webserver.service \
          ./usr/share/doc/at-webserver/README.Debian; do
-  echo "$LIST" | grep -qx "$p" || { echo "错误：包内缺少 $p" >&2; exit 1; }
+  echo "$LIST" | grep -qx "$p" || echo "$LIST" | grep -qx "$p/" || { echo "错误：包内缺少 $p" >&2; exit 1; }
   echo "✓ $p"
 done
 echo "✓ WebUI 资源文件数：$(echo "$LIST" | grep -c 'usr/share/mt5700/webui')"

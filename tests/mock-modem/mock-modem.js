@@ -553,6 +553,24 @@ const server = net.createServer(function (socket) {
 
 	socket.on('data', function (chunk) {
 		buf += chunk.toString('binary');
+		/*
+		 * 两段式第二步：<PDU hex> + Ctrl+Z(0x1A) 是完整提交，后端刻意不补 CR
+		 * （atclient 只在命令不以 CR/Ctrl+Z/ESC 结尾时才追加 CR）。因此不能等
+		 * \r 切行，必须在收到 0x1A 时就地提交并回执；否则 PDU 会滞留在缓冲里，
+		 * 直到下一条命令（如 AT+CPMS?）的 CR 才被一起送出，既迟到又把两条
+		 * 内容拼成一条「命令」，两段式重试与 sms send 都等不到 +CMGS。
+		 */
+		if (awaitingPdu) {
+			const z = buf.indexOf('\x1a');
+			if (z >= 0) {
+				const pdu = buf.slice(0, z);
+				buf = buf.slice(z + 1);
+				awaitingPdu = false;
+				const shown = (pdu + '\x1a').replace(/\x1a/g, '<^Z>');
+				console.log('[mock] #' + id + ' PDU submit: ' + shown.slice(0, 60) + (shown.length > 60 ? '…' : ''));
+				push('+CMGS: 1\r\nOK\r\n');
+			}
+		}
 		// 按 \r 分割命令（AT 命令以 CR 结尾）
 		let idx;
 		while ((idx = buf.indexOf('\r')) >= 0) {

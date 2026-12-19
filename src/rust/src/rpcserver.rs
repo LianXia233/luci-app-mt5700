@@ -1,23 +1,33 @@
 // Copyright (C) 2026 LianXia233
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! LuCI RPC 服务：TCP newline-JSON（127.0.0.1:8765），由 rpcd ucode 插件（mt5700.uc）代理转发。
-//! 核心业务逻辑（伪命令/扫频/命令分发/事件总线）均在此实现。
+//! RPC 核心：核心业务逻辑（伪命令/扫频/命令分发/事件总线）均在此实现。
 //!
-//! 协议（每行一个 JSON 对象）：
+//! 本文件与 main 分支同源（main 的传输是 ubus 对象 `mt5700d`；Debian 独立版
+//! 不编译 `ubus_rpc`）。Debian 分支的生产传输是 [`crate::httpserver`] 的
+//! HTTP API（`/api/rpc/mt5700/<method>` 与 `/api/rpc/...` 路由统一转调
+//! [`RpcServer::dispatch_ws_call`]）以及可选的 [`crate::ws_rpc`] 外部
+//! WebSocket RPC；两者都直接走统一业务分发，不经过 `ubus_auth_key`。
+//! 本文件同时保留一套**仅由显式测试环境变量启用的回环 newline-JSON 传输**
+//! （[`RpcServer::serve_test_loopback`]），供 mock-modem e2e 在无 HTTP 会话的
+//! 宿主上验证 RPC 业务链路；生产路径不会启用它。
+//!
+//! 测试协议（每行一个 JSON 对象）：
 //!   请求: {"id":1,"method":"at","params":{"cmd":"AT+CSQ","auth_key":"..."}}
-//!   请求: {"id":2,"method":"events","params":{"since":12,"auth_key":"..."}}
 //!   应答: {"id":1,"result":{"success":true,"data":"..."}}
-//!   应答: {"id":2,"result":{"seq":18,"events":[{"type":"raw_data","data":"..."}]}}
 //!   错误: {"id":1,"error":{"code":-1,"message":"..."}}
 //!
+//! `auth_key` 仅用于回环测试传输的 `ubus_auth_key` 校验（Debian 无 ubus，生产不启用）；
+//! HTTP API 由 [`crate::httpserver`] 的 `http.auth_key` 鉴权，外部 WebSocket 通道在
+//! 握手阶段使用独立的 `websocket_auth_key`，分发时不经过这里的认证。
+//!
 //! 另支持方法：logs / task_status / task_cancel / task_list。
-//! 事件不主动推送：前端通过 events(since) 拉取增量（LuCI RPC 为请求-响应模型）。
+//! 事件只进入事件总线：HTTP 侧由 /ws 推送，外部 WS 由状态同步扇出。
 
 use crate::{log_debug, log_error, log_info, log_warn};
 use crate::async_runtime::{TaskInfo, TaskManager};
 use crate::atclient::AtClient;
-use crate::schedconfig::{SCHED_QUERY_COMMAND, SCHED_RESPONSE_PREFIX, SCHED_SET_PREFIX, SchedConfigDto, dto_to_schedule, schedule_to_dto, write_schedule_uci};
+use crate::schedconfig::{SCHED_QUERY_COMMAND, SCHED_RESPONSE_PREFIX, SCHED_SET_PREFIX, SchedConfigDto, dto_to_schedule, schedule_to_dto, write_schedule_config};
 use crate::schedule::Scheduler;
 use crate::state::StateCache;
 use serde::{Deserialize, Serialize};
@@ -112,8 +122,11 @@ impl EventBus {
     }
 
     fn push(&self, value: serde_json::Value) {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let mut q = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        // seq 分配与入队必须同一临界区（理由同 RingLog::push）：锁外分配
+        // 会让「后拿号的先入队」，since() 按 seq>since 过滤时客户端永久
+        // 漏掉晚入队的小 seq 事件。
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         q.push_back((seq, value));
         while q.len() > self.max {
             q.pop_front();
@@ -153,8 +166,47 @@ struct RpcRequest {
     params: serde_json::Value,
 }
 
+/// 一条 RPC 调用失败（供 HTTP / WebSocket 通道映射为错误应答）。
+#[derive(Debug, Clone)]
+pub struct RpcCallError {
+    /// 原 JSON-RPC 错误码（-32001 认证、-32602 参数等）。
+    pub code: i32,
+    pub message: String,
+}
+
+/// 将 JSON-RPC 风格的应答信封折叠为业务结果或结构化错误。
+fn response_into_result(response: serde_json::Value) -> Result<serde_json::Value, RpcCallError> {
+    if let Some(error) = response.get("error") {
+        return Err(RpcCallError {
+            code: error.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
+            message: error
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("RPC 错误")
+                .to_string(),
+        });
+    }
+    Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+}
+
+/// IMEI 写入被拒时统一返回的业务失败对象。
+///
+/// 单条 `at` 与批量 `batch` 必须给前端完全相同的字段（`cause` / `code` /
+/// `error`），否则同一条非法命令在两个页面会走出不同的错误分支。TCP 与
+/// ubus 两条通道也都复用这个形状。
+fn imei_reject_result(err: &RpcCallError) -> serde_json::Value {
+    serde_json::json!({
+        "success": false,
+        "cause": if err.code == -32003 { "imei-unchanged" } else { "imei-invalid" },
+        "code": err.code,
+        "error": err.message,
+    })
+}
+
 pub struct RpcServer {
     client: Arc<AtClient>,
+    /// 回环测试传输的认证密钥（配置键 `ubus_auth_key`；Debian 生产不启用回环传输）。
+    /// 外部 WebSocket 不使用该字段（握手使用独立的 `websocket_auth_key`）。
     auth_key: String,
     sched: Arc<Scheduler>,
     hub: Hub,
@@ -173,6 +225,9 @@ pub struct RpcServer {
     sms: Arc<crate::sms::SmsService>,
     /// QQ 绑定进度（bind 模式时由绑定任务更新，qq_bind_status 读取；未设置则返回 idle）
     bind_status: Option<std::sync::Arc<crate::qqbind::BindStatus>>,
+    /// QQ 扫码绑定会话（qq_qr_start / qq_qr_poll / qq_qr_cancel 共用的内存态）。
+    /// 与 bind_status 是两条独立链路：扫码一次拿凭据 + openid，发消息模式只补 openid。
+    qr_bind: std::sync::Arc<crate::qqqr::QrBind>,
     /// 使用量后台统计器：`usage` / `usage_ctl` 读写的都是它。
     usage: Arc<crate::usage::UsageTracker>,
     /// 短信本地归档：`store_stats` / `store_read` / `store_drop` 读写的都是它。
@@ -206,6 +261,7 @@ impl RpcServer {
             ctx,
             notify,
             bind_status: None,
+            qr_bind: std::sync::Arc::new(crate::qqqr::QrBind::new()),
             usage,
             sms,
             archive: None,
@@ -226,97 +282,6 @@ impl RpcServer {
         self.hub.clone()
     }
 
-    /* ========= 供 HTTP API 层（httpserver.rs）复用的访问器 =========
-     * HTTP 层与 TCP RPC 层共享同一套核心：AT 队列、事件总线、任务管理器、
-     * 状态缓存与定时锁频调度。这里只暴露查询/操作入口，不复制状态。 */
-
-    /// 事件总线增量拉取（等价 TCP RPC 的 events 方法）。
-    pub async fn events_since(&self, since: u64) -> (u64, Vec<serde_json::Value>) {
-        self.hub.bus.since(since)
-    }
-
-    /// QQ 绑定进度（等价 qq_bind_status）。
-    pub async fn qq_bind_status(&self) -> serde_json::Value {
-        let s = self
-            .bind_status
-            .as_ref()
-            .map(|b| b.snapshot())
-            .unwrap_or_default();
-        let left = if s.state == "waiting" {
-            s.started
-                .map(|t| crate::qqbind::BIND_WINDOW_SECS.saturating_sub(t.elapsed().as_secs()))
-                .unwrap_or(crate::qqbind::BIND_WINDOW_SECS)
-        } else {
-            0
-        };
-        serde_json::json!({
-            "state": if s.state.is_empty() { "idle" } else { s.state.as_str() },
-            "left": left,
-            "target_type": s.target.as_ref().map(|t| t.target_type.as_str()).unwrap_or(""),
-            "target_id": s.target.as_ref().map(|t| t.target_id.as_str()).unwrap_or(""),
-            "error": s.error,
-        })
-    }
-
-    /// QQ 自定义菜单（等价 qq_menu）。
-    pub async fn qq_menu(&self, action: &str) -> Result<serde_json::Value, String> {
-        self.notify.qq_menu(action).await
-    }
-
-    /// 任务状态查询（等价 task_status）。
-    pub async fn task_status(&self, tid: &str) -> Option<TaskInfo> {
-        self.tasks.status(tid).await
-    }
-
-    /// 任务取消（等价 task_cancel）。
-    pub async fn task_cancel(&self, tid: &str) -> bool {
-        self.tasks.cancel(tid).await
-    }
-
-    /// 任务列表（等价 task_list）。
-    pub async fn task_list(&self) -> Vec<TaskInfo> {
-        self.tasks.list().await
-    }
-
-    /// 短信事务（等价 TCP RPC 的 sms 方法）。
-    pub async fn sms_action(
-        &self,
-        action: &str,
-        params: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let id = serde_json::json!(0);
-        let v = self.handle_sms(&id, action, params).await;
-        if let Some(result) = v.get("result") {
-            return Ok(result.clone());
-        }
-        let msg = v
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("短信操作失败")
-            .to_string();
-        Err(msg)
-    }
-
-    /// 热应用定时锁频配置：由 HTTP /api/config/apply 调用，免去重启。
-    pub async fn apply_schedule_config(
-        &self,
-        sched: &crate::config::ScheduleConfig,
-    ) -> Result<(), String> {
-        let dto = crate::schedconfig::schedule_to_dto(sched);
-        dto.validate()?;
-        self.sched
-            .set_config(crate::schedconfig::dto_to_schedule(&dto))
-            .await;
-        log_info!(
-            "定时锁频配置已热应用: 启用={} 夜间={} 日间={}",
-            dto.enabled,
-            dto.night.enabled,
-            dto.day.enabled
-        );
-        Ok(())
-    }
-
     fn shallow_clone(&self) -> RpcServer {
         RpcServer {
             client: self.client.clone(),
@@ -330,6 +295,7 @@ impl RpcServer {
             ctx: self.ctx.clone(),
             notify: self.notify.clone(),
             bind_status: self.bind_status.clone(),
+            qr_bind: self.qr_bind.clone(),
             usage: self.usage.clone(),
             sms: self.sms.clone(),
             archive: self.archive.clone(),
@@ -342,13 +308,13 @@ impl RpcServer {
         }
     }
 
-    /// 绑定并服务 RPC，直到 ctx 结束。
-    /// bind 默认 127.0.0.1；websocket_allow_wan=1 或 websocket_bind=0.0.0.0 时对外监听。
-    pub async fn serve(&self, port: u16, bind: &str) -> Result<(), String> {
-        let listener = tokio::net::TcpListener::bind((bind, port))
+    /// 仅测试用回环 RPC 传输（固定 127.0.0.1），由 `MT5700_TEST_RPC_PORT`
+    /// 显式启用；生产环境不会调用（Debian 的 RPC 走 HTTP 与可选的外部 WebSocket）。
+    pub async fn serve_test_loopback(&self, port: u16) -> Result<(), String> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
-            .map_err(|e| format!("监听 RPC 端口 {bind}:{port} 失败: {e}"))?;
-        log_info!("LuCI RPC 监听 {bind}:{port}");
+            .map_err(|e| format!("监听测试 RPC 端口 127.0.0.1:{port} 失败: {e}"))?;
+        log_info!("测试用回环 RPC 监听 127.0.0.1:{port}");
 
         let mut ctx_c = self.ctx.clone();
         loop {
@@ -418,52 +384,108 @@ impl RpcServer {
                 return serde_json::json!({ "id": null, "error": { "code": -32700, "message": format!("无效的 RPC 请求: {e}") } });
             }
         };
-        let id = req.id;
+        self.authorize(&req).await
+    }
 
-        // 认证：配置了密钥时，每个请求必须携带匹配的 auth_key（rpcd ucode 代理从 UCI 读取并附加；
-        // 页面登录态由 LuCI/rpcd 会话保证，密钥保持原配置语义兼容）。
+    /// 认证通过后分发；回环测试传输使用（校验 `ubus_auth_key`）。
+    async fn authorize(&self, req: &RpcRequest) -> serde_json::Value {
         let key = req.params.get("auth_key").and_then(|v| v.as_str()).unwrap_or("");
         if !self.auth_key.is_empty() && key != self.auth_key {
             log_warn!("RPC 请求被拒绝: 密钥错误 (method={})", req.method);
-            return serde_json::json!({ "id": id, "error": { "code": -32001, "message": "认证失败" } });
+            return serde_json::json!({ "id": req.id, "error": { "code": -32001, "message": "认证失败" } });
         }
+        self.handle_method(req).await
+    }
 
+    /// WebSocket 通道专用分发：握手已按独立的 `websocket_auth_key` 校验，
+    /// 这里直接执行业务分发，不再经过回环测试传输的 `auth_key`（`ubus_auth_key`）
+    /// 校验，确保外部 WebSocket 认证与内部认证完全解耦（与 main 语义一致）。
+    pub async fn dispatch_ws_call(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcCallError> {
+        if !params.is_object() {
+            params = serde_json::json!({});
+        }
+        // `auth_key` 是内部认证参数，不属于外部 WebSocket 协议；即使传入也剥离。
+        if let Some(obj) = params.as_object_mut() {
+            obj.remove("auth_key");
+        }
+        let req = RpcRequest {
+            id: serde_json::Value::Null,
+            method: method.to_string(),
+            params,
+        };
+        let response = self.handle_method(&req).await;
+        response_into_result(response)
+    }
+
+    /// 事件总线增量读取（Debian HTTP/WS 传输层直读，不经过 JSON 信封）。
+    pub fn events_since(&self, since: u64) -> (u64, Vec<serde_json::Value>) {
+        self.hub.bus.since(since)
+    }
+
+    /// 定时锁频配置热应用（Debian `/api/config/apply` 调用；与 WebUI 的
+    /// `AT+SCHED=<json>` 伪命令共用同一份校验与落盘语义，但这里只热更新运行时）。
+    pub async fn apply_schedule_config(
+        &self,
+        sched: &crate::config::ScheduleConfig,
+    ) -> Result<(), String> {
+        let dto = schedule_to_dto(sched);
+        dto.validate()?;
+        self.sched.set_config(dto_to_schedule(&dto)).await;
+        log_info!(
+            Cat::Schedule,
+            "定时锁频配置已热应用: 启用={} 夜间={} 日间={}",
+            dto.enabled,
+            dto.night.enabled,
+            dto.day.enabled
+        );
+        Ok(())
+    }
+
+    /// 外部 WebSocket 状态同步读取：AT 通道连接状态。
+    pub fn at_connected(&self) -> bool {
+        self.client.connected()
+    }
+
+    /// 外部 WebSocket 状态同步读取：缓存状态键值快照（不触发新的 AT）。
+    pub async fn cache_values(&self) -> std::collections::BTreeMap<String, String> {
+        self.cache.snapshot().await
+    }
+
+    /// 仅在外部客户端在线时激活核心状态缓存，由后台缓存任务按规则周期刷新，
+    /// 避免在 WS/采集上下文中直接阻塞串口，也避免无消费者时白白下发 AT。
+    pub async fn warm_cache_value(&self, cmd: &str) {
+        let _ = self.cache.activate(cmd).await;
+    }
+
+    /// 外部 WebSocket 状态同步读取：使用量摘要原始快照。
+    pub async fn usage_snapshot(&self) -> crate::usage::UsageSnapshot {
+        self.usage.snapshot().await
+    }
+
+    /// 外部 WebSocket 状态同步读取：事件总线当前序号。
+    pub fn event_seq(&self) -> u64 {
+        self.hub.bus.seq.load(Ordering::Relaxed)
+    }
+
+    async fn handle_method(&self, req: &RpcRequest) -> serde_json::Value {
+        let id = req.id.clone();
         match req.method.as_str() {
             "at" => {
                 let cmd = req.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
                 if cmd.is_empty() {
                     return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmd" } });
                 }
-                // IMEI 写入防护：AT^PHYNUM=IMEI,<imei> 是「修改IMEI」功能的写入通道。
-                // 前端已做格式 + Luhn 校验，这里在后端再兜一层（防绕过 UI 直调 RPC）。
-                if let Err(reason) = validate_imei_write(cmd) {
-                    log_warn!(Cat::At, "拒绝 IMEI 写入（{}）: {:?}", reason, cmd);
-                    return serde_json::json!({ "id": id, "error": { "code": -32002, "message": format!("IMEI 校验失败：{reason}") } });
-                }
-                // 新旧一致检查：写入前回读当前 IMEI，相同则拒发（写同值只会白耗一次
-                // NVRAM 写入）。回读失败时不拦截，交由结构校验与模组自身兜底。
-                if let Some(new_imei) = cmd.strip_prefix("AT^PHYNUM=IMEI,").map(str::trim) {
-                    let cur = self.run_command("AT+CGSN").await;
-                    if cur.success {
-                        if let Some(actual) = extract_imei15(cur.data.as_deref().unwrap_or("")) {
-                            if actual == new_imei {
-                                log_warn!(Cat::At, "拒绝 IMEI 写入（新 IMEI 与当前 IMEI 相同）: {:?}", cmd);
-                                return serde_json::json!({ "id": id, "error": { "code": -32003, "message": "新 IMEI 与当前 IMEI 相同，无需修改" } });
-                            }
-                        }
-                    }
-                }
-                let resp = self.run_command(cmd).await;
-                let mut result = serde_json::json!({
-                    "success": resp.success,
-                    "data": resp.data,
-                    "error": resp.error,
-                });
-                /* 仅失败应答带 cause：skip_serializing_if 只作用于 serde 序列化，
-                 * json! 手工拼接必须自己判空，否则成功应答也会多出 cause:null。 */
-                if let Some(cause) = resp.cause {
-                    result["cause"] = serde_json::Value::String(cause);
-                }
+                let result = match self.handle_at_command(cmd).await {
+                    Ok(result) => result,
+                    // 与其它业务方法一致：IMEI 拒绝是业务失败，放在 result 里，
+                    // 而不是 JSON-RPC error 信封（旧实现用 error 会让 ucode
+                    // 丢掉 cause，前端只能显示笼统的“RPC 错误”）。
+                    Err(err) => imei_reject_result(&err),
+                };
                 serde_json::json!({ "id": id, "result": result })
             }
             "events" => {
@@ -531,6 +553,21 @@ impl RpcServer {
                     "target_id": s.target.as_ref().map(|t| t.target_id.as_str()).unwrap_or(""),
                     "error": s.error,
                 } })
+            }
+            // QQ 扫码绑定（LuCI 通知卡片「扫码绑定」）：协议细节、UCI 落盘与热替换
+            // 全部在 qqqr 模块内，这里只取参数并包一层 {"id","result"}。
+            "qq_qr_start" => {
+                let source = req.params.get("source").and_then(|v| v.as_str()).unwrap_or("mt5700d");
+                let result = self.qr_bind.rpc_start(source).await;
+                serde_json::json!({ "id": id, "result": result })
+            }
+            "qq_qr_poll" => {
+                let result = self.qr_bind.rpc_poll(&self.notify).await;
+                serde_json::json!({ "id": id, "result": result })
+            }
+            "qq_qr_cancel" => {
+                let result = self.qr_bind.rpc_cancel();
+                serde_json::json!({ "id": id, "result": result })
             }
             // QQ 自定义菜单（LuCI「配置 QQ 菜单」按钮）：set=覆盖配置默认菜单，
             // get=查询当前菜单。菜单仅 C2C 场景生效，见 qqpush 模块文档。
@@ -693,8 +730,154 @@ impl RpcServer {
                     .collect();
                 serde_json::json!({ "id": id, "result": { "tasks": items } })
             }
+            // 批量 AT：与 ucode 旧实现的 batch 方法等价，一次调用顺序执行多条命令。
+            // 每条命令仍走同一个 at handler（含 IMEI 校验与 AT 队列），互不影响。
+            "batch" => {
+                let list = req.params.get("cmds").and_then(|v| v.as_array());
+                let Some(list) = list else {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmds（需为命令数组）" } });
+                };
+                if list.is_empty() {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "缺少参数 cmds（需为命令数组）" } });
+                }
+                if list.len() > 32 {
+                    return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "一次最多 32 条命令" } });
+                }
+                let mut items: Vec<serde_json::Value> = Vec::with_capacity(list.len());
+                for cmd in list {
+                    let Some(cmd) = cmd.as_str() else {
+                        return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "cmds 中存在非字符串项" } });
+                    };
+                    if cmd.is_empty() {
+                        return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "cmds 中存在空命令" } });
+                    }
+                    let mut item = match self.handle_at_command(cmd).await {
+                        Ok(result) => result,
+                        Err(err) => imei_reject_result(&err),
+                    };
+                    item["cmd"] = serde_json::Value::String(cmd.to_string());
+                    items.push(item);
+                }
+                serde_json::json!({ "id": id, "result": { "success": true, "items": items } })
+            }
+            // USB 模组信息：旧 rpcd 对象直接扫描 sysfs；Task 9 会把设备发现统一到
+            // system::uevent，这里先保持返回字段与判定顺序不变。
+            "usb" => {
+                let info = Self::usb_module_info().await;
+                serde_json::json!({ "id": id, "result": info })
+            }
             _ => serde_json::json!({ "id": id, "error": { "code": -32601, "message": format!("未知方法: {}", req.method) } }),
         }
+    }
+
+    /// `at` 命令执行（含 IMEI 写入防护），返回业务 result。
+    /// 抽成独立方法供 `at` 与 `batch` 复用，避免 async 递归。
+    async fn handle_at_command(&self, cmd: &str) -> Result<serde_json::Value, RpcCallError> {
+        // IMEI 写入防护：AT^PHYNUM=IMEI,<imei> 是「修改IMEI」功能的写入通道。
+        // 前端已做格式 + Luhn 校验，这里在后端再兜一层（防绕过 UI 直调 RPC）。
+        if let Err(reason) = validate_imei_write(cmd) {
+            log_warn!(Cat::At, "拒绝 IMEI 写入（{}）: {:?}", reason, cmd);
+            return Err(RpcCallError {
+                code: -32002,
+                message: format!("IMEI 校验失败：{reason}"),
+            });
+        }
+        // 新旧一致检查：写入前回读当前 IMEI，相同则拒发（写同值只会白耗一次
+        // NVRAM 写入）。回读失败时不拦截，交由结构校验与模组自身兜底。
+        if let Some(new_imei) = imei_write_target(cmd) {
+            let cur = self.run_command("AT+CGSN").await;
+            if cur.success {
+                if let Some(actual) = extract_imei15(cur.data.as_deref().unwrap_or("")) {
+                    if actual == new_imei {
+                        log_warn!(Cat::At, "拒绝 IMEI 写入（新 IMEI 与当前 IMEI 相同）: {:?}", cmd);
+                        return Err(RpcCallError {
+                            code: -32003,
+                            message: "新 IMEI 与当前 IMEI 相同，无需修改".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        let resp = self.run_command(cmd).await;
+        /* at_ms：后端权威时刻（nettime::now_ms，NTP 优先）。
+         * 前端某些页面要把「命令发出/应答到达」当业务时间展示（终端回显、
+         * 网络拒绝时间、信号采样横轴）。这些时刻不能取浏览器时钟 ——
+         * 手机时区设错或系统时间偏了就会显示成毫无意义的点。统一从这里取，
+         * 与日志/通知/清零判定共用同一个插件时间源。 */
+        let mut result = serde_json::json!({
+            "success": resp.success,
+            "data": resp.data,
+            "error": resp.error,
+            "at_ms": crate::nettime::now_ms(),
+        });
+        /* 仅失败应答带 cause：skip_serializing_if 只作用于 serde 序列化，
+         * json! 手工拼接必须自己判空，否则成功应答也会多出 cause:null。 */
+        if let Some(cause) = resp.cause {
+            result["cause"] = serde_json::Value::String(cause);
+        }
+        Ok(result)
+    }
+
+    /// USB 模组信息（sysfs 只读扫描）。
+    ///
+    /// 与旧 `mt5700.uc::usbCall` 同口径：遍历 USB 设备，跳过根集线器
+    /// （idVendor=1d6b），取第一个有 `product` 的设备，返回
+    /// `success/speed_mbps/product/version`。扫描是阻塞文件 IO，必须放进
+    /// `spawn_blocking`；Task 9 会把它收敛到统一的设备发现模块。
+    #[cfg(target_os = "linux")]
+    async fn usb_module_info() -> serde_json::Value {
+        match tokio::task::spawn_blocking(Self::scan_usb_module).await {
+            Ok(value) => value,
+            Err(_) => serde_json::json!({ "success": false, "error": "USB 扫描任务已结束" }),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn usb_module_info() -> serde_json::Value {
+        serde_json::json!({ "success": false, "error": "USB 信息仅在 Linux 上可用" })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn scan_usb_module() -> serde_json::Value {
+        Self::scan_usb_module_at(std::path::Path::new("/sys/bus/usb/devices"))
+    }
+
+    /// 与 ucode `usbCall` 的 shell glob 同序：设备目录按名字排序后取第一个
+    /// 有 `product` 且非根集线器的设备。`read_dir` 不保证顺序，多 USB 外设时
+    /// 不排序会随机命中 U 盘/读卡器，与旧 ucode 通道返回不同的产品名。
+    ///
+    /// 抽成接受根目录的纯函数，便于跨平台单测（sysfs 只在 Linux 存在）。
+    #[cfg(any(target_os = "linux", test))]
+    fn scan_usb_module_at(root: &std::path::Path) -> serde_json::Value {
+        use std::fs;
+        let Ok(entries) = fs::read_dir(root) else {
+            return serde_json::json!({ "success": false, "error": "无法读取 USB 信息" });
+        };
+        let mut dirs: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for dir in dirs {
+            let Ok(product) = fs::read_to_string(dir.join("product")) else {
+                continue;
+            };
+            let product = product.trim();
+            if product.is_empty() {
+                continue;
+            }
+            let vendor = fs::read_to_string(dir.join("idVendor")).unwrap_or_default();
+            if vendor.trim() == "1d6b" {
+                continue;
+            }
+            let speed = fs::read_to_string(dir.join("speed")).unwrap_or_default();
+            let version = fs::read_to_string(dir.join("version")).unwrap_or_default();
+            let speed_mbps = speed.trim().parse::<u64>().unwrap_or(0);
+            return serde_json::json!({
+                "success": true,
+                "speed_mbps": speed_mbps,
+                "product": product,
+                "version": version.trim(),
+            });
+        }
+        serde_json::json!({ "success": false, "error": "未检测到 USB 模组设备" })
     }
 
     /// 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。
@@ -741,10 +924,15 @@ impl RpcServer {
         // 因此必须放在事务段之前，否则浏览归档会把模组通道堵住。
         match action {
             "store_stats" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
-                let st = a.stats();
+                // 归档统计要遍历目录并解密每个会话文件，是阻塞 IO：
+                // 必须离开 async 执行线程，否则浏览归档会卡住 AT 轮询与 WS 推送。
+                let st = match tokio::task::spawn_blocking(move || a.stats()).await {
+                    Ok(st) => st,
+                    Err(e) => return err(id, format!("归档统计任务失败: {e}")),
+                };
                 let conversations: Vec<serde_json::Value> = st
                     .conversations
                     .iter()
@@ -766,14 +954,23 @@ impl RpcServer {
                 }));
             }
             "store_read" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
-                let number = params.get("number").and_then(|v| v.as_str()).unwrap_or("");
+                let number = params
+                    .get("number")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if number.is_empty() {
                     return err(id, "缺少参数 number");
                 }
-                return match a.read(number) {
+                // 读 + 解密是阻塞 IO，同样交给 spawn_blocking（理由同 store_stats）
+                let read = match tokio::task::spawn_blocking(move || a.read(&number)).await {
+                    Ok(r) => r,
+                    Err(e) => return err(id, format!("归档读取任务失败: {e}")),
+                };
+                return match read {
                     Ok(recs) => {
                         let entries: Vec<serde_json::Value> = recs
                             .iter()
@@ -796,7 +993,7 @@ impl RpcServer {
                 };
             }
             "store_drop" => {
-                let Some(a) = self.archive.as_ref() else {
+                let Some(a) = self.archive.as_ref().cloned() else {
                     return err(id, "短信本地归档未启用");
                 };
                 let number = params
@@ -828,56 +1025,59 @@ impl RpcServer {
                     }
                 }
 
-                if all {
-                    match a.purge() {
-                        Ok((n, freed)) => {
-                            return ok(id, serde_json::json!({
+                /*
+                 * 只给了号码、没给任何命中线索 → 整个会话的归档一起删。
+                 * 界面上「清空该会话」走这条路；按条删除则走下面的 remove_records。
+                 */
+                if !all && fingerprints.is_empty() && indices.is_empty() && number.is_empty() {
+                    return err(id, "缺少参数：需要 number，或 all=true");
+                }
+
+                // purge / 删除 / 淘汰全是阻塞文件 IO，整体放进一个 spawn_blocking：
+                // 既不让闪存慢写卡住 runtime，也保证「删 + 重算总量」在同一线程内连续完成。
+                let sel = crate::sms_store::RecordSelector { fingerprints, indices };
+                let outcome = tokio::task::spawn_blocking(move || {
+                    if all {
+                        match a.purge() {
+                            Ok((n, freed)) => Ok(serde_json::json!({
                                 "scope": "all",
                                 "dropped": n,
                                 "freedBytes": freed,
                                 "totalBytes": a.total_bytes(),
                                 "maxBytes": a.max_bytes(),
-                            }));
+                            })),
+                            Err(e) => Err(e),
                         }
-                        Err(e) => return err(id, e),
+                    } else if sel.fingerprints.is_empty() && sel.indices.is_empty() {
+                        match a.drop_conversation(&number) {
+                            Ok(freed) => Ok(serde_json::json!({
+                                "scope": "conversation",
+                                "dropped": 1,
+                                "freedBytes": freed,
+                                "totalBytes": a.total_bytes(),
+                                "maxBytes": a.max_bytes(),
+                            })),
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        match a.remove_records(&number, &sel) {
+                            Ok((removed, touched)) => Ok(serde_json::json!({
+                                "scope": "records",
+                                "dropped": removed,
+                                "touched": touched,
+                                "totalBytes": a.total_bytes(),
+                                "maxBytes": a.max_bytes(),
+                            })),
+                            Err(e) => Err(e),
+                        }
                     }
-                }
-
-                /*
-                 * 只给了号码、没给任何命中线索 → 整个会话的归档一起删。
-                 * 界面上「清空该会话」走这条路；按条删除则走下面的 remove_records。
-                 */
-                if fingerprints.is_empty() && indices.is_empty() {
-                    if number.is_empty() {
-                        return err(id, "缺少参数：需要 number，或 all=true");
-                    }
-                    return match a.drop_conversation(&number) {
-                        Ok(freed) => ok(id, serde_json::json!({
-                            "scope": "conversation",
-                            "dropped": 1,
-                            "freedBytes": freed,
-                            "totalBytes": a.total_bytes(),
-                            "maxBytes": a.max_bytes(),
-                        })),
-                        Err(e) => err(id, e),
-                    };
-                }
-
-                match a.remove_records(
-                    &number,
-                    &crate::sms_store::RecordSelector { fingerprints, indices },
-                ) {
-                    Ok((removed, touched)) => {
-                        return ok(id, serde_json::json!({
-                            "scope": "records",
-                            "dropped": removed,
-                            "touched": touched,
-                            "totalBytes": a.total_bytes(),
-                            "maxBytes": a.max_bytes(),
-                        }));
-                    }
-                    Err(e) => return err(id, e),
-                }
+                })
+                .await;
+                return match outcome {
+                    Ok(Ok(v)) => ok(id, v),
+                    Ok(Err(e)) => err(id, e),
+                    Err(e) => err(id, format!("归档删除任务失败: {e}")),
+                };
             }
             _ => {}
         }
@@ -1163,7 +1363,7 @@ impl RpcServer {
             if let Err(e) = dto.validate() {
                 return Some(err_response(&e));
             }
-            if let Err(e) = write_schedule_uci(&dto).await {
+            if let Err(e) = write_schedule_config(&dto).await {
                 return Some(err_response(&e));
             }
             self.sched.set_config(dto_to_schedule(&dto)).await;
@@ -1437,11 +1637,14 @@ where
     }
     let mut overlong = false;
     if raw.last() != Some(&b'\n') {
-        // take 用尽仍未见换行：本行超长，排空剩余
+        // take 用尽仍未见换行：本行超长，排空剩余。
+        // 排空也必须有上限：调用方拿到 overlong 后会直接断连，但恶意对端
+        // 仍可在 RPC_READ_TIMEOUT 窗口内灌入数百 MB 无换行数据，无界 read_until
+        // 会把 drain Vec 撑爆内存。这里只丢弃有限字节（调用方随即关闭连接）。
         if raw.len() >= max {
             overlong = true;
             let mut drain = Vec::new();
-            let _ = (*reader).read_until(b'\n', &mut drain).await;
+            let _ = (&mut *reader).take(max as u64).read_until(b'\n', &mut drain).await;
         }
     } else {
         raw.pop();
@@ -1452,32 +1655,51 @@ where
     Ok(Some((String::from_utf8_lossy(&raw).into_owned(), overlong)))
 }
 
+/// 从（可能含前导杂散字符或多段 CR/LF 的）命令里取出 IMEI 写入目标。
+///
+/// 模组按 CR/LF 切分 AT 命令行、且容忍行首空白/杂散字符，因此必须逐段
+/// trim 后匹配写入前缀——旧实现直接 `cmd.strip_prefix` 会被 `"\rAT^PHYNUM=IMEI,…"`
+/// 或前导空格绕过（strip_prefix 失配即放行）。非写入命令返回 None。
+fn imei_write_target(cmd: &str) -> Option<&str> {
+    for segment in cmd.split(['\r', '\n']) {
+        if let Some(rest) = segment.trim().strip_prefix("AT^PHYNUM=IMEI,") {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
 /// IMEI 写入指令（`AT^PHYNUM=IMEI,<imei>`）的结构校验：
 /// `<imei>` 必须是 15 位纯数字，且末位校验位通过 Luhn 算法
 /// （左起第 2、4…14 位翻倍、超 9 减 9，全部求和被 10 整除）。
 /// 非 IMEI 写入指令一律放行；返回 Err(原因) 时 RPC 层拒绝下发模组。
+///
+/// 逐段校验：命令里任何一段是非法 IMEI 写入都拒绝，防止前导字符或
+/// `AT+CSQ\rAT^PHYNUM=IMEI,…` 这类多段拼接绕过单段 strip_prefix。
 fn validate_imei_write(cmd: &str) -> Result<(), String> {
-    let imei = match cmd.strip_prefix("AT^PHYNUM=IMEI,") {
-        Some(rest) => rest.trim(),
-        None => return Ok(()),
-    };
-    if imei.len() != 15 || !imei.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("须为 15 位数字".into());
-    }
-    // 全为数字已确认，`b - b'0'` 不会下溢
-    let mut sum: u32 = 0;
-    for (i, b) in imei.bytes().enumerate() {
-        let mut d = (b - b'0') as u32;
-        if i % 2 == 1 {
-            d *= 2;
-            if d > 9 {
-                d -= 9;
-            }
+    for segment in cmd.split(['\r', '\n']) {
+        let Some(rest) = segment.trim().strip_prefix("AT^PHYNUM=IMEI,") else {
+            continue;
+        };
+        let imei = rest.trim();
+        if imei.len() != 15 || !imei.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("须为 15 位数字".into());
         }
-        sum += d;
-    }
-    if !sum.is_multiple_of(10) {
-        return Err("末位校验位未通过 Luhn 校验".into());
+        // 全为数字已确认，`b - b'0'` 不会下溢
+        let mut sum: u32 = 0;
+        for (i, b) in imei.bytes().enumerate() {
+            let mut d = (b - b'0') as u32;
+            if i % 2 == 1 {
+                d *= 2;
+                if d > 9 {
+                    d -= 9;
+                }
+            }
+            sum += d;
+        }
+        if !sum.is_multiple_of(10) {
+            return Err("末位校验位未通过 Luhn 校验".into());
+        }
     }
     Ok(())
 }
@@ -1505,7 +1727,7 @@ fn extract_imei15(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod imei_write_guard_tests {
-    use super::{extract_imei15, validate_imei_write};
+    use super::{extract_imei15, imei_write_target, validate_imei_write};
 
     #[test]
     fn 非写入指令不受影响() {
@@ -1552,6 +1774,30 @@ mod imei_write_guard_tests {
         assert_eq!(extract_imei15("12345678901234"), None); // 14 位
         assert_eq!(extract_imei15("8622340512345678"), None); // 16 位 IMEISV，无恰好 15 位段
     }
+
+    #[test]
+    fn 前导杂散字符不得绕过校验() {
+        // 模组容忍行首 CR/空白，旧 strip_prefix 失配即放行 → 非法 IMEI 被写入。
+        assert!(validate_imei_write("\rAT^PHYNUM=IMEI,123456789012345").is_err());
+        assert!(validate_imei_write(" AT^PHYNUM=IMEI,12345").is_err());
+        assert!(validate_imei_write("\r\nAT^PHYNUM=IMEI,490154203237519").is_err());
+        // 合法值即便带前导字符也应放行
+        assert!(validate_imei_write("\rAT^PHYNUM=IMEI,490154203237518").is_ok());
+    }
+
+    #[test]
+    fn 多段拼接中的非法写入也被拒() {
+        assert!(validate_imei_write("AT+CSQ\rAT^PHYNUM=IMEI,123456789012345").is_err());
+        assert!(validate_imei_write("AT+CSQ\nAT^PHYNUM=IMEI,490154203237518").is_ok());
+    }
+
+    #[test]
+    fn 写入目标提取容忍前导与多段() {
+        assert_eq!(imei_write_target("\rAT^PHYNUM=IMEI, 490154203237518 "), Some("490154203237518"));
+        assert_eq!(imei_write_target("AT+CSQ\rAT^PHYNUM=IMEI,862234051234567"), Some("862234051234567"));
+        assert_eq!(imei_write_target("AT+CSQ"), None);
+        assert_eq!(imei_write_target("AT^PHYNUM=IMEI"), None);
+    }
 }
 
 #[cfg(test)]
@@ -1583,5 +1829,157 @@ mod at_failure_cause_tests {
         assert_eq!(r.cause.as_deref(), Some("timeout"));
         assert!(!r.success);
         assert_eq!(err_response("当前没有正在进行的扫频").cause, None);
+    }
+}
+
+#[cfg(test)]
+mod usb_scan_tests {
+    use super::RpcServer;
+    use crate::system::test_support::TempDir;
+
+    fn device(
+        root: &std::path::Path,
+        name: &str,
+        vendor: &str,
+        product: &str,
+        speed: &str,
+        version: &str,
+    ) {
+        let d = root.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("idVendor"), vendor).unwrap();
+        std::fs::write(d.join("product"), product).unwrap();
+        std::fs::write(d.join("speed"), speed).unwrap();
+        std::fs::write(d.join("version"), version).unwrap();
+    }
+
+    #[test]
+    fn 跳过根集线器并按设备名排序取第一个() {
+        let t = TempDir::new().unwrap();
+        let root = t.path();
+        // 故意逆序创建：实现若不排序，read_dir 常按创建顺序先命中 "2-2"
+        device(root, "2-2", "abcd", "Other USB Device", "480", "2.00");
+        device(root, "2-1", "2c7c", "MT5700M-CN", "5000", "3.00");
+        device(root, "1-1", "1d6b", "xHCI Host Controller", "5000", "3.00");
+
+        let got = RpcServer::scan_usb_module_at(root);
+        assert_eq!(got["success"], true);
+        assert_eq!(got["product"], "MT5700M-CN");
+        assert_eq!(got["speed_mbps"], 5000);
+        assert_eq!(got["version"], "3.00");
+    }
+
+    #[test]
+    fn 只有根集线器时明确报未检测到() {
+        let t = TempDir::new().unwrap();
+        let root = t.path();
+        device(root, "1-1", "1d6b", "xHCI Host Controller", "5000", "3.00");
+        let got = RpcServer::scan_usb_module_at(root);
+        assert_eq!(got["success"], false);
+    }
+}
+
+#[cfg(test)]
+mod imei_reject_shape_tests {
+    use super::{imei_reject_result, RpcCallError};
+    use serde_json::json;
+
+    #[test]
+    fn 单条与批量共用同一套字段() {
+        let invalid = imei_reject_result(&RpcCallError {
+            code: -32002,
+            message: "IMEI 校验失败：长度不对".to_string(),
+        });
+        assert_eq!(invalid, json!({
+            "success": false,
+            "cause": "imei-invalid",
+            "code": -32002,
+            "error": "IMEI 校验失败：长度不对",
+        }));
+
+        let unchanged = imei_reject_result(&RpcCallError {
+            code: -32003,
+            message: "新 IMEI 与当前 IMEI 相同，无需修改".to_string(),
+        });
+        assert_eq!(unchanged["cause"], "imei-unchanged");
+        assert_eq!(unchanged["code"], -32003);
+        assert_eq!(unchanged["success"], false);
+        // 前端 rpc.js 读的是 cause / error / success，多出的 code 是被忽略的字段，
+        // 但两条路径必须同时具备它，避免回归成「一处有一处没有」。
+        assert_eq!(invalid.as_object().unwrap().keys().collect::<Vec<_>>(),
+                   unchanged.as_object().unwrap().keys().collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod rpc_line_guard_tests {
+    use super::read_line_limited;
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn 超长行排空有上限不会吞掉全部输入() {
+        let max = 16usize;
+        let total = 100_000u64;
+        let data = vec![b'x'; total as usize]; // 全程无换行
+        let mut reader = BufReader::new(std::io::Cursor::new(data));
+        let (line, overlong) = read_line_limited(&mut reader, max).await.unwrap().unwrap();
+        assert!(overlong);
+        assert_eq!(line.len(), max);
+        // 旧实现无界 read_until 会把 10 万字节全部吞进 drain；修复后初次
+        // take(max) + 排空 take(max) 至多触发一次缓冲填充，游标远小于 total。
+        assert!(reader.get_ref().position() < total);
+    }
+
+    #[tokio::test]
+    async fn 正常行读取并去掉_crlf() {
+        let mut reader = BufReader::new(std::io::Cursor::new(b"AT+CSQ\r\n".to_vec()));
+        let (line, overlong) = read_line_limited(&mut reader, 8192).await.unwrap().unwrap();
+        assert_eq!(line, "AT+CSQ");
+        assert!(!overlong);
+    }
+
+    #[tokio::test]
+    async fn eof_返回_none() {
+        let mut reader = BufReader::new(std::io::Cursor::new(Vec::new()));
+        assert!(read_line_limited(&mut reader, 8192).await.unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod event_bus_seq_tests {
+    use super::EventBus;
+    use std::sync::Arc;
+
+    #[test]
+    fn concurrent_push_keeps_seq_order_and_loses_nothing() {
+        // 回归：seq 曾在锁外分配，并发入队顺序与 seq 错位后，
+        // 前端 events(since) 按 seq>since 过滤会永久漏掉晚入队的小 seq 事件。
+        let bus = Arc::new(EventBus::new(10_000));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let bus = Arc::clone(&bus);
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        bus.push(serde_json::json!({ "t": t, "i": i }));
+                    }
+                })
+            })
+            .collect();
+        for h in threads {
+            h.join().unwrap();
+        }
+        let (seq, all) = bus.since(0);
+        assert_eq!(seq, 1600);
+        assert_eq!(all.len(), 1600, "并发 push 不得丢事件");
+        {
+            // 作用域限定：std Mutex 不可重入，持锁期间再调 since() 会自死锁
+            let q = bus.events.lock().unwrap_or_else(|e| e.into_inner());
+            let items: Vec<&(u64, serde_json::Value)> = q.iter().collect();
+            for w in items.windows(2) {
+                assert!(w[1].0 > w[0].0, "入队顺序必须与 seq 一致: {} -> {}", w[0].0, w[1].0);
+            }
+        }
+        let (_, tail) = bus.since(800);
+        assert_eq!(tail.len(), 800, "增量拉取不重不漏");
     }
 }

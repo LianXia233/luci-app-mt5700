@@ -1,12 +1,18 @@
 // Copyright (C) 2026 LianXia233
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! at-webserver —— MT5700M 5G 模组 AT 服务（Rust 实现）。
+//! at-webserver —— MT5700M 5G 模组 AT 服务（Debian 独立版，Rust 实现）。
 //!
-//! 完整业务逻辑迁移：
-//! - AT 客户端（网络/串口/自动探测）
-//! - LuCI RPC 服务（rpcd ucode 代理 → 本地 TCP newline-JSON）
-//! - 定时锁频调度、小区扫频、短信/来电/信号通知、企业微信推送
+//! 代码树与 main 分支同源，运行层按 Debian 独立发行版重新移植：
+//! - 配置：`/etc/mt5700/config.json`（[`configstore`]），不依赖 OpenWrt UCI
+//! - 入口：HTTP API + WebSocket + 静态 WebUI（[`httpserver`]，默认 `0.0.0.0:9000`）
+//! - 可选：外部 WebSocket RPC 服务（[`ws_rpc`]，`ws_rpc_enabled` 默认关闭）
+//! - 业务：AT 客户端（网络/串口/自动探测）、定时锁频调度、小区扫频、
+//!   短信/来电/信号通知、企业微信/QQ 推送（与 main 分支一致）
+//!
+//! main 分支里依赖 OpenWrt 平台模块（ubus / netifd / fw4 / init.d / migrate）的
+//! 部分（`poststart`、`ubus_rpc`、`modemif`、`uplink`、`dns`、`migrate`）在本分支
+//! 不编译；接口编排由发行包自带的 systemd unit 与 `/etc/mt5700/on-uplink.sh` 承担。
 
 mod async_runtime;
 mod at_queue;
@@ -23,6 +29,7 @@ mod notify;
 mod pdu;
 mod qqbind;
 mod qqpush;
+mod qqqr;
 mod ringlog;
 mod rpcserver;
 mod schedconfig;
@@ -33,16 +40,20 @@ mod schedule;
 mod serial_linux;
 #[cfg(target_os = "linux")]
 mod serialdetect;
+#[cfg(target_os = "linux")]
+mod serialwatch;
 mod signalgrade;
 mod signalwatch;
 mod sms;
 mod sms_store;
 mod state;
 mod state_cfg;
+mod system;
 mod timerpush;
 mod transport;
 mod urc;
 mod usage;
+mod ws_rpc;
 
 use crate::config::Config;
 use crate::notify::Notifier;
@@ -77,11 +88,22 @@ async fn main() {
     if verbose {
         crate::logger::set_level(crate::logger::Level::Debug);
     }
+    // 外部 WebSocket RPC 的 tracing 事件桥接到项目统一 logger（幂等）。
+    crate::ws_rpc::init_tracing();
 
     if let Err(e) = run(verbose).await {
         log_error!("服务退出: {}", e);
         std::process::exit(1);
     }
+}
+
+/// 测试回环 RPC 端口：仅 `MT5700_TEST_RPC_PORT` 为非零端口号时启用。
+fn test_rpc_port() -> Option<u16> {
+    std::env::var("MT5700_TEST_RPC_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
 }
 
 fn rustc_version() -> &'static str {
@@ -130,8 +152,8 @@ async fn run(verbose: bool) -> Result<(), String> {
     let (urc_tx, urc_rx) = tokio::sync::mpsc::channel(256);
     let client = atclient::AtClient::new(cfg.at.clone(), urc_tx);
 
-    // 通知器构造会创建日志目录并（QQ 通道开启时）fork 一次 `uci get network.lan.ipaddr`
-    // 推导管理页地址，都是阻塞调用；启动只付一次，交给 blocking 池，reactor 不参与。
+    // 通知器构造会创建日志目录并（QQ 通道开启时）同步读取 JSON 配置推导管理页地址，
+    // 都是阻塞调用；启动只付一次，交给 blocking 池，reactor 不参与。
     let (notifier, notif_rx) = tokio::task::spawn_blocking({
         let ncfg = cfg.notification.clone();
         move || Notifier::new(ncfg)
@@ -157,8 +179,8 @@ async fn run(verbose: bool) -> Result<(), String> {
     })
     .await
     .map_err(|e| format!("使用量统计初始化任务失败: {e}"))?;
-    // Debian 没有 uci/WAN 防火墙区域：承载网卡优先用配置里的 netdev，
-    // 留空时由 UsageTracker 自动探测 USB 网卡。
+    // Debian 没有 uci / WAN 防火墙区域：承载网卡优先用配置里的 netdev，
+    // 留空时由 UsageTracker 自动探测 USB 网卡（见 usage::wan_netdev）。
     let netdev = configstore::get_str("netdev", "").await;
     usage.set_device(&netdev).await;
     // 短信业务：与 AT 客户端共用同一条通道，短信操作享有最高优先级。
@@ -172,7 +194,7 @@ async fn run(verbose: bool) -> Result<(), String> {
     sms.set_notifier(notifier.clone());
     let mut rpc = RpcServer::new(
         client.clone(),
-        cfg.websocket.auth_key.clone(),
+        cfg.ubus_auth_key.clone(),
         scheduler.clone(),
         ctx_rx.clone(),
         cache.clone(),
@@ -193,13 +215,35 @@ async fn run(verbose: bool) -> Result<(), String> {
     let hub = rpc.hub();
     let broadcaster: Broadcaster = Arc::new(move |v: serde_json::Value| hub.broadcast(&v));
 
+    // 外部 WebSocket RPC（独立于 LuCI 的 ubus 通道，默认关闭）：启动失败只记日志，
+    // 不影响 LuCI 与原有业务；配置变更（ws_rpc_*）由服务重载/重启时重新绑定。
+    let mut ws_service = None;
+    if cfg.websocket.enabled {
+        let handler: Arc<dyn crate::ws_rpc::WsRpcHandler> = rpc.clone();
+        match crate::ws_rpc::WsRpcServer::start(handler, cfg.websocket.clone(), ctx_rx.clone()).await {
+            Ok(service) => {
+                log_debug!(
+                    Cat::Rpc,
+                    "外部 WebSocket RPC 已就绪：ws://{}{}",
+                    service.local_addr(),
+                    crate::ws_rpc::WS_PATH
+                );
+                ws_service = Some(service);
+            }
+            Err(e) => {
+                log_error!(Cat::Rpc, "外部 WebSocket RPC 启动失败（不影响 LuCI）：{}", e);
+            }
+        }
+    } else {
+        log_info!(Cat::Rpc, "外部 WebSocket RPC 未启用（ws_rpc_enabled=0）");
+    }
+
     log_info!(
         Cat::Rpc,
-        "启动完成：WebUI/HTTP API {}:{}；LuCI RPC 兼容通道 {}:{}",
+        "启动完成：WebUI/HTTP API {}:{}（配置 {}）",
         cfg.http.bind,
         cfg.http.port,
-        cfg.websocket.bind,
-        cfg.websocket.port
+        configstore::config_path().display()
     );
     if !verbose {
         // 稳态只留警告和错误，避免刷满 procd 日志。
@@ -219,7 +263,7 @@ async fn run(verbose: bool) -> Result<(), String> {
     });
 
     // QQ 机器人「绑定模式」：目标类型为 bind 时，后台连网关等用户发消息，
-    // 拿到 openid 写回 UCI 并热替换推送通道（无需重启）。
+    // 拿到 openid 写回 JSON 配置并热替换推送通道（无需重启）。
     if cfg.notification.qq.target_type == "bind" {
         let q = cfg.notification.qq.clone();
         if !q.enabled {
@@ -281,6 +325,14 @@ async fn run(verbose: bool) -> Result<(), String> {
         let ctx = ctx_rx.clone();
         async move { cache.run(ctx).await }
     });
+    // 串口热插拔与 /dev/serial/by-id 维护（Linux）：内核 uevent 驱动 +
+    // 启动全量扫描 + 30s 补偿扫描。必须在 AT 自动探测之前开始收敛链接，
+    // 否则首次探测可能只看到裸 ttyUSB*；探测本身仍会在候选间回退，不会卡死。
+    #[cfg(target_os = "linux")]
+    let serial_sync_task = tokio::spawn({
+        let ctx = ctx_rx.clone();
+        async move { crate::serialwatch::run(ctx).await }
+    });
     // 后台对时：NTP 优先（三个服务器依次尝试），失败回退设备时钟。
     // 提前于使用量任务启动：按月清零靠日历判定，时钟不准会错月清零。
     let nettime_task = tokio::spawn({
@@ -293,7 +345,7 @@ async fn run(verbose: bool) -> Result<(), String> {
         let ctx = ctx_rx.clone();
         async move { usage.run(ctx).await }
     });
-    // 默认存储区兜底：UCI sms_storage（默认 ME）。等 AT 通道就绪后读一次实际
+    // 默认存储区兜底：配置 sms_storage（默认 ME）。等 AT 通道就绪后读一次实际
     // 容量，与配置不符才下发（换卡 / 模组复位回 SM 时拉回配置值）。
     let sms_storage_task = {
         let sms = sms.clone();
@@ -339,24 +391,14 @@ async fn run(verbose: bool) -> Result<(), String> {
             }
         })
     };
-    let serve_task = tokio::spawn({
-        let rpc = rpc.clone();
-        let port = cfg.websocket.port;
-        let bind = cfg.websocket.bind.clone();
-        async move { rpc.serve(port, &bind).await }
-    });
-
-    // 独立 WebUI / HTTP API（Debian 主入口）。
-    // LuCI RPC 兼容通道保留，供 mock-modem e2e 与本地调试使用。
+    // 独立 WebUI / HTTP API（Debian 主入口）：静态资源、REST 路由、/ws 事件推送。
     let cur_map = configstore::read_map().await.unwrap_or_default();
     let cfg_snapshot = Arc::new(tokio::sync::RwLock::new(cfg.clone()));
-    let http_task = tokio::spawn({
+    let mut http_handle = tokio::spawn({
         let http = httpserver::HttpServer::new(
             rpc.clone(),
             cfg_snapshot,
             cur_map,
-            usage.clone(),
-            notifier.clone(),
             ctx_rx.clone(),
         );
         let port = cfg.http.port;
@@ -364,35 +406,53 @@ async fn run(verbose: bool) -> Result<(), String> {
         async move { http.serve(&bind, port).await }
     });
 
-    // 等待退出信号或任一服务异常。
-    let mut serve_handle = serve_task;
-    let mut http_handle = http_task;
-    let mut serve_failed = false;
+    // 仅测试/CI 显式设置了 MT5700_TEST_RPC_PORT 时才额外开回环 newline-JSON
+    // 传输（mock-modem e2e 在无串口/无 WebUI 的宿主上跑业务链路）；生产路径只走 HTTP。
+    let mut serve_handle = test_rpc_port().map(|port| {
+        log_warn!(Cat::Rpc, "测试用回环 RPC 传输已启用 127.0.0.1:{}（生产环境不应设置）", port);
+        let rpc = rpc.clone();
+        tokio::spawn(async move { rpc.serve_test_loopback(port).await })
+    });
+
+    // 等待退出信号或任一服务异常退出。
     let mut http_failed = false;
-    let serve_result = tokio::select! {
-        _ = shutdown_signal() => None,
-        r = &mut serve_handle => {
-            serve_failed = true;
-            Some((false, r))
-        },
-        r = &mut http_handle => {
-            http_failed = true;
-            Some((true, r))
-        },
+    let mut serve_failed = false;
+    let (http_result, serve_result) = match serve_handle.as_mut() {
+        Some(handle) => {
+            tokio::select! {
+                _ = shutdown_signal() => (None, None),
+                r = &mut http_handle => {
+                    http_failed = true;
+                    (Some(r), None)
+                },
+                r = &mut *handle => {
+                    serve_failed = true;
+                    (None, Some(r))
+                },
+            }
+        }
+        None => {
+            tokio::select! {
+                _ = shutdown_signal() => (None, None),
+                r = &mut http_handle => {
+                    http_failed = true;
+                    (Some(r), None)
+                },
+            }
+        }
     };
 
     // 触发优雅关闭。
     let _ = ctx_tx.send(true);
 
-    if let Some((is_http, Ok(Err(e)))) = serve_result {
-        if is_http {
-            log_error!(Cat::Rpc, "WebUI/HTTP 服务异常退出: {}", e);
-        } else {
-            log_error!(Cat::Rpc, "LuCI RPC 兼容通道异常退出: {}", e);
-        }
+    if let Some(Ok(Err(e))) = http_result {
+        log_error!(Cat::Rpc, "WebUI/HTTP 服务异常退出: {}", e);
+    }
+    if let Some(Ok(Err(e))) = serve_result {
+        log_error!(Cat::Rpc, "测试回环 RPC 服务异常退出: {}", e);
     }
 
-    // 给后台任务一点时间优雅收尾。
+    // 给后台任务一点时间优雅收尾。select 已经收走的分支不再重复 await。
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = client_task.await;
         let _ = notify_task.await;
@@ -401,16 +461,22 @@ async fn run(verbose: bool) -> Result<(), String> {
         let _ = signalwatch_task.await;
         let _ = timerpush_task.await;
         let _ = cache_task.await;
+        #[cfg(target_os = "linux")]
+        let _ = serial_sync_task.await;
         let _ = usage_task.await;
         let _ = nettime_task.await;
         let _ = task_cleanup_task.await;
         let _ = sms_storage_task.await;
-        // select 已经收走的分支不再重复 await（JoinHandle 只能 poll 到一次完成）
-        if !serve_failed {
-            let _ = serve_handle.await;
-        }
         if !http_failed {
             let _ = http_handle.await;
+        }
+        if let Some(handle) = serve_handle {
+            if !serve_failed {
+                let _ = handle.await;
+            }
+        }
+        if let Some(service) = ws_service.take() {
+            service.shutdown().await;
         }
     })
     .await;
@@ -433,7 +499,7 @@ async fn run_qq_bind(
     log_info!(Cat::Notify, "QQ 绑定模式启动（QQ 号标签: {}），等待用户给机器人发消息…", q.bind_qq);
     match qqbind::run_bind_tracked(status, &q.app_id, &q.app_secret, ctx).await {
         Ok(target) => {
-            log_info!(Cat::Notify, "QQ 绑定成功: type={} id={}", target.target_type, target.target_id);
+            log_info!(Cat::Notify, "QQ 绑定成功: type={} id={}", target.target_type, crate::notify::mask_id(&target.target_id));
             if let Err(e) = qqbind::persist_config(&target).await {
                 // 写不进配置也要热替换，保证本次运行内可用
                 log_error!(Cat::Notify, "QQ 绑定结果写回配置失败（本次运行内仍热生效）: {}", e);
@@ -441,7 +507,7 @@ async fn run_qq_bind(
                 log_info!(Cat::Notify, "QQ 绑定结果已写回配置（qq_target_type/qq_target_id）");
             }
             let bind_tag = q.bind_qq.clone();
-            // from_config 在 keyboard_url 为空时会 fork `uci get network.lan.ipaddr`，
+            // from_config 在 keyboard_url 为空时会同步读取本地地址与 JSON 配置，
             // 这里是 async 上下文，交给 blocking 池执行。
             let sender = tokio::task::spawn_blocking(move || {
                 crate::qqpush::QqSender::from_config(&crate::config::QqNotifyConfig {
@@ -521,12 +587,6 @@ fn log_config(cfg: &Config) {
         cfg.http.port,
         if cfg.http.auth_key.is_empty() { "未设置" } else { "已设置" }
     );
-    log_info!(
-        Cat::Rpc,
-        "LuCI RPC 兼容通道: {}:{}（本地调试/e2e 用）",
-        cfg.websocket.bind,
-        cfg.websocket.port
-    );
     if cfg.http.bind != "127.0.0.1" {
         log_warn!(
             Cat::Config,
@@ -535,6 +595,21 @@ fn log_config(cfg: &Config) {
             cfg.http.port
         );
     }
+    log_info!(Cat::Rpc,
+        "外部 WebSocket RPC: {}",
+        if cfg.websocket.enabled {
+            format!(
+                "启用（ws://{}:{}{}，监听范围 {}，认证令牌 {}）",
+                cfg.websocket.scope.bind_addr(),
+                cfg.websocket.port,
+                crate::ws_rpc::WS_PATH,
+                cfg.websocket.scope.as_str(),
+                if cfg.websocket.auth_key.is_empty() { "未设置（不校验连接）" } else { "已设置" }
+            )
+        } else {
+            "关闭（ws_rpc_enabled=0）".to_string()
+        }
+    );
 
     log_info!(Cat::Notify,
         "自动推送: {}",

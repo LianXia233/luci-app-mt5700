@@ -1,0 +1,27 @@
+# 由 scripts/sdk-build.sh 在构建时从本模板生成 package/luci-app-mt5700deck/Makefile。
+# 占位符：版本号（取自仓库根 Makefile，保持单一来源）与 Deck 前端短提交号（便于追溯前端来源）。
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=luci-app-mt5700deck
+PKG_VERSION:=@PKG_VERSION@
+PKG_RELEASE:=@PKG_RELEASE@
+
+LUCI_TITLE:=MT5700 控制台（Deck 前端 + mt5700d 后端单包）
+# 前端来源：https://github.com/LianXia233/luci-app-mt5700deck 提交 @DECK_COMMIT@
+# 本包与 luci-app-mt5700 内嵌同一份 Rust 后端二进制与同一套系统服务脚本，
+# 只有 LuCI 前端（htdocs / menu.d / acl.d / po）不同；两个包二选一安装。
+LUCI_DESCRIPTION:=Deck 响应式 LuCI 前端（luci-app-mt5700deck @DECK_COMMIT@）与 mt5700d 后端合并交付的单包；与标准前端包 luci-app-mt5700 二选一安装，仅 LuCI 前端不同
+# 运行期依赖与标准包完全一致：全部是系统既有组件，不依赖 luci-app-mt5700。
+LUCI_DEPENDS:=+ubus +netifd +firewall4 +ucode-mod-ubus +ucode-mod-uci
+# 包内含架构相关的后端二进制，不能是 all；置空让 package.mk 按板级架构打包
+LUCI_PKGARCH:=
+
+# 与标准包共用同一份 conffiles / preinst / postinst / prerm / postrm
+include $(CURDIR)/package-hooks.mk
+
+# 关闭前端 JS 压缩（与标准包一致：保留未压缩源码，便于线上排查）
+LUCI_MINIFY_JS:=0
+
+include $(TOPDIR)/feeds/luci/luci.mk
+
+# call BuildPackage - OpenWrt buildroot signature

@@ -16,15 +16,15 @@ const read = function (rel) {
 	return fs.readFileSync(path.join(root, rel), 'utf8');
 };
 
-const uci = read('root/etc/config/at-webserver');
+const uci = read('root/etc/config/mt5700d');
 const uc = read('root/usr/share/rpcd/ucode/mt5700.uc');
 const usageRs = read('src/rust/src/usage.rs');
 const configRs = read('src/rust/src/config.rs');
 const mainRs = read('src/rust/src/main.rs');
 const rpcServerRs = read('src/rust/src/rpcserver.rs');
-const rpcJs = read('htdocs/luci-static/resources/at-webserver/rpc.js');
-const viewJs = read('htdocs/luci-static/resources/view/at-webserver/network_status.js');
-const initd = read('root/etc/init.d/at-webserver');
+const rpcJs = read('htdocs/luci-static/resources/mt5700d/rpc.js');
+const viewJs = read('htdocs/luci-static/resources/view/mt5700d/network_status.js');
+const initd = read('root/etc/init.d/mt5700d');
 
 /* 一、UCI 契约 */
 assert(/option usage_source 'netdev'/.test(uci), 'UCI 必须有默认来源 netdev');
@@ -79,7 +79,7 @@ assert(rpcJs.includes('function fetchUsageCtl(action, day, source)'),
 	'fetchUsageCtl 必须接受 source 参数');
 assert(viewJs.includes("'id': 'usage-source'"), '使用量卡片缺少来源选择控件');
 assert(viewJs.includes('function setUsageSource()'), '缺少来源切换处理函数');
-assert(viewJs.includes("AtWs.usageCtl('set_source', undefined, source)"),
+assert(viewJs.includes("Mt5700d.usageCtl('set_source', undefined, source)"),
 	'来源切换必须走 usage_ctl set_source');
 assert(viewJs.includes("document.getElementById('usage-source')"), '渲染逻辑需同步来源控件');
 assert(viewJs.includes('var usageNetdev = (state.usage && state.usage.source !=='),
@@ -90,9 +90,9 @@ assert(viewJs.includes('usageNetdev || state.deviceInterface || sampledNetdev'),
 	'数据通信接口优先级需为 usage > netrate > 占位符');
 
 /* 四之二、来源控件样式契约：防止再次被全局 select 深度美化吞掉 */
-const viewCss = read('htdocs/luci-static/resources/at-webserver/mt5700.css');
-const skeletonJs = read('htdocs/luci-static/resources/at-webserver/mt5700.js');
-const compatJs = read('htdocs/luci-static/resources/at-webserver/compat.js');
+const viewCss = read('htdocs/luci-static/resources/mt5700d/mt5700.css');
+const skeletonJs = read('htdocs/luci-static/resources/mt5700d/mt5700.js');
+const compatJs = read('htdocs/luci-static/resources/mt5700d/compat.js');
 const makefile = read('Makefile');
 assert(viewJs.includes("'class': 'mt-usage-source', 'id': 'usage-source'"),
 	'来源下拉必须使用独立样式 class');
@@ -109,23 +109,39 @@ assert(viewCss.includes('background-color: transparent !important'),
 assert(viewCss.includes('border-radius: 4px !important') &&
 	viewCss.includes('min-width: 0 !important'),
 	'来源控件需为贴合文字的小方框，不设最小宽度');
-assert(skeletonJs.includes("MT5700_CSS_VERSION = '2.46.9'"),
+assert(skeletonJs.includes("MT5700_CSS_VERSION = '2.46.13'"),
 	'改 mt5700.css 必须递增 MT5700_CSS_VERSION');
-assert(compatJs.includes("MT5700_UI_VERSION = '1.32.13'") &&
-	makefile.includes('PKG_VERSION:=1.32.13'),
+assert(compatJs.includes("MT5700_UI_VERSION = '2.2.1'") &&
+	makefile.includes('PKG_VERSION:=2.2.1'),
 	'UI 版本戳必须与 PKG_VERSION 一致');
 
-/* 五、DNS 下发：按 WAN 区域 + 模组物理网口自动反查，不绑定接口名 */
-assert(initd.includes('dns_direct_ifaces()'), 'init.d 缺少直接承载接口反查');
-assert(initd.includes('dns_alias_ifaces()'), 'init.d 缺少 IPv6 别名接口反查');
-assert(initd.includes('iface_in_wan_zone()'), 'init.d 缺少 WAN 区域归属校验');
-assert(initd.includes('targets4=$(dns_direct_ifaces'), 'DNS 下发目标未改用自动识别');
-assert(initd.includes('for i in $targets4'), 'IPv4 DNS 需下发到所有识别出的接口');
-assert(initd.includes('for i in $targets6'), 'IPv6 DNS 需下发到所有别名接口');
-assert(initd.includes('found=$(dns_direct_ifaces | head -n 1)'),
-	'数据通信接口自动判断需优先按模组物理网卡 + WAN 区域');
-assert(initd.includes('[ -n "$found" ] || found=$(modem_direct_ifaces | head -n 1)'),
-	'WAN 归属无结果时需回落到纯物理网卡反查');
+/* 五、DNS 下发：按 WAN 区域 + 模组物理网口自动反查，不绑定接口名。
+ * Task 11 起业务实现在 Rust，init.d 只保留命令行转发；断言同步迁移到
+ * 对应模块，避免把「函数在哪个文件」当成行为契约。 */
+const networkRs = read('src/rust/src/system/network.rs');
+assert(networkRs.includes('pub fn dns_direct_ifaces'), 'Rust 缺少直接承载接口反查');
+assert(networkRs.includes('pub fn alias_ifaces_of'), 'Rust 缺少 IPv6 别名接口反查');
+assert(networkRs.includes('pub fn iface_in_wan_zone'), 'Rust 缺少 WAN 区域归属校验');
+assert(networkRs.includes('pub fn direct_ifaces_for_device'),
+	'WAN 归属无结果时需能回落到纯物理网卡反查');
+/* Debian 独立分支删除了 OpenWrt 专属的 dns.rs（DNS 下发由系统 networkd/NM 负责），
+ * 拨号就绪动作改为执行 /etc/mt5700/on-uplink.sh；main OpenWrt 树仍保留 DNS 自动下发。 */
+const dnsPath = path.join(root, 'src/rust/src/dns.rs');
+if (fs.existsSync(dnsPath)) {
+	const dnsRs = read('src/rust/src/dns.rs');
+	assert(dnsRs.includes('network::dns_direct_ifaces'), 'DNS 下发目标未改用自动识别');
+	assert(dnsRs.includes('iface_set_dns'), 'DNS 需仍写回接口 dns 列表');
+	assert(dnsRs.includes('alias_ifaces_of') && dnsRs.includes('iface_in_wan_zone'),
+		'IPv6 需按别名接口 + WAN 归属筛选');
+} else {
+	const atclientRs = read('src/rust/src/atclient.rs');
+	assert(atclientRs.includes('on-uplink.sh'), 'Debian 拨号就绪必须执行 on-uplink.sh 钩子');
+	assert(fs.existsSync(path.join(root, 'debian/on-uplink.sh')), 'Debian 缺少 debian/on-uplink.sh');
+	assert(fs.existsSync(path.join(root, 'debian/at-webserver.service')), 'Debian 缺少 systemd 单元');
+}
+assert(initd.includes('--ensure-interfaces') && initd.includes('--on-uplink'),
+	'init.d 薄壳必须转发到后端动作');
+assert(!initd.includes('dns_direct_ifaces'), 'init.d 不应再保留 DNS 业务实现');
 assert(!initd.includes('lo|br-*|eth0|eth1'), 'USB 探测不应再硬编码 eth0/eth1');
 
 /* 六、默认 WAN 口物理网卡回落（无模组专用 WAN 口的设备） */

@@ -1,80 +1,61 @@
 #!/bin/sh
-# 假 uci 命令：仅供本地链路测试（无 OpenWrt 环境时让 Rust 后端读到测试配置）
-# 用法：把本目录加入 PATH 前端（export PATH="$(dirname $0):$PATH"）
-if [ "$1" = "show" ] && [ "$2" = "at-webserver" ]; then
+# 假 uci show：仅供本地链路测试。
+# 后端已不再 fork uci 子进程（UCI 读取全部走 Rust 原生实现），
+# 本脚本只被 run-e2e.sh 以 `sh mock-uci show mt5700d` 调用，
+# 把夹具配置转成真实 /etc/config 文件，覆盖其余调用是无意义参数，返回失败。
+if [ "$1" = "show" ] && [ "$2" = "mt5700d" ]; then
 	cat <<'EOF'
-at-webserver.config.enabled='1'
-at-webserver.config.connection_type='NETWORK'
-at-webserver.config.network_host='127.0.0.1'
-at-webserver.config.network_port='20249'
-at-webserver.config.network_timeout='10'
-at-webserver.config.serial_port='auto'
-at-webserver.config.serial_baudrate='115200'
-at-webserver.config.websocket_port='8765'
-at-webserver.config.websocket_auth_key='test-key-123'
-at-webserver.config.cellscan_timeout='60'
-at-webserver.config.wechat_webhook=''
-at-webserver.config.qq_app_id=''
-at-webserver.config.qq_app_secret=''
-at-webserver.config.qq_target_type='group'
-at-webserver.config.qq_target_id=''
-at-webserver.config.qq_bind_qq=''
-at-webserver.config.log_file='/tmp/at-notifications.log'
-at-webserver.config.notify_sms='1'
-at-webserver.config.notify_call='1'
-at-webserver.config.notify_memory_full='1'
-at-webserver.config.notify_signal='1'
-at-webserver.config.schedule_enabled='0'
-at-webserver.config.schedule_check_interval='60'
-at-webserver.config.schedule_timeout='180'
-at-webserver.config.schedule_unlock_lte='1'
-at-webserver.config.schedule_unlock_nr='1'
-at-webserver.config.schedule_toggle_airplane='1'
-at-webserver.config.schedule_night_enabled='1'
-at-webserver.config.schedule_night_start='22:00'
-at-webserver.config.schedule_night_end='06:00'
-at-webserver.config.schedule_night_lte_type='3'
-at-webserver.config.schedule_night_lte_bands=''
-at-webserver.config.schedule_night_lte_arfcns=''
-at-webserver.config.schedule_night_lte_pcis=''
-at-webserver.config.schedule_night_nr_type='3'
-at-webserver.config.schedule_night_nr_bands=''
-at-webserver.config.schedule_night_nr_arfcns=''
-at-webserver.config.schedule_night_nr_scs_types=''
-at-webserver.config.schedule_night_nr_pcis=''
-at-webserver.config.schedule_day_enabled='1'
-at-webserver.config.schedule_day_lte_type='3'
-at-webserver.config.schedule_day_lte_bands=''
-at-webserver.config.schedule_day_lte_arfcns=''
-at-webserver.config.schedule_day_lte_pcis=''
-at-webserver.config.schedule_day_nr_type='3'
-at-webserver.config.schedule_day_nr_bands=''
-at-webserver.config.schedule_day_nr_arfcns=''
-at-webserver.config.schedule_day_nr_scs_types=''
-at-webserver.config.schedule_day_nr_pcis=''
+mt5700d.config.enabled='1'
+mt5700d.config.connection_type='NETWORK'
+mt5700d.config.network_host='127.0.0.1'
+mt5700d.config.network_port='20249'
+mt5700d.config.network_timeout='10'
+mt5700d.config.serial_port='auto'
+mt5700d.config.serial_baudrate='115200'
+mt5700d.config.websocket_auth_key='ws-test-key-456'
+mt5700d.config.ubus_auth_key='test-key-123'
+mt5700d.config.cellscan_timeout='60'
+mt5700d.config.wechat_webhook=''
+mt5700d.config.qq_app_id=''
+mt5700d.config.qq_app_secret=''
+mt5700d.config.qq_target_type='group'
+mt5700d.config.qq_target_id=''
+mt5700d.config.qq_bind_qq=''
+mt5700d.config.log_file='/tmp/mt5700d-notifications.log'
+mt5700d.config.notify_sms='1'
+mt5700d.config.notify_call='1'
+mt5700d.config.notify_memory_full='1'
+mt5700d.config.notify_signal='1'
+mt5700d.config.schedule_enabled='0'
+mt5700d.config.schedule_check_interval='60'
+mt5700d.config.schedule_timeout='180'
+mt5700d.config.schedule_unlock_lte='1'
+mt5700d.config.schedule_unlock_nr='1'
+mt5700d.config.schedule_toggle_airplane='1'
+mt5700d.config.schedule_night_enabled='1'
+mt5700d.config.schedule_night_start='22:00'
+mt5700d.config.schedule_night_end='06:00'
+mt5700d.config.schedule_night_lte_type='3'
+mt5700d.config.schedule_night_lte_bands=''
+mt5700d.config.schedule_night_lte_arfcns=''
+mt5700d.config.schedule_night_lte_pcis=''
+mt5700d.config.schedule_night_nr_type='3'
+mt5700d.config.schedule_night_nr_bands=''
+mt5700d.config.schedule_night_nr_arfcns=''
+mt5700d.config.schedule_night_nr_scs_types=''
+mt5700d.config.schedule_night_nr_pcis=''
+mt5700d.config.schedule_day_enabled='1'
+mt5700d.config.schedule_day_lte_type='3'
+mt5700d.config.schedule_day_lte_bands=''
+mt5700d.config.schedule_day_lte_arfcns=''
+mt5700d.config.schedule_day_lte_pcis=''
+mt5700d.config.schedule_day_nr_type='3'
+mt5700d.config.schedule_day_nr_bands=''
+mt5700d.config.schedule_day_nr_arfcns=''
+mt5700d.config.schedule_day_nr_scs_types=''
+mt5700d.config.schedule_day_nr_pcis=''
 EOF
 	exit 0
 fi
-# 时区查询（localtime 启动时调用）：回 OpenWrt 常见的 POSIX TZ 串（CST-8 = UTC+8）
-if [ "$1" = "-q" ] && [ "$2" = "get" ] && [ "$3" = "system.@system[0].timezone" ]; then
-	echo "CST-8"
-	exit 0
-fi
-# 其它 uci 调用回退真实 uci（若存在）。
-# 必须排除自身：测试目录就在 PATH 前端，command -v uci 会命中本脚本的 uci 符号链接，
-# 直接 exec 会变成无限自递归空转（后端曾因此卡死在启动第一步，一条日志都不打）。
-SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
-REAL_UCI=""
-for d in $(echo "$PATH" | tr ':' ' '); do
-	[ -n "$d" ] || d="."
-	c="$d/uci"
-	[ -x "$c" ] || continue
-	r=$(readlink -f "$c" 2>/dev/null || echo "$c")
-	[ "$r" = "$SELF" ] && continue
-	REAL_UCI="$c"
-	break
-done
-if [ -n "$REAL_UCI" ]; then
-	exec "$REAL_UCI" "$@"
-fi
+echo "mock-uci: 未支持的调用: $*" >&2
 exit 1

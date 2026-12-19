@@ -4,7 +4,7 @@
  * 推送链路本地模拟：短信推送 / 来电推送 / 时区口径，一次跑完。
  *
  * 链路（全部落在本机，无需硬件、无需外网）：
- *   本脚本 ──RPC(TCP 8765)──▶ Rust 后端 ──AT(TCP 20249)──▶ mock 模组
+ *   本脚本 ──RPC(MT5700_TEST_RPC_PORT 测试回环端口)──▶ Rust 后端 ──AT(TCP 20249)──▶ mock 模组
  *                                   └── HTTP POST ──▶ 本地 hook 服务（断言收到的推送）
  *
  * 验证项：
@@ -34,7 +34,7 @@ const fixtures = require('./sms-fixtures.js');
 const HERE = __dirname;
 const ROOT = path.resolve(HERE, '../..');
 const IS_WIN = process.platform === 'win32';
-const RUST_BIN = path.join(ROOT, 'src', 'rust', 'target', 'release', 'at-webserver' + (IS_WIN ? '.exe' : ''));
+const RUST_BIN = path.join(ROOT, 'src', 'rust', 'target', 'release', 'mt5700d' + (IS_WIN ? '.exe' : ''));
 const SIM_DIR = path.join(os.tmpdir(), 'at-ws-sim');
 
 const AUTH = 'test-key-123';
@@ -161,8 +161,8 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("."));
     let args: Vec<String> = env::args().skip(1).collect();
 
-    // uci show at-webserver → 全量配置
-    if args.len() >= 2 && args[0] == "show" && args[1] == "at-webserver" {
+    // uci show mt5700d → 全量配置
+    if args.len() >= 2 && args[0] == "show" && args[1] == "mt5700d" {
         match fs::read_to_string(dir.join("mock-uci.out")) {
             Ok(s) => { print!("{}", s); exit(0); }
             Err(_) => exit(1),
@@ -238,7 +238,6 @@ function ensureUciStub() {
 function buildUciConfig() {
 	let txt = fs.readFileSync(path.join(HERE, 'mock-uci'), 'utf8');
 	const overrides = {
-		websocket_port: "'" + RPC_PORT + "'",
 		wechat_webhook: "'http://127.0.0.1:" + HOOK_PORT + "/hook'",
 		/* 推送通道各自有独立开关（v1.28.0 起默认关闭）：只配 WebHook 不发。
 		 * 不打开这一项，下面所有「等了半天没收到推送」的断言都测不到推送链路本身。 */
@@ -252,21 +251,14 @@ function buildUciConfig() {
 		notify_poll_enabled: "'0'"
 	};
 	Object.keys(overrides).forEach(function (k) {
-		const re = new RegExp('^at-webserver\\.config\\.' + k + '=.*$', 'm');
-		if (re.test(txt)) txt = txt.replace(re, 'at-webserver.config.' + k + '=' + overrides[k]);
-		else txt = txt.replace(/\s*$/, '\n') + 'at-webserver.config.' + k + '=' + overrides[k] + '\n';
+		const re = new RegExp('^mt5700d\\.config\\.' + k + '=.*$', 'm');
+		if (re.test(txt)) txt = txt.replace(re, 'mt5700d.config.' + k + '=' + overrides[k]);
+		else txt = txt.replace(/\s*$/, '\n') + 'mt5700d.config.' + k + '=' + overrides[k] + '\n';
 	});
 	return txt;
 }
 
 /* 改派生配置里的监听端口（阶段二换端口重启时用） */
-function rewriteUciPort(port) {
-	const file = path.join(UCI_BIN_DIR, 'mock-uci.out');
-	const txt = fs.readFileSync(file, 'utf8')
-		.replace(/^at-webserver\.config\.websocket_port=.*$/m, "at-webserver.config.websocket_port='" + port + "'");
-	fs.writeFileSync(file, txt);
-}
-
 /* 写/清时区文件（模拟设备上的 uci system.@system[0].timezone） */
 function setUciTimezone(value) {
 	const file = path.join(UCI_BIN_DIR, 'mock-uci-tz.txt');
@@ -294,8 +286,8 @@ function setUciPoll(opts) {
 		notify_poll_end: '23:59'
 	};
 	Object.keys(kv).forEach(function (k) {
-		const line = "at-webserver.config." + k + "='" + kv[k] + "'";
-		const re = new RegExp('^at-webserver\\.config\\.' + k + '=.*$', 'm');
+		const line = "mt5700d.config." + k + "='" + kv[k] + "'";
+		const re = new RegExp('^mt5700d\\.config\\.' + k + '=.*$', 'm');
 		if (re.test(txt)) txt = txt.replace(re, line);
 		else txt = txt.replace(/\s*$/, '\n') + line + '\n';
 	});
@@ -315,9 +307,9 @@ function setUciTimerLegacySeconds() {
 	const file = path.join(UCI_BIN_DIR, 'mock-uci.out');
 	let txt = fs.readFileSync(file, 'utf8');
 	/* 删掉新键：新键优先，留着就测不到旧键迁移 */
-	txt = txt.replace(/^at-webserver\.config\.notify_timer_interval=.*\n?/m, '');
-	const line = "at-webserver.config.notify_interval='30'";
-	const re = /^at-webserver\.config\.notify_interval=.*$/m;
+	txt = txt.replace(/^mt5700d\.config\.notify_timer_interval=.*\n?/m, '');
+	const line = "mt5700d.config.notify_interval='30'";
+	const re = /^mt5700d\.config\.notify_interval=.*$/m;
 	if (re.test(txt)) txt = txt.replace(re, line);
 	else txt = txt.replace(/\s*$/, '\n') + line + '\n';
 	fs.writeFileSync(file, txt);
@@ -333,7 +325,7 @@ function setUciTimerLegacySeconds() {
 /* 每次运行清掉的产物（不含 bin/：uci.exe 与 stub 源码在那里，编译结果要复用） */
 const SIM_FILES = [
 	'hook-received.jsonl', 'dbg.js', 'uci-out.txt', 'uci-err.txt',
-	'at-webserver-stage1.log', 'at-webserver-stage2.log', 'at-webserver-stage3.log',
+	'mt5700d-stage1.log', 'mt5700d-stage2.log', 'mt5700d-stage3.log',
 	'mock-modem.log', 'mock-modem-stage2.log', 'mock-modem-stage3.log',
 	/* 早期版本在顶层留下的假 uci 与数据文件 */
 	'uci-stub.js', 'mock-uci.out', 'mock-uci-tz.txt', 'uci'
@@ -424,12 +416,13 @@ function createRpc(port) {
 
 /* ---------- 启动后端 ---------- */
 
-async function startBackend(tag) {
-	const logFile = path.join(SIM_DIR, 'at-webserver-' + tag + '.log');
+async function startBackend(tag, port) {
+	const logFile = path.join(SIM_DIR, 'mt5700d-' + tag + '.log');
 	const log = fs.createWriteStream(logFile);
 	const child = track(spawn(RUST_BIN, ['-verbose'], {
 		cwd: HERE,
-		env: childEnv(),
+		// 测试用回环 RPC 端口（生产不监听 TCP，RPC 只走 ubus mt5700d）
+		env: childEnv({ MT5700_TEST_RPC_PORT: String(port) }),
 		stdio: ['ignore', 'pipe', 'pipe']
 	}));
 	child.stdout.pipe(log);
@@ -524,8 +517,8 @@ async function main() {
 	check('只读命令（读 IMEI）仍然可用，后端识别设备不受影响',
 		okRead.indexOf('OK') >= 0, okRead.indexOf('OK') >= 0 ? 'OK（返回模拟值，非真实 IMEI）' : okRead.trim().slice(0, 40));
 
-	console.log('==> 3/7 启动 Rust 后端 (RPC 127.0.0.1:' + RPC_PORT + ')');
-	const be = await startBackend('stage1');
+	console.log('==> 3/7 启动 Rust 后端 (测试回环 RPC 127.0.0.1:' + RPC_PORT + ')');
+	const be = await startBackend('stage1', RPC_PORT);
 	const rpcConn = await waitPort(RPC_PORT, 15000).then(() => createRpc(RPC_PORT));
 	const at = (cmd) => { assertSafe(cmd); return rpcConn.rpc('at', { cmd: cmd, auth_key: AUTH }); };
 	/* 等后端真正连上模组：ATI 有应答即说明整条链路通了 */
@@ -620,7 +613,6 @@ async function main() {
 	await sleep(600);
 
 	setUciTimezone('UTC0');
-	rewriteUciPort(RPC_PORT_2);
 	const mock2Log = fs.createWriteStream(path.join(SIM_DIR, 'mock-modem-stage2.log'));
 	const mock2 = track(spawn(process.execPath, [path.join(HERE, 'mock-modem.js'), String(MODEM_PORT)], {
 		cwd: HERE,
@@ -631,7 +623,7 @@ async function main() {
 	mock2.stderr.pipe(mock2Log);
 	await waitPort(MODEM_PORT, 8000);
 
-	const be2 = await startBackend('stage2');
+	const be2 = await startBackend('stage2', RPC_PORT_2);
 	const rpcConn2 = await waitPort(RPC_PORT_2, 15000).then(() => createRpc(RPC_PORT_2));
 	const at2 = (cmd) => { assertSafe(cmd); return rpcConn2.rpc('at', { cmd: cmd, auth_key: AUTH }); };
 	await waitFor(async () => {
@@ -748,7 +740,6 @@ async function main() {
 	await sleep(600);
 
 	setUciTimezone(null);
-	rewriteUciPort(RPC_PORT_3);
 	setUciPoll({ enabled: 1, all: 1, interval: 30 });
 	/* 定时推送单独开到 1 分钟（用旧键 60 秒触发迁移） */
 	setUciTimerLegacySeconds();
@@ -762,7 +753,7 @@ async function main() {
 	mock3.stderr.pipe(mock3Log);
 	await waitPort(MODEM_PORT, 8000);
 
-	const be3 = await startBackend('stage3');
+	const be3 = await startBackend('stage3', RPC_PORT_3);
 	const rpcConn3 = await waitPort(RPC_PORT_3, 15000).then(() => createRpc(RPC_PORT_3));
 	await waitFor(async () => {
 		const r = await rpcConn3.rpc('at', { cmd: 'ATI', auth_key: AUTH });
@@ -804,7 +795,7 @@ async function main() {
 	 * 迁移是否生效要看启动日志：后端按分钟打印间隔。旧键 60 秒 → 1 分钟，
 	 * 首轮推送因此落在 60 秒处 —— 既验证了迁移，也不用等满默认 10 分钟。
 	 */
-	const be3Log = readLog(path.join(SIM_DIR, 'at-webserver-stage3.log'));
+	const be3Log = readLog(path.join(SIM_DIR, 'mt5700d-stage3.log'));
 	check('旧键 notify_interval（秒）已迁移为分钟并按新值启动',
 		be3Log.indexOf('定时推送已启动：每 1 分钟') >= 0,
 		(be3Log.split('\n').filter((l) => l.indexOf('定时推送已启动') >= 0)[0] || '未找到启动日志').trim());
@@ -851,7 +842,7 @@ main().then(async (ctx) => {
 		console.log((r.content || r.body).replace(/\n/g, '\n    '));
 	});
 	console.log('\n=== 后端渲染日志（推送内容）===');
-	const log = readLog(path.join(SIM_DIR, 'at-webserver-stage1.log'));
+	const log = readLog(path.join(SIM_DIR, 'mt5700d-stage1.log'));
 	log.split('\n').filter((l) => l.indexOf('推送内容') >= 0).forEach((l) => console.log('  ' + l.trim()));
 
 	console.log('\n=== 安全审计（IMEI / 恢复出厂）===');

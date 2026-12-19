@@ -46,8 +46,9 @@ impl AsyncWrite for TcpWriter {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // 此处不可每 poll 重建 timeout future；写超时目前**任何一层都没有实现**
-        // （atclient 的命令超时 select! 发生在 write_all 之后，管不到写本身）
+        // 此处不可每 poll 重建 timeout future；写超时在调用方实现：
+        // atclient 的 exec_locked / interrupt 用 tokio::time::timeout(WRITE_TIMEOUT)
+        // 包住 write_all，写停滞会触发主动重连（命令超时的 select! 在写之后，管不到写）。
         let this = self.get_mut();
         std::pin::Pin::new(&mut this.stream).poll_write(cx, buf)
     }

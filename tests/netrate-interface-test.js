@@ -17,11 +17,17 @@ const vm = require('vm');
 const ucPath = path.join(__dirname, '..', 'root', 'usr', 'share', 'rpcd', 'ucode', 'mt5700.uc');
 const source = fs.readFileSync(ucPath, 'utf8');
 
-/* 抽取「接口选择」段：readCounter 起到「十进制 → 十六进制」注释之前。 */
+/* 抽取「接口选择」段：readCounter 起到 USB 链路速率注释之前。 */
 const start = source.indexOf('function readCounter(');
-const end = source.indexOf('/* 十进制', start);
+const end = source.indexOf('/*\n * 取模组与路由器之间的 USB 链路速率', start);
 assert(start >= 0 && end > start, '无法抽取流量统计接口选择函数');
 const selectionSource = source.slice(start, end);
+
+/* detectUsbNetdev 位于 readCounter 之前，单独抽取做真实实现回归。 */
+const usbStart = source.indexOf('function detectUsbNetdev(');
+const usbEnd = source.indexOf('/* 读取单个字节计数器', usbStart);
+assert(usbStart >= 0 && usbEnd > usbStart, '无法抽取 detectUsbNetdev');
+const usbDetectSource = source.slice(usbStart, usbEnd);
 
 /* netrateCall 现已移到 rpcCall 之后（ucode 不做函数声明提升）。 */
 const nrStart = source.indexOf('function netrateCall(');
@@ -37,8 +43,8 @@ for (const stale of ['function detectModemDevice(', 'function ifaceNetdev(',
 }
 /* ucode 声明顺序：被调函数必须文本上先声明。 */
 const order = [
-	'function readCounter(', 'function netdevUsable(', 'function uciValueTokens(',
-	'function uciShowText(', 'function zoneIfaces(', 'function networkDevices(',
+	'function readCounter(', 'function netdevUsable(', 'function optionTokens(',
+	'function sectionName(', 'function zoneIfaces(', 'function networkDevices(',
 	'function resolveNetdev(', 'function isLanSide(', 'function boundOutsideLan(',
 	'function usageSource(', 'function detectWanDevice('
 ];
@@ -78,7 +84,7 @@ const REAL_NET = {
 
 function runCase(cfg) {
 	const config = Object.assign({}, cfg.firewall || {}, cfg.network || {});
-	const lines = uciShowLines(config);
+	config['mt5700d.config.usage_source'] = cfg.source || 'netdev';
 	const calls = [];
 	const context = {
 		/* ucode 内建函数等价桩 */
@@ -117,23 +123,36 @@ function runCase(cfg) {
 					read: function () { return String(cfg.counters[m[1]]) + '\n'; },
 					close: function () { }
 				};
-			},
-			popen: function (cmd) {
-				const text = String(cmd);
-				let out;
-				if (text.includes('uci -q get at-webserver.config.usage_source')) {
-					out = [cfg.source || 'netdev'];
-				} else if (text.includes('uci -q show firewall')) {
-					out = lines.filter(function (l) { return l.startsWith('firewall.'); });
-				} else if (text.includes('uci -q show network')) {
-					out = lines.filter(function (l) { return l.startsWith('network.'); });
-				} else {
-					throw new Error('未预期的 popen 命令: ' + text);
-				}
-				let i = 0;
+			}
+		},
+		/* 与 ucode-mod-uci 的 cursor() 最小等价桩：get_all 返回按 section
+		 * 分组的对象，section 带 .name/.type 元数据。 */
+		uci: {
+			cursor: function () {
+				function plain(v) { return Array.isArray(v) ? v[0] : String(v).replace(/^'|'$/g, ''); }
 				return {
-					read: function () { return i < out.length ? out[i++] + '\n' : null; },
-					close: function () { }
+					get: function (pkg, sec, opt) {
+						const v = config[pkg + '.' + sec + '.' + opt];
+						return v == null ? null : plain(v);
+					},
+					get_all: function (pkg) {
+						const out = {};
+						Object.keys(config).forEach(function (key) {
+							if (!key.startsWith(pkg + '.')) return;
+							const rest = key.slice(pkg.length + 1);
+							const dot = rest.indexOf('.');
+							if (dot < 0) return;
+							const sec = rest.slice(0, dot);
+							const opt = rest.slice(dot + 1);
+							if (!out[sec]) {
+								out[sec] = { '.name': sec, '.type': '' };
+								const m = /^@([^[]+)\[/.exec(sec);
+								if (m) out[sec]['.type'] = m[1];
+							}
+							out[sec][opt] = config[key];
+						});
+						return out;
+					}
 				};
 			}
 		}
@@ -286,5 +305,36 @@ netdev.netrate('');
 assert.strictEqual(netdev.calls.length, 0, 'netdev 来源不应触碰后端/AT 通道');
 console.log('PASS 物理网卡来源零 AT 通道代价');
 
+/* 三、detectUsbNetdev 真实实现回归：
+ * 实机 sysfs 的 device 链接是相对路径（eth2 -> ../../../2-1:2.0），不含
+ * "usb"，旧实现据此判定会返回 null、把流量误算到平台 WAN 口 eth1；
+ * 必须读 device/subsystem 指向 bus/usb。 */
+function runUsbDetect(links, names) {
+	const context = {
+		length: function (v) { return v.length; },
+		substr: function (v, start, len) { return String(v).substr(start, len); },
+		index: function (v, needle) { return String(v).indexOf(needle); },
+		fs: {
+			lsdir: function (p) { return p === '/sys/class/net' ? names : null; },
+			readlink: function (p) {
+				if (!(p in links)) throw new Error('ENOENT: ' + p);
+				return links[p];
+			}
+		}
+	};
+	vm.createContext(context);
+	vm.runInContext(usbDetectSource + '\nthis.detect = detectUsbNetdev;', context);
+	return context.detect();
+}
+assert.strictEqual(runUsbDetect({
+	'/sys/class/net/eth1/device/subsystem': '../../../../bus/platform',
+	'/sys/class/net/eth2/device/subsystem': '../../../../../../../bus/usb'
+}, ['lo', 'br-lan', 'eth0', 'eth1', 'eth2']), 'eth2',
+	'实机 sysfs 下应按 subsystem=usb 识别 USB 模组网卡（device 相对链接不含 usb）');
+assert.strictEqual(runUsbDetect({
+	'/sys/class/net/eth1/device/subsystem': '../../../../bus/platform'
+}, ['lo', 'br-lan', 'eth1']), null, '只有平台网卡时必须返回 null');
+console.log('PASS detectUsbNetdev 按 device/subsystem 识别 USB 网卡（实机相对链接）');
+
 console.log('netrate / WAN interface selection: ' +
-	(detectCases.length + 6) + ' checks passed');
+	(detectCases.length + 7) + ' checks passed');

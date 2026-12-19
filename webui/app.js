@@ -3,11 +3,11 @@
  * 独立 WebUI 应用外壳：模块加载器 + hash 路由。
  *
  * 独立 WebUI 的页面清单（path / title / view），视图代码位于
- * webui/luci-static/resources/view/at-webserver/*.js。
+ * webui/luci-static/resources/view/mt5700d/*.js。
  *
  * 加载方式与 LuCI 的 require 一致：fetch 模块源码 → 解析并剥除
  * 'require <name>[ as <alias>];' 声明行 → 从模块注册表解析依赖
- * （LuCI 内置名映射到垫片 L.*，at-webserver/* 映射到已加载的模块导出）→
+ * （LuCI 内置名映射到垫片 L.*，mt5700d/* 映射到已加载的模块导出）→
  * new Function(...依赖名, 'L', code) 求值 → 返回值即 LuCI 约定的
  * 模块导出（视图类 / 资源模块的 Class 子类）。
  * 视图实例化后依次调用 load()/render() → 挂载到主区域；
@@ -36,26 +36,28 @@
 	 *   theme + tabmenu + icons + uimode；ui ← compat + theme + rpc。
 	 * mt5700.js 顶层同步调用 window.AtTheme.apply/injectCss，theme 必须先求值。 */
 	var RESOURCE_ORDER = [
-		'at-webserver/compat',
-		'at-webserver/parse',
-		'at-webserver/theme',
-		'at-webserver/icons',
-		'at-webserver/uimode',
-		'at-webserver/tabmenu',
-		'at-webserver/rpc',
-		'at-webserver/mt5700',
-		'at-webserver/ui',
+		'mt5700d/compat',
+		'mt5700d/parse',
+		'mt5700d/theme',
+		'mt5700d/icons',
+		'mt5700d/uimode',
+		'mt5700d/tabmenu',
+		'mt5700d/rpc',
+		'mt5700d/mt5700',
+		'mt5700d/ui',
 		// Config 页面在 main 1.32.11 后拆成六个模块，必须全部预加载。
-		'at-webserver/config-common',
-		'at-webserver/config-drawer',
-		'at-webserver/config-connection',
-		'at-webserver/config-network',
-		'at-webserver/config-notify',
-		'at-webserver/config-templates'
+		'mt5700d/config-common',
+		'mt5700d/config-drawer',
+		'mt5700d/config-connection',
+		'mt5700d/config-network',
+		'mt5700d/config-notify',
+		'mt5700d/config-templates',
+		// v2.2.1 新增：QQ 扫码绑定（通知配置页与短信中心共用）。
+		'mt5700d/qqqbind'
 	];
 
 	/* 静态资源版本戳：独立版没有 rpcd 的 resource_version，手动跟随 main 发布版本。 */
-	var RESOURCE_VERSION = '1.32.13';
+	var RESOURCE_VERSION = '2.2.1';
 
 	/* LuCI 内置模块 → 垫片导出。main 的模块用 'require baseclass'/'rpc'/
 	 * 'uci'/'fs' 引用内置能力；'poll'/'ui' 等本项目未用到的内置暂不提供，
@@ -70,7 +72,7 @@
 
 	var loadedResources = null;
 	var loadedViews = {};
-	var moduleRegistry = {};   /* 'at-webserver/xxx' → 模块导出（Class） */
+	var moduleRegistry = {};   /* 'mt5700d/xxx' → 模块导出（Class） */
 	var currentInstance = null;
 
 	var navEl = document.getElementById('nav');
@@ -140,7 +142,7 @@
 
 	function loadView(name) {
 		if (loadedViews[name]) return Promise.resolve(loadedViews[name]);
-		return evalModule('/luci-static/resources/view/at-webserver/' + name + '.js').then(function (klass) {
+		return evalModule('/luci-static/resources/view/mt5700d/' + name + '.js').then(function (klass) {
 			loadedViews[name] = klass;
 			return klass;
 		});

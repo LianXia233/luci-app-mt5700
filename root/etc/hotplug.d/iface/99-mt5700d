@@ -1,0 +1,9 @@
+#!/bin/sh
+# 网口 hotplug 胶水：只转发 ifup/ifupdate 事件。USB 归属判断、15s 防自激
+# 与「有地址则跳过」都在 Rust `poststart::hotplug_iface`（Task 12）。
+# 不挂 ifdown：netifd 的 ifup 语义是 down→up，无法区分真断线与自身重启，
+# 断线清理由下一次 on_uplink 与服务停止承担（原因见 Rust 侧注释）。
+PROG=/usr/bin/mt5700d
+[ -x "$PROG" ] || exit 0
+"$PROG" --hotplug-iface >/dev/null 2>&1
+exit 0

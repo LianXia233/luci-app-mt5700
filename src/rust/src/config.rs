@@ -1,11 +1,14 @@
 // Copyright (C) 2026 LianXia233
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 配置读取（Debian）：从 JSON 扁平键值配置文件（默认 `/etc/mt5700/config.json`，
-//! 可用 `MT5700_CONFIG` 覆盖）读取整个配置。键名与 main 分支的 UCI 语义保持一致。
+//! 配置读取（Debian 独立版）：从 `/etc/mt5700/config.json` 的扁平键值读取。
+//!
+//! 键名与 LuCI 页面（以及 main 分支的 UCI `mt5700d.config` 段）约定完全一致，
+//! 因此下面的解析逻辑与 main 保持一致，只在 `load_config` 的取值入口换成
+//! [`crate::configstore`]。main 分支通过 `system::uci` 读 `/etc/config/mt5700d`；
+//! Debian 没有 UCI，配置落在 JSON（键值一律字符串）。
 
-use crate::configstore;
-use crate::{log_info, log_warn};
+use crate::{configstore, log_info, log_warn};
 use crate::logcat::Category;
 use crate::logger::{self, Level};
 use std::collections::HashMap;
@@ -480,16 +483,61 @@ pub struct QqNotifyConfig {
     pub max_per_minute: u64,
 }
 
+/// 外部 WebSocket RPC 服务的默认端口（供外部服务与插件接入；默认关闭）。
+pub const DEFAULT_WS_RPC_PORT: u16 = 6767;
+/// 外部 WebSocket RPC 服务允许的端口范围（1~65535）。
+pub const MIN_WS_RPC_PORT: u16 = 1;
+pub const MAX_WS_RPC_PORT: u16 = 65535;
+
+/// 外部 WebSocket RPC 的监听范围。
+///
+/// - `local`：仅监听 `127.0.0.1`（默认，只允许本机服务/插件连接）；
+/// - `lan`：监听 `0.0.0.0`（局域网可访问；仍需系统防火墙放行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsRpcScope {
+    Local,
+    Lan,
+}
+
+impl WsRpcScope {
+    /// 解析 UCI 值；未知/空值一律回落 `local`（最小暴露面）。
+    pub fn from_uci(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lan" | "all" | "any" | "0.0.0.0" => WsRpcScope::Lan,
+            _ => WsRpcScope::Local,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WsRpcScope::Local => "local",
+            WsRpcScope::Lan => "lan",
+        }
+    }
+
+    /// 绑定的 IPv4 地址：本机回环或全部网卡。
+    pub fn bind_addr(self) -> &'static str {
+        match self {
+            WsRpcScope::Local => "127.0.0.1",
+            WsRpcScope::Lan => "0.0.0.0",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WebSocketConfig {
+    /// 外部 WebSocket RPC 服务总开关（UCI `ws_rpc_enabled`，默认关闭）。
+    /// 与 LuCI 内部 ubus 传输相互独立：关闭不影响任何 LuCI 功能。
+    pub enabled: bool,
+    /// 监听端口（UCI `ws_rpc_port`，默认 6767，非法值回落默认）。
     pub port: u16,
+    /// 监听范围（UCI `ws_rpc_scope`：local / lan）。
+    pub scope: WsRpcScope,
+    /// 外部 WebSocket 握手认证令牌（UCI `websocket_auth_key`，默认空字符串）。
+    /// 仅用于 `ws://` 连接鉴权，与后端 ubus 对象的 `ubus_auth_key` 完全独立；
+    /// 留空表示不校验外部连接（`lan` 监听时启动日志会告警）。
     pub auth_key: String,
-    /// 兼容旧键名：1 时监听 0.0.0.0，并由 init.d 追加一条 **src=lan** 的放行规则。
-    /// 它不会自动放行 WAN；WAN 访问仍需用户显式配置防火墙。对外监听务必设置 auth_key。
-    pub allow_wan: bool,
-    /// RPC 监听地址：websocket_bind 显式值优先；否则 allow_wan=1 → 0.0.0.0，默认 127.0.0.1
-    pub bind: String,
-    /// 一次 ^CELLSCAN 允许跑多久；读 cellscan_timeout，下限 10s，默认 180s
+    /// 一次 ^CELLSCAN 允许跑多久；读 UCI cellscan_timeout，下限 10s，默认 180s
     pub scan_timeout: Duration,
 }
 
@@ -557,6 +605,12 @@ pub struct Config {
     /// （短信/来电/信号推送的留痕），这个装全部业务类运行痕迹
     /// （AT 收发、拨号对账、接口拉起…）。分开放是因为两者的读者与清理时机都不同。
     pub log: LogConfig,
+    /// LuCI 内部 ubus RPC 的额外认证密钥（UCI `ubus_auth_key`，默认空字符串）。
+    ///
+    /// 由 rpcd ucode 从同一 UCI 键读取并注入 `mt5700d` ubus 调用参数；
+    /// 与外部 WebSocket RPC 的 `websocket_auth_key` 完全独立（互不复用、互不回退）。
+    /// 留空表示不校验额外密钥；ubusd 访问权限与 rpcd 会话/ACL 仍然生效。
+    pub ubus_auth_key: String,
     pub websocket: WebSocketConfig,
     /// 独立 WebUI 的 HTTP 服务（Debian 分支保留，main 分支没有这一段）
     pub http: HttpConfig,
@@ -648,11 +702,12 @@ pub fn default_config() -> Config {
             plugin_file: String::new(),
             plugin_file_max_bytes: crate::logger::DEFAULT_PLUGIN_LOG_BYTES,
         },
+        ubus_auth_key: String::new(),
         websocket: WebSocketConfig {
-            port: 8765,
+            enabled: false,
+            port: DEFAULT_WS_RPC_PORT,
+            scope: WsRpcScope::Local,
             auth_key: String::new(),
-            allow_wan: false,
-            bind: "127.0.0.1".into(),
             scan_timeout: Duration::from_secs(180),
         },
         http: HttpConfig {
@@ -752,6 +807,17 @@ impl UciReader {
 /// 读取环境变量（trim 后为空视为未设置）。
 fn env_nonempty(key: &str) -> String {
     std::env::var(key).unwrap_or_default().trim().to_string()
+}
+
+/// 读取 Debian 独立版的 JSON 配置映射（`/etc/mt5700/config.json`）。
+///
+/// 键名与 main 分支 UCI `mt5700d.config` 段完全一致，值一律按字符串处理，
+/// 因此下游解析代码（`values.str/int/bool/...`）无需区分存储介质。
+/// 文件不存在视为空映射（全部走默认值），与「仅列出常用键，其余缺省」的
+/// 配置样例语义一致。
+pub async fn uci_values() -> Result<UciReader, String> {
+    let map = configstore::read_map().await?;
+    Ok(UciReader::from_map(map))
 }
 
 /// 解析定时推送间隔：UCI 以**分钟**为单位，内部换算成 [`Duration`]。
@@ -900,13 +966,13 @@ fn type_limit_from(values: &UciReader, prefix: &str) -> TypePushLimit {
     }
 }
 
-/// 从配置文件读取配置；读取失败时返回默认配置，让服务仍能起来。
+/// 从 UCI 读取配置；读取失败时返回默认配置，让服务仍能起来。
 pub async fn load_config() -> Config {
     let mut cfg = default_config();
-    let values = match configstore::read_map().await {
-        Ok(map) => UciReader::from_map(map),
+    let values = match uci_values().await {
+        Ok(v) => v,
         Err(e) => {
-            logger::emit(Level::Warn, Category::Config, format_args!("读取配置文件失败，使用默认配置: {e}"));
+            logger::emit(Level::Warn, Category::Config, format_args!("读取 JSON 配置失败，使用默认配置: {e}"));
             return cfg;
         }
     };
@@ -934,22 +1000,41 @@ pub async fn load_config() -> Config {
     cfg.at.autodial_enable = values.bool("autodial_enable", true);
     cfg.at.autodial_mode = values.int("autodial_mode", 1).clamp(1, 2);
 
-    cfg.websocket.port = values.int("websocket_port", 8765).clamp(1, 65535) as u16;
+    // LuCI 内部 RPC 走 rpcd 进程内 ubus（对象 mt5700d）：不再解析/监听历史
+    // websocket_port / bind / allow_wan；旧配置里的这些键被忽略并保持无害。
+    // ubus_auth_key 是后端 ubus 对象（rpcd ucode / CLI 直调）的独立认证密钥；
+    // websocket_auth_key 仅作为外部 WebSocket RPC 的握手令牌，两者互不复用。
+    cfg.ubus_auth_key = values.str("ubus_auth_key", "");
     cfg.websocket.auth_key = values.str("websocket_auth_key", "");
-    cfg.websocket.allow_wan = values.bool("websocket_allow_wan", false);
-    // 监听地址：显式 websocket_bind 优先；否则 allow_wan=1 → 0.0.0.0，否则 127.0.0.1
-    let bind = values.str("websocket_bind", "");
-    cfg.websocket.bind = if !bind.is_empty() {
-        bind
-    } else if cfg.websocket.allow_wan {
-        "0.0.0.0".into()
-    } else {
-        "127.0.0.1".into()
+    // 外部 WebSocket RPC 服务（独立于 ubus，供外部服务/插件接入）：
+    // 默认关闭，默认端口 6767，默认仅本机监听；非法端口回落默认并告警。
+    cfg.websocket.enabled = values.bool("ws_rpc_enabled", false);
+    let raw_port = values.int("ws_rpc_port", DEFAULT_WS_RPC_PORT as i64);
+    cfg.websocket.port = match u16::try_from(raw_port) {
+        Ok(port) if (MIN_WS_RPC_PORT..=MAX_WS_RPC_PORT).contains(&port) => port,
+        _ => {
+            log_warn!(
+                "ws_rpc_port 非法（{}），已回落默认端口 {}",
+                raw_port,
+                DEFAULT_WS_RPC_PORT
+            );
+            DEFAULT_WS_RPC_PORT
+        }
     };
+    let raw_scope = values.str("ws_rpc_scope", "local");
+    cfg.websocket.scope = WsRpcScope::from_uci(&raw_scope);
+    if !matches!(raw_scope.trim().to_ascii_lowercase().as_str(), "local" | "lan") {
+        log_warn!(
+            "ws_rpc_scope 非法（{}），已回落默认 local（仅本机监听）",
+            raw_scope
+        );
+    }
     // 下限 10 秒而不是默认 3 分钟：用户配置的小于 3 分钟的值不能被悄悄抬回。
     cfg.websocket.scan_timeout = values.seconds("cellscan_timeout", cfg.websocket.scan_timeout, Duration::from_secs(10));
 
     // 独立 WebUI 的 HTTP 服务（Debian）：默认 9000 端口对外监听，开箱即用。
+    // 认证密钥只认 `auth_key`：websocket_auth_key 已归属外部 WebSocket RPC，
+    // 两者互不复用、互不回退（否则在配置页填了 WS 令牌会把 WebUI 也锁上）。
     cfg.http.port = values.int("http_port", 9000).clamp(1, 65535) as u16;
     cfg.http.bind = {
         let b = values.str("http_bind", "0.0.0.0");
@@ -963,11 +1048,7 @@ pub async fn load_config() -> Config {
             w
         }
     };
-    // 认证密钥：auth_key（Debian 新键）与 websocket_auth_key（兼容旧键）取其一
-    {
-        let k = values.str("auth_key", "");
-        cfg.http.auth_key = if k.is_empty() { values.str("websocket_auth_key", "") } else { k };
-    }
+    cfg.http.auth_key = values.str("auth_key", "");
 
     // 企业微信推送开关：默认关闭。历史上「webhook 非空即启用」曾把脏数据
     // （值里带引号字符的伪 URL）当成已配置地址，每次通知都白跑三轮重试。
@@ -1489,6 +1570,38 @@ mod tests {
         // 合法但跨零点的写法要保留
         assert!(valid_hhmm("22:00"));
         assert!(valid_hhmm("06:00"));
+    }
+
+    #[test]
+    fn ws_rpc_defaults_are_disabled_local_6767() {
+        let cfg = default_config();
+        assert!(!cfg.websocket.enabled, "外部 WebSocket RPC 必须默认关闭");
+        assert_eq!(cfg.websocket.port, 6767);
+        assert_eq!(cfg.websocket.port, DEFAULT_WS_RPC_PORT);
+        assert_eq!(cfg.websocket.scope, WsRpcScope::Local);
+        assert_eq!(cfg.websocket.scope.bind_addr(), "127.0.0.1");
+        assert_eq!(WsRpcScope::Lan.bind_addr(), "0.0.0.0");
+        assert!(cfg.ubus_auth_key.is_empty(), "ubus 认证密钥默认应为空字符串");
+        assert!(cfg.websocket.auth_key.is_empty(), "WebSocket 认证令牌默认应为空字符串");
+    }
+
+    #[test]
+    fn ws_rpc_scope_parses_known_values_and_falls_back_to_local() {
+        assert_eq!(WsRpcScope::from_uci("local"), WsRpcScope::Local);
+        assert_eq!(WsRpcScope::from_uci(" LAN "), WsRpcScope::Lan);
+        assert_eq!(WsRpcScope::from_uci("0.0.0.0"), WsRpcScope::Lan);
+        // 未知值/空值回落最小暴露面，不能意外变成局域网监听
+        assert_eq!(WsRpcScope::from_uci(""), WsRpcScope::Local);
+        assert_eq!(WsRpcScope::from_uci("wan"), WsRpcScope::Local);
+        assert_eq!(WsRpcScope::Local.as_str(), "local");
+        assert_eq!(WsRpcScope::Lan.as_str(), "lan");
+    }
+
+    #[test]
+    fn ws_rpc_port_bounds_are_valid() {
+        assert_eq!(MIN_WS_RPC_PORT, 1);
+        assert_eq!(MAX_WS_RPC_PORT, 65535);
+        assert!((MIN_WS_RPC_PORT..=MAX_WS_RPC_PORT).contains(&DEFAULT_WS_RPC_PORT));
     }
 
     #[test]

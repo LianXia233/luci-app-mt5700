@@ -321,20 +321,20 @@ impl SchedConfigDto {
     }
 }
 
-/// 落盘配置。用 exec 直接传参，不经过 shell，避免值里的引号被解释。
-pub async fn write_schedule_uci(d: &SchedConfigDto) -> Result<(), String> {
+/// 落盘配置（Debian：写入 `/etc/mt5700/config.json` 的扁平键值）。
+///
+/// 键名沿用 [`SchedConfigDto::uci_entries`] 产出的扁平键，与 `config.rs` 的
+/// `schedule_*` 读取侧一一对应；`configstore::update` 内部走互斥锁 + 原子改名，
+/// 一次调用即完成整份定时配置的合并写入，不需要 UCI 的 set/commit 两步。
+pub async fn write_schedule_config(d: &SchedConfigDto) -> Result<(), String> {
+    let mut patch = crate::configstore::ConfigMap::new();
     for (k, v) in d.uci_entries() {
-        let arg = format!("at-webserver.config.{k}={v}");
-        let out = tokio::process::Command::new("uci").args(["set", &arg]).output().await.map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(format!("写入 {k} 失败: {}", String::from_utf8_lossy(&out.stderr)));
-        }
+        patch.insert(k, v);
     }
-    let out = tokio::process::Command::new("uci").args(["commit", "at-webserver"]).output().await.map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("提交配置失败: {}", String::from_utf8_lossy(&out.stderr)));
-    }
-    Ok(())
+    crate::configstore::update(patch)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("写入定时配置失败: {e}"))
 }
 
 /// 下一次时段切换距现在多少秒（1..=86400）。

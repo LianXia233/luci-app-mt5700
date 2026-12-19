@@ -1,0 +1,7 @@
+#!/bin/sh
+# USB hotplug 胶水：只把事件交给后端，VID/PID 过滤、枚举等待与接口编排都在
+# Rust `poststart::hotplug_usb`（Task 12）。后台执行，避免 10s 等待阻塞 hotplug 派发。
+PROG=/usr/bin/mt5700d
+[ -x "$PROG" ] || exit 0
+( "$PROG" --hotplug-usb ) >/dev/null 2>&1 &
+exit 0
