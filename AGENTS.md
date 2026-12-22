@@ -290,7 +290,7 @@ cd src/rust && cargo test
 ### Node.js 测试依赖
 
 - `tests/mock-modem/package.json` 是独立测试工具，当前自身许可证为 `ISC`。
-- `tests/mock-modem/package-lock.json` 锁定 `ws@8.21.3`，当前锁定元数据声明为 `MIT`；不得将其许可证与 mock-modem 自身的 ISC 混为一谈。
+- `tests/mock-modem/package-lock.json` 锁定 `ws@8.23.2`，当前锁定元数据声明为 `MIT`；不得将其许可证与 mock-modem 自身的 ISC 混为一谈。
 - npm 锁文件使用官方 `registry.npmjs.org` 地址并保留 integrity 校验。升级依赖时必须同步核对包版本、许可证字段、来源地址与完整性哈希。
 
 ### 复核命令
