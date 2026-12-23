@@ -6,7 +6,7 @@
 *12 个原生 LuCI 高性能视图 + Rust / Tokio 常驻高并发后端 · 单包融合交付*
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.2.1-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.3.0-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
   <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-94%20Releases-16a34a?style=flat-square" alt="Total Versions" />
   <img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E5%91%A8%E6%9C%9F-70%20Days-0891b2?style=flat-square" alt="Timespan" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,14 +17,15 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.2.1](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.2.1)（2026-12-19）**
+> **最新正式版：[v2.3.0](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.3.0)（2026-12-23）**
 >
-> **短信中心 UI 与移动端排版优化**：隐藏主题 fixed 底部操作条与悬浮工具条，解决桌面端输入框和发送键被压住的问题；手机端（≤600px）会话窗 `100vw` 满屏并适配安全区，重排顶栏徽章与返回/搜索图标，新增空态、存储占用条与夜间模式气泡对比度修复；`MT5700_CSS_VERSION` 2.46.12 → 2.46.13。升级后请按 `Ctrl + F5` 强制刷新浏览器缓存。
+> **芯片温度内存环形缓存共享**：`mt5700d` 每 90 秒（1 分 30 秒）采样一次 `AT^CHIPTEMP?` 最高有效结温并写入 32 槽位内存环形缓冲，以原子替换方式导出 tmpfs 文件 `/var/run/mt5700d/chiptemp-ring`（不推进失败轮 `updated`），供风扇控制等外部插件免 ubus/AT 通道直接读取。
 
 ### 🧭 阶段速览与导航
 
 <div align="center">
 
+[🌡️ v2.3.0 温度环形缓存共享](#-v230--芯片温度内存环形缓存共享) &nbsp;•&nbsp;
 [🎨 v2.2.1 短信中心界面优化](#-v221--短信中心界面与移动端排版优化) &nbsp;•&nbsp;
 [🚀 v2.2 原生后端与外部 RPC](#-v22-原生后端与外部-rpc) &nbsp;•&nbsp;
 [🚀 v1.32 工程收口](#-v132-系列--工程化收口) &nbsp;•&nbsp;
@@ -51,6 +52,17 @@
 | `🛡️ 安全` | 安全加固 | 3 | 注入风险防御、高危操作分级确认、第三方依赖审计 |
 
 ---
+
+## 🌡️ v2.3.0 · 芯片温度内存环形缓存共享
+
+- **feat(temp-ring)** `mt5700d` 新增每 90s（1 分 30 秒）一次的芯片温度内存环形缓存导出（容量 32 样本），原子写入 tmpfs `/var/run/mt5700d/chiptemp-ring`；复用 `StateCache` 与 AT 队列互斥，外部插件免 ubus/AT 通道只读温度，失败轮不推进 `updated`。
+- **生命周期与异步合规**：同步 `fs` 写入放入 `spawn_blocking`，任务纳入 `main.rs` 取消广播与 5s 超时 `await` 列表；时间戳统一 `nettime::now_ts()`。
+- **配套文档**：新增 `docs/temp-ring-cache.md`（格式契约与推荐读取策略）与 `docs/release-notes/v2.3.0.md`。
+- **版本同步**：`PKG_VERSION`、`MT5700_UI_VERSION`、`Cargo.toml`/`Cargo.lock` 与文档下载链接统一升至 `2.3.0`。
+
+| 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
+| :--- | :---: | :--- | :--- |
+| v2.3.0 | 2026-12-23 | `✨ 新增` `♻️ 重构` | **芯片温度内存环形缓存共享（90s / 1 分 30 秒周期）**：`mt5700d` 新增 `temp_ring.rs` 常驻导出任务，每 90 秒经 `StateCache`（低优先级、AT 队列互斥）读取 `AT^CHIPTEMP?` 最高有效结温并压入 32 槽位 `VecDeque` 内存环形缓冲（48 分钟历史），以「同目录临时文件 + rename + 0644」原子写入 tmpfs `/var/run/mt5700d/chiptemp-ring`；失败/忙时仅保留旧样本重写、**不推进 `updated`**，供风扇插件同频只读、无数据显示「无数据」。同步任务纳入 `ctx` 取消与 5s 超时 `await`，同步 I/O 放入 `spawn_blocking`；版本号与下载矩阵升至 `2.3.0`，独立发布说明见 `docs/release-notes/v2.3.0.md` |
 
 ## 🎨 v2.2.1 · 短信中心界面与移动端排版优化
 

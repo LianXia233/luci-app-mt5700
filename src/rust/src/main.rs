@@ -43,6 +43,7 @@ mod signalwatch;
 mod sms;
 mod sms_store;
 mod state;
+mod temp_ring;
 mod state_cfg;
 mod system;
 mod timerpush;
@@ -371,6 +372,14 @@ async fn run(verbose: bool) -> Result<(), String> {
         let ctx = ctx_rx.clone();
         async move { cache.run(ctx).await }
     });
+    // 芯片温度内存环形缓存：每 90s（1 分 30 秒）采样并原子写入 tmpfs，供风扇等第三方插件只读
+    // 文件共享温度，避免外部插件各自占用 AT/ubus 通道。随 ctx 取消并在收尾超时内 await。
+    let temp_ring_task = tokio::spawn({
+        let cache = cache.clone();
+        let ctx = ctx_rx.clone();
+        let path = crate::temp_ring::default_path();
+        async move { crate::temp_ring::run(cache, path, ctx).await }
+    });
     // 串口热插拔与 /dev/serial/by-id 维护（Linux）：内核 uevent 驱动 +
     // 启动全量扫描 + 30s 补偿扫描。必须在 AT 自动探测之前开始收敛链接，
     // 否则首次探测可能只看到裸 ttyUSB*；探测本身仍会在候选间回退，不会卡死。
@@ -483,6 +492,7 @@ async fn run(verbose: bool) -> Result<(), String> {
         let _ = signalwatch_task.await;
         let _ = timerpush_task.await;
         let _ = cache_task.await;
+        let _ = temp_ring_task.await;
         #[cfg(target_os = "linux")]
         let _ = serial_sync_task.await;
         let _ = usage_task.await;
