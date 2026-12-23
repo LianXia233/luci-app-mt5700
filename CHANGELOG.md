@@ -6,7 +6,7 @@
 *12 个原生 LuCI 高性能视图 + Rust / Tokio 常驻高并发后端 · 单包融合交付*
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.3.0-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.4.0-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
   <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-94%20Releases-16a34a?style=flat-square" alt="Total Versions" />
   <img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E5%91%A8%E6%9C%9F-70%20Days-0891b2?style=flat-square" alt="Timespan" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,9 +17,9 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.3.0](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.3.0)（2026-12-23）**
+> **最新正式版：[v2.4.0](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.0)（2026-12-23）**
 >
-> **芯片温度内存环形缓存共享**：`mt5700d` 每 90 秒（1 分 30 秒）采样一次 `AT^CHIPTEMP?` 最高有效结温并写入 32 槽位内存环形缓冲，以原子替换方式导出 tmpfs 文件 `/var/run/mt5700d/chiptemp-ring`（不推进失败轮 `updated`），供风扇控制等外部插件免 ubus/AT 通道直接读取。
+> **外部 WebSocket 健康摘要与连接治理**：`/healthz` 免鉴权返回信号、频段/带宽、芯片温度、SIM 卡与注册状态等非敏感只读摘要；WS 新增 30s 协议心跳与 90s 静默连接回收、`?push=0` 纯 RPC 模式及运行中 `subscribe`/`unsubscribe` 开关，协议版本 `protocol` 保持 `1`。
 
 ### 🧭 阶段速览与导航
 
@@ -57,13 +57,15 @@
 ## ✨ v2.4.0 · 外部 WebSocket 健康摘要与连接治理
 
 > [!NOTE]
-> 本小节为 `2.4.0` 开发版本记录（正式版下载矩阵仍以已发布 Release 为准）；WS 协议版本 `protocol` 保持 `1`，全部改动向后兼容。
+> v2.4.0 为正式版：集中增强外部 WebSocket 健康摘要与连接治理，协议版本 `protocol` 保持 `1`，全部改动向后兼容 v2.3.0 客户端。手写发版说明见 `docs/release-notes/v2.4.0.md`。
 
 | 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
 | :--- | :---: | :--- | :--- |
 | v2.4.0 | 2026-12-23 | `✨ 新增` `🛡️ 安全` | **`/healthz` 模组只读摘要**：保留原有 `ok`/`service`/`protocol`/`rev` 四字段，新增顶层 `clients`（当前 WS 连接数）与 `modem`（`connected`、`signal` 信号、`network` 频段/下行频率/带宽与 CA `carriers` 多载波、`temperature_c` 芯片最高有效温度、`sim` 状态码与文案、`registration` 网络注册状态）；所有子字段恒在、无数据为 `null`，复用 `temp_ring::parse_chip_temp_max` 与前端同口径信号换算。严格脱敏：不输出号码、IP、IMEI/IMSI/ICCID、短信与原始小区标识；经 `StateSync::snapshot_with_rev` 单次读锁保证 `rev` 与数据一致，并按 10s 节流调用 `warm_health_cache` 只标记 6 个白名单只读缓存键活跃，绝不在请求线程下发 AT |
 | v2.4.0 | 2026-12-23 | `⚡ 性能` `✨ 新增` | **WS 心跳与订阅控制完善**：新增协议 Ping 心跳（30s，`HEARTBEAT_INTERVAL`）与 90s 静默连接回收（`HEARTBEAT_TIMEOUT`，以收到客户端任意帧刷新活跃时间，正常回 Pong 的客户端不受影响），自动释放半开连接占用的 32 连接名额；支持 `/ws?push=0`（兼容 `false`/`off`/`no`）纯 RPC 模式与连接级 `subscribe`/`unsubscribe` 方法（读循环同步处理，不占 16 信号量、不走 120s 超时；`subscribe` 先发全量 `FLAG_RESYNC` 快照再发应答）；显式 `resync` 入队快照后同步 `gate.mark_resynced(rev)` 清除冗余补发 |
 | v2.4.0 | 2026-12-23 | `🐛 修复` `🎨 界面` | **作用域告警修复与配置页体验**：修复 `WsRpcScope` 合法别名 `all`/`any`/`0.0.0.0` 被误打「非法已回落 local」`warn` 日志的问题（新增 `is_known_uci` 统一判定）；LuCI「RPC 服务」区块密钥旁新增「复制」按钮（`navigator.clipboard` 失败回退选区复制与提示）与随开关/范围/端口实时联动的连接示例提示；版本号升至 `2.4.0`（`PKG_VERSION`、`Cargo.toml`/`Cargo.lock`、`MT5700_UI_VERSION`），同步更新 `docs/ws-rpc-api.md` 与 Rust/Node 测试 |
+
+| v2.4.0 | 2026-12-23 | `🔧 工程` | **正式发版 `v2.4.0`**：`docs/release-notes/v2.4.0.md`、CHANGELOG 正式版提示与 Release 徽章、`README.md` Version 徽标、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播文案统一升至 `2.4.0`（资产后缀 `2.4.0-r1`）；推送 `v2.4.0` 标签触发 `build-openwrt.yml` stable 云编译 |
 
 ## 🌡️ v2.3.0 · 芯片温度内存环形缓存共享
 
