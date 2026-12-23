@@ -20,13 +20,13 @@
 | :--- | :--- | :---: | :--- |
 | `ws_rpc_enabled` | `0` / `1` | `0` | 外部 WebSocket RPC 总开关；默认关闭。`values.bool` 接受 `1/true/yes/on`（去首尾空白、区分大小写）为真，`0/false/no/off` 为假 |
 | `ws_rpc_port` | 整数 `1~65535` | `6767` | 监听端口；非整数、越界（`0` 或 `>65535`）记录 `warn` 告警并回落 `6767` |
-| `ws_rpc_scope` | `local` / `lan` | `local` | 监听范围：解析前 `trim().to_ascii_lowercase()`；`lan` 及别名 `all` / `any` / `0.0.0.0` 解析为 `Lan`（绑定 `0.0.0.0`），其余值（含 `local`）解析为 `Local`（绑定 `127.0.0.1`）。**注意日志小瑕疵**：除严格等于 `local`/`lan` 外的原始值（包括上述 3 个别名）都会额外打一条 `ws_rpc_scope 非法…回落 local` 的 `warn` 日志，但别名 `all/any/0.0.0.0` 的实际绑定仍是 `0.0.0.0` |
+| `ws_rpc_scope` | `local` / `lan` | `local` | 监听范围：解析前 `trim().to_ascii_lowercase()`；`lan` 及别名 `all` / `any` / `0.0.0.0` 解析为 `Lan`（绑定 `0.0.0.0`），其余值（含 `local`）解析为 `Local`（绑定 `127.0.0.1`）。v2.4.0 起 `is_known_uci` 统一识别 `local`/`lan`/`all`/`any`/`0.0.0.0`（不区分大小写、忽略首尾空白）为合法取值，别名不再误打「非法已回落」`warn` 日志；只有真正未知的值（如 `wan`、空串）才告警并回落 `local` |
 | `websocket_auth_key` | 字符串 | 空字符串 | 外部 WebSocket 握手认证令牌；仅用于 `ws://` 握手，与 `ubus_auth_key` 完全独立。留空表示不校验。Rust 后端**按原样读取、不去首尾空白**（LuCI 保存时会 `trim()`），比对区分大小写 |
 
 补充说明：
 
 - **认证解耦**：`ubus_auth_key` 仅用于后端 ubus 对象 `mt5700d`（rpcd ucode 与 CLI 直调），由 `mt5700.uc` 读取并作为 `auth_key` 注入 ubus 参数；默认空字符串表示不校验。`websocket_auth_key` 只从同名键读取，不回退到 `ubus_auth_key`，也不会被 ubus 通道使用。
-- **配置页控件联动**：「启用 RPC 服务监听」关闭时会隐藏「监听范围」与「监听端口」；仅当开关开启时校验端口必须是 `1~65535` 的数字（保存时同样只在开启态报错，端口值最终按 `parseInt(...) || 6767` 写入）。「LuCI 内部认证密钥」写入 `ubus_auth_key`，「WebSocket 认证密钥」写入 `websocket_auth_key`，两者保存时都去首尾空白。密钥旁「**随机生成**」按钮用 `crypto.getRandomValues` 生成 24 字节（192 bit）随机数并编码为 32 字符 base64url（非加密环境回退 `Math.random` 或 hex）。
+- **配置页控件联动**：「启用 RPC 服务监听」关闭时会隐藏「监听范围」与「监听端口」；仅当开关开启时校验端口必须是 `1~65535` 的数字（保存时同样只在开启态报错，端口值最终按 `parseInt(...) || 6767` 写入）。「LuCI 内部认证密钥」写入 `ubus_auth_key`，「WebSocket 认证密钥」写入 `websocket_auth_key`，两者保存时都去首尾空白。密钥旁「**随机生成**」按钮用 `crypto.getRandomValues` 生成 24 字节（192 bit）随机数并编码为 32 字符 base64url（非加密环境回退 `Math.random` 或 hex）；v2.4.0 起新增「**复制**」按钮（优先 `navigator.clipboard.writeText`，不可用时回退选中文本并 `execCommand('copy')`），并在「监听端口」下方显示实时联动的连接示例提示（含 `/ws` 地址、`Bearer` 建议、`?push=0` 与 `/healthz` 地址）。
 - **历史键忽略**：`websocket_port` / `websocket_bind` / `websocket_allow_wan` 已被忽略，不再具有监听或防火墙业务语义；新功能只认 `ws_rpc_*` 与 `websocket_auth_key`。
 - **`WebSocketConfig.scan_timeout` 名字易误导**：它读取的是 UCI `cellscan_timeout`（默认 180 秒、下限 10 秒），控制的是 `AT^CELLSCAN` 全网扫频时长，与 WebSocket 监听、心跳或 RPC 超时无关。
 
@@ -57,8 +57,8 @@
 
 | 端点 | 方法 | 说明 |
 | :--- | :--- | :--- |
-| `/ws` | `GET`（WebSocket Upgrade） | 主 RPC 与状态同步通道。缺少 Upgrade 等必要握手头时由 axum 提取器拒绝（非 101 响应）；请求其他未注册路径或 `/ws/` 返回 HTTP `404` |
-| `/healthz` | `GET` | 健康检查，返回 `200 OK`、`content-type: application/json; charset=utf-8`，JSON 为 `{"ok":true,"service":"mt5700d.ws-rpc","protocol":1,"rev":<当前 rev>}`。**无需鉴权**，也不占用 32 个 WS 连接名额 |
+| `/ws` | `GET`（WebSocket Upgrade） | 主 RPC 与状态同步通道。支持查询参数 `token`（鉴权令牌，优先级高于 `Bearer` 头）与 `push`（`0`/`false`/`off`/`no`，不区分大小写与首尾空白，表示初始关闭状态推送的纯 RPC 模式，其余值或缺省为开启推送）。缺少 Upgrade 等必要握手头时由 axum 提取器拒绝（非 101 响应）；请求其他未注册路径或 `/ws/` 返回 HTTP `404` |
+| `/healthz` | `GET` | 健康检查与模组只读摘要：返回 `200 OK`、`content-type: application/json; charset=utf-8`，JSON 含 `ok`/`service`/`protocol`/`rev`/`clients`/`modem`（详见 §2.2）。**无需鉴权**，不占用 32 个 WS 连接名额，也不下发同步 AT |
 
 连接地址示例：
 
@@ -66,6 +66,7 @@
 ws://127.0.0.1:6767/ws                       # 默认本机、未设 websocket_auth_key
 ws://127.0.0.1:6767/ws?token=<auth_key>      # 本机、查询参数带令牌（需 URL 编码）
 ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且强烈建议带令牌
+ws://127.0.0.1:6767/ws?push=0                 # 纯 RPC 模式：不主动发 SNAPSHOT/DELTA，可随时用 subscribe 开启
 ```
 
 ### 2.1 连接与队列限制
@@ -74,14 +75,91 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 | :--- | :---: | :--- |
 | 单条入站 WebSocket 消息上限 | `256 KiB`（`262144` 字节） | `ws.max_message_size` 与 `ws.max_frame_size` **同时设为 256 KiB**（单帧也不得超过 256 KiB）；超限由 axum/tungstenite 以消息过大关闭连接 |
 | 最大并发连接数 | `32` | 鉴权通过后先原子占位，超过 32 返回 HTTP `503 Service Unavailable`（响应体 `too many clients\n`），不升级连接。未通过鉴权优先返回 `401`，不会占用名额；名额由 RAII `ClientGuard` 在升级失败或连接结束时归还 |
-| 单连接同时在途的 RPC 请求 | `16` | 连接内 `tokio::sync::Semaphore(16)`。除 `resync` 外的合法请求（含 `ping` / `state`）都要先抢 permit；超限立即返回 `-32000` 错误信封（`并发请求已达上限（16），请稍后重试`），不排队堆积。`resync` 和解析阶段错误不占名额 |
+| 单连接同时在途的 RPC 请求 | `16` | 连接内 `tokio::sync::Semaphore(16)`。除连接级同步控制方法（`resync` / `subscribe` / `unsubscribe`）外的合法请求（含 `ping` / `state`）都要先抢 permit；超限立即返回 `-32000` 错误信封（`并发请求已达上限（16），请稍后重试`），不排队堆积。`resync`/`subscribe`/`unsubscribe` 和解析阶段错误不占名额 |
 | 单连接出站有界队列 | `64` 帧（`mpsc`） | 广播转发的 `DELTA` 走 `try_send`：队列满时丢弃当前 Delta 并置 `resync_pending`（见 §6.3）。首帧/重同步快照与错误帧经 `send_binary` **最多等 5 秒入队**（超时丢弃该帧，极端满队列下读循环最多阻塞 5 秒）；后台任务应答帧同样最多等 5 秒入队（超时直接放弃该应答） |
 | 单帧写出超时 | `10 秒` | 独占 `sink` 的写出任务每次 `sink.send` 超时即断开慢客户端；队列关闭或收到 `Close` 项时关闭连接 |
-| 单条业务 RPC 总超时 | `120 秒` | 仅包住 `handler.ws_call`（业务方法分发）；超时返回 `-32000`（`请求超时（120s）`）。`ping` / `state` / `resync` 不走该 120 秒计时器。超时只取消本次等待与回调任务，底层已下发的非幂等 AT 操作不会因此回滚 |
+| 单条业务 RPC 总超时 | `120 秒` | 仅包住 `handler.ws_call`（业务方法分发）；超时返回 `-32000`（`请求超时（120s）`）。`ping` / `state` / `resync` / `subscribe` / `unsubscribe` 不走该 120 秒计时器。超时只取消本次等待与回调任务，底层已下发的非幂等 AT 操作不会因此回滚 |
 | 状态采集周期 | `1 秒` + 事件唤醒 | `collect_loop` 每 1 秒采集一次；**每当有新客户端握手通过、计入在线数时**会 `refresh.notify_one()` 立即唤醒一轮采集（`warm=true`，预热 8 个核心缓存键），不必干等 1 秒 |
-| 重同步补发重试间隔 | `50 毫秒` | 仅当 `resync_pending = true` 时启用定时分支，反复 `try_send` 最新快照直到队列腾出空间 |
+| 重同步补发重试间隔 | `50 毫秒` | 仅当 `resync_pending = true` **且当前连接推送已开启**（`push_enabled`）时启用定时分支，反复 `try_send` 最新快照直到队列腾出空间 |
+| 协议 Ping 心跳间隔 | `30 秒`（`HEARTBEAT_INTERVAL`） | 连接循环每 30 秒向出站队列 `try_send` 一个协议层 `Ping`（载荷固定为 ASCII `mt5700d`，队列满则跳过本次）；标准 WS 客户端库会自动回 `Pong` |
+| 静默连接回收阈值 | `90 秒`（`HEARTBEAT_TIMEOUT`） | 以连接内最近一次收到客户端**任意帧**（Binary/Text/Ping/Pong/Close 等 `stream.next()` 产出）的时刻 `last_activity` 计；心跳 tick 触发时若空闲已超过 90 秒，记 `debug` 日志并退出循环主动断开，由 `ClientGuard` 归还 32 连接名额。正常回 Pong 的客户端不会被误断 |
+| `/healthz` 缓存预热节流 | `10 秒`（`HEALTH_WARM_THROTTLE`） | `/healthz` 只在距上次触发预热超过 10 秒时调用一次 `warm_health_cache()`（激活 6 个只读缓存键），防止监控高频轮询反复刷新标记 |
 | 广播通道容量 | `256` 帧 | 单订阅者落后超过 256 帧收到 `RecvError::Lagged(n)` 时进入 `resync_pending` 重同步流程 |
 | 事件总线环形容量 | `500` 条事件 | `events` 方法读取的事件总线只保留最近 500 条事件（与状态 `rev` 无关） |
+
+
+### 2.2 `/healthz` 返回的模组只读摘要
+
+`/healthz` 保持原有 4 个顶层字段不变（`ok`、`service`、`protocol`、`rev` 含义与兼容写法完全不变），另增 `clients` 与 `modem` 两个顶层字段。响应示例（数值仅为示意）：
+
+```json
+{
+  "ok": true,
+  "service": "mt5700d.ws-rpc",
+  "protocol": 1,
+  "rev": 42,
+  "clients": 0,
+  "modem": {
+    "connected": true,
+    "signal": {
+      "mode": "NR",
+      "rssi": null,
+      "rsrp": -83.0,
+      "rsrq": -10.5,
+      "sinr": 12.4,
+      "rscp": null,
+      "ecio": null
+    },
+    "network": {
+      "rat": "NR",
+      "band": 78,
+      "band_label": "n78",
+      "dl_freq_mhz": 3540.0,
+      "dl_bw_mhz": 100.0,
+      "carriers": [
+        { "band": 78, "band_label": "n78", "dl_freq_mhz": 3540.0, "dl_bw_mhz": 100.0 },
+        { "band": 3, "band_label": "n3", "dl_freq_mhz": 1840.0, "dl_bw_mhz": 20.0 }
+      ]
+    },
+    "temperature_c": 42.5,
+    "sim": {
+      "status": 12,
+      "label": "卡就绪，短信与电话本可用",
+      "present": true,
+      "ready": true
+    },
+    "registration": {
+      "stat": 1,
+      "registered": true,
+      "roaming": false,
+      "label": "已注册（本地网络）"
+    }
+  }
+}
+```
+
+字段规则（**所有列出的子字段键恒在**，无数据或解析失败时为 JSON `null`，方便监控脚本固定路径取值；注意 `ok` 只代表 WS 服务进程健康，`modem.connected` 才表示 AT 通道与模组已连接）：
+
+| JSON 路径 | 类型 | 来源缓存键与解析规则 |
+| :--- | :--- | :--- |
+| `clients` | 整数 | 当前已建立（含握手中占位）的外部 WebSocket 连接数（0~32），调用 `/healthz` 本身不计入 |
+| `modem.connected` | 布尔 | 最近一次 `StateSync` 快照的 `connected`（AT 通道是否连接模组） |
+| `modem.signal.mode` | 字符串\|null | 缓存 `AT^HCSQ?`：取 `^HCSQ:` 后第 1 段去引号；`NR*`/`LTE*`/`WCDMA*`/`GSM*` 归一为 `"NR"`/`"LTE"`/`"WCDMA"`/`"GSM"`，无服务时可能为 `"NOSERVICE"` |
+| `modem.signal.rsrp` / `rsrq` / `sinr` / `rssi` / `rscp` / `ecio` | 数值\|null | 缓存 `AT^HCSQ?`，单位分别为 dBm / dB / dB / dBm / dBm / dB，换算公式与前端 `parseHCSQ` 一致：`rsrp = raw==0 ? -140 : raw>=97 ? -44 : -140+raw`；`rsrq = raw==0 ? -19.5 : raw>=34 ? -3 : -19.5+0.5*raw`；`sinr = raw==0 ? -20 : raw>=251 ? 30 : clamp(-20+0.2*raw, -20, 30)`（保留 1 位小数）；`rssi = raw==0 ? -120 : raw>=96 ? -25 : -121+raw`；`ecio` 同式 `-32+0.5*raw` 封顶 0。字段下标：NR 取 `(1,2,3)` 填 `rsrp/sinr/rsrq`；LTE 取 `(1,2,3,4)` 填 `rssi/rsrp/sinr/rsrq`；WCDMA 取 `(1,2,3)` 填 `rssi/rscp/ecio`；GSM 取 `(1)` 填 `rssi`。原始值仅接受 `0..=254`（`255` 为不可测哨兵，忽略为 `null`）。若 HCSQ 未给出有效 `rssi`，回退缓存 `AT+CSQ?` 首字段（`0..=31` → `-113+2*n` dBm） |
+| `modem.network.rat` | 字符串\|null | 缓存 `AT^HFREQINFO?` 共享头 `<n>,<sysmode>` 的 `<sysmode>` 映射：`1→GSM`、`3→WCDMA`、`6→LTE`、`7→NR`（其他码原样字符串）；缺失时回退 `signal.mode`（非空且非 `"NOSERVICE"`） |
+| `modem.network.band` / `band_label` / `dl_freq_mhz` / `dl_bw_mhz` | 数值/字符串\|null | 取首个有效载波组的频段与下行频率/带宽（单位 MHz，kHz÷1000 后四舍五入保留 3 位小数；带宽 `<=0` 为 `null`）。载波有效要求组内频段 `>0` 且下行频率 `>0`（未注册时常为 0，此时不进入 `carriers`，主频段字段为 `null`）。`band_label`：NR 为 `n<band>`、LTE 为 `B<band>`、其他制式为频段十进制字符串 |
+| `modem.network.carriers` | 数组 | 所有有效载波组列表（每项含 `band`、`band_label`、`dl_freq_mhz`、`dl_bw_mhz`），用于 CA 多载波查看；解析格式要求行字段数 `len >= 9` 且 `(len-2)` 是 7 的倍数（共享 2 字段 + 每载波 7 字段 `<band>,<dl_fcn>,<dl_freq>,<dl_bw>,<ul_fcn>,<ul_freq>,<ul_bw>`） |
+| `modem.temperature_c` | 数值\|null | 缓存 `AT^CHIPTEMP?` 经 `temp_ring::parse_chip_temp_max` 计算的最热一颗有效传感器温度（℃）：原始值单位为 0.1℃，跳过 `65535` 哨兵与超出 `-40..150℃` 的值 |
+| `modem.sim.status` / `label` | 整数/字符串\|null | 缓存 `AT^SIMSQ?` 第 2 个逗号字段 `<status>`。`label` 映射（与前端 `SIM_STATUS` 一致）：`0 卡不在位`、`1 卡已插入`、`2 卡被 PIN/PUK 锁定`、`3 SIMLOCK 锁定`、`10 卡文件初始化中`、`11 卡初始化完成，可接入网络`、`12 卡就绪，短信与电话本可用`、`98 卡已失效（PUK 锁死或物理损坏）`、`99 卡已移除`、`100 卡初始化失败`，未知码为 `"状态 <code>"` |
+| `modem.sim.present` / `ready` | 布尔 | `present`：状态码存在且不为 `0` 或 `99` 时为真；`ready`：`status` 为 `11` 或 `12` 时为真。`status` 未知时两者均为 `false` |
+| `modem.registration.stat` / `label` | 整数/字符串\|null | 按优先级只读已有缓存 `AT+C5GREG?` → `AT+CEREG?` → `AT+CREG?` 中首个可解析的 `<n>,<stat>` 的 `stat`。`label`：`0 未注册，正在搜索`、`1 已注册（本地网络）`、`2 未注册，正在搜索（但允许紧急呼叫）`、`3 注册被拒绝`、`4 未知`、`5 已注册（漫游）`，其他码为 `等待状态中` |
+| `modem.registration.registered` / `roaming` | 布尔 | `registered`：`stat` 为 `1` 或 `5` 时为真；`roaming`：`stat` 为 `5` 时为真 |
+
+**只读与非敏感边界（重要）**：
+
+- `/healthz` **只读内存快照**：处理器通过 `StateSync::snapshot_with_rev()` 单次读锁同时取出 `rev` 与 `StatePayload`，因此返回的 `rev` 与 `modem` 一定对应同一份快照；它**不会**调用 `ws_state` 临时采集，也**不会**在 HTTP 请求任务里同步下发任何 AT。
+- **无 WS 订阅时也不易全是 `null`**：请求处理器按 10 秒节流调用 `RpcServer.warm_health_cache()`，对 6 个白名单只读键（`AT^HCSQ?`、`AT+CSQ?`、`AT^HFREQINFO?`、`AT^SIMSQ?`、`AT^CHIPTEMP?`、`AT+C5GREG?`）执行 `StateCache::activate`——该操作只在内存里把缓存键标记为活跃并回拨抓取时间，由既有后台缓存任务在下一轮扫描（约 1 秒内，且 AT 串口空闲时）抓取数据。`collect_loop` 每 1 秒把非空缓存快照汇入 `StateSync`。因此**冷启动或无 WS 客户端后的第一次 `/healthz` 可能部分字段还是 `null`，间隔几秒再查即可拿到最新值**。
+- **隐私红线**：摘要绝不输出 `values` 原始大表、IP 地址（不读 `AT+CGPADDR` 等）、IMEI/IMSI/ICCID、本机号码（不读也不预热 `AT+CNUM`）、短信内容或原始小区 TAC/CI。SIM 卡只提供状态码与状态文案。由于 `/healthz` 无需鉴权且返回这些信息，设为 `lan` 监听时请自行评估局域网内的可见性。
 
 ---
 
@@ -101,6 +179,8 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 - 令牌缺失或不匹配 → 返回 HTTP `401 Unauthorized`（响应体 `unauthorized\n`），不会升级为 WebSocket。鉴权发生在并发连接数检查**之前**，因此未授权请求拿到的是 `401` 而不是 `503`。
 
 鉴权只读取 `websocket_auth_key`：不会读取或回退到 `ubus_auth_key`；即使配置了 `ubus_auth_key` 而未设置 `websocket_auth_key`，外部 WS 连接仍无需令牌（反之亦然）。
+
+以上鉴权只作用于 `/ws` 升级握手；`GET /healthz` 从不鉴权（不受 `websocket_auth_key` 影响），也不检查 32 个 WS 连接上限。
 
 > 查询参数可能出现在反向代理、浏览器历史或抓包日志中；支持自定义请求头的非浏览器客户端优先使用 `Authorization: Bearer <auth_key>`，不要在 URL 同时塞一个错误的 `token` 去覆盖正确的请求头。
 
@@ -137,7 +217,7 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 
 | 值 | 名称 | 方向 | 说明 |
 | :---: | :--- | :---: | :--- |
-| `0x01` | `SNAPSHOT` | 服务端 → 客户端 | 全量状态快照；建连首帧、背压/广播滞后补发或显式 `resync` 触发 |
+| `0x01` | `SNAPSHOT` | 服务端 → 客户端 | 全量状态快照；推送开启时的建连首帧、背压/广播滞后补发、显式 `resync` 或 `subscribe` 触发 |
 | `0x02` | `DELTA` | 服务端 → 客户端 | 状态增量；状态内容变化推进 `rev` 后广播 |
 | `0x03` | `REQUEST` | 客户端 → 服务端 | RPC 请求；客户端二进制帧**唯一接受**的类型 |
 | `0x04` | `RESPONSE` | 服务端 → 客户端 | RPC 应答（`result` 或 `error` 信封） |
@@ -149,7 +229,7 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 | 位 | 值 | 名称 | 说明 |
 | :---: | :---: | :--- | :--- |
 | bit 0 | `0x01` | `FLAG_JSON` | 载荷为 UTF-8 JSON（v1 服务端发出的全部帧均置位） |
-| bit 1 | `0x02` | `FLAG_RESYNC` | 仅用于 `SNAPSHOT`：重同步标记。当前服务端实际发送的所有 `SNAPSHOT`（初始首帧、背压/滞后补发、显式 `resync`）都调用 `snapshot_frame(true)`，因此 **`flags` 恒为 `0x03`** |
+| bit 1 | `0x02` | `FLAG_RESYNC` | 仅用于 `SNAPSHOT`：重同步标记。当前服务端实际发送的所有 `SNAPSHOT`（初始首帧、背压/滞后补发、显式 `resync`、`subscribe`）都调用 `snapshot_frame(true)`，因此 **`flags` 恒为 `0x03`** |
 | bit 2–7 | — | 保留 | 服务端发送帧中为 0；服务端接收时忽略，客户端应忽略未知位 |
 
 ### 4.4 文本帧与其他 WebSocket 控制帧
@@ -157,7 +237,8 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 为便于手工调试（如浏览器控制台或 `wscat`），客户端发送的 WebSocket **文本帧（Text）**会被直接当作 JSON 请求载荷解析（等价于 `REQUEST` 的 `payload`，不包 10 字节头）。服务端的**所有应用层响应与状态推送始终为二进制帧**，不会发送文本帧响应。
 
 - 收到 `Close` 或底层流结束（`None` / 读取错误）→ 退出连接循环并关闭连接。
-- 收到 `Ping` / `Pong` → 应用层分支直接忽略（协议层握手保活不应依赖应用 RPC `ping`，建议需要保活时使用 `method: "ping"` 或主动发 WS Ping）。
+- 收到 `Ping` / `Pong` → 应用层分支忽略载荷，但会和其他入站帧一样刷新 `last_activity`（计入 90 秒静默超时统计）。
+- 服务端每 30 秒主动发送协议层 `Ping`（载荷 `mt5700d`），走 `Outbound::Ping` 并经 10 秒写出超时发送（v2.4.0 新增）。标准客户端库（tungstenite、`websockets` 等）会自动回复 `Pong`，从而自然维持 `last_activity`；如果客户端库不自动回 Pong 也不发业务请求，超过 90 秒未发任何帧会被服务端判定为半开/静默连接而断开（释放 32 连接名额）。
 
 ---
 
@@ -321,10 +402,10 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 }
 ```
 
-- 应答帧头 `rev`：普通请求与 `ping`/`state` 在生成应答时取 `state.sync.current_rev()`（即**生成应答那一刻**的全局最新 `rev`，不是请求发出时的 `rev`）；显式 `resync` 的应答帧头 `rev` 取所附快照的 `rev`（同一数值）。`id` 为请求的 `id`。
+- 应答帧头 `rev`：普通请求与 `ping`/`state` 在生成应答时取 `state.sync.current_rev()`（即**生成应答那一刻**的全局最新 `rev`，不是请求发出时的 `rev`）；显式 `resync` 的应答帧头 `rev` 取所附快照的 `rev`（同一数值）；`subscribe` 应答取所附 `SNAPSHOT` 的 `rev`；`unsubscribe` 应答取生成应答时的 `current_rev()`。`id` 为请求的 `id`。
 - 信封互斥：`result` 与 `error` 二选一出现，不会同时存在；`error` 对象只有 `code`（整数）和 `message`（字符串）两个字段。
 - **`result` 的内容取决于具体方法，不要假设所有 `result` 都有 `success` 字段**：
-  - `ping` → `pong` 字段；`state` → `StatePayload`；`resync` → `resync`/`rev`；`events`/`logs` → `seq` 等；`usage`/`usage_ctl` → `UsageSnapshot` 直接对象；`qq_qr_poll` 等 → 各自结构。
+  - `ping` → `pong` 字段；`state` → `StatePayload`；`resync` → `resync`/`rev`；`subscribe`/`unsubscribe` → `subscribed`/`rev`；`events`/`logs` → `seq` 等；`usage`/`usage_ctl` → `UsageSnapshot` 直接对象；`qq_qr_poll` 等 → 各自结构。
   - 带 `success` 字段的业务结果（`at`、`batch`、`notify_test`、`qq_qr_start`、`qq_menu` 等）业务失败可能放在 `result` 内（`success:false`），而 `sms` 业务失败统一走外层 `error` 信封（`-32010`），**没有任何 `result.success` 字段**。必须先看外层 `error`，再看具体方法的 `result` 约定。
 
 ---
@@ -339,7 +420,7 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 
 ### 6.2 客户端处理规则
 
-1. **建连首帧**：升级成功后，服务端会先调用 `state.sync.subscribe()` 订阅广播（保证订阅后再取快照期间的变化不会永久漏掉），再发送一张 `flags = 0x03`（`FLAG_JSON | FLAG_RESYNC`）的 `SNAPSHOT` 首帧。服务端不保证它在任何业务 `RESPONSE` 之前到达你的业务回调顺序假设以外的特殊优先级——但首帧在 `handle_socket` 启动时第一个 `send_binary` 入队，通常最先入队；客户端最稳妥的做法是收到任何 `SNAPSHOT` 都按全量覆盖处理，不依赖「只有第一帧是 Snapshot」。
+1. **建连首帧**（仅推送开启时）：默认（URL 无 `push=0` 等参数）升级成功后，服务端先调用 `state.sync.subscribe()` 订阅广播，再发送一张 `flags = 0x03`（`FLAG_JSON | FLAG_RESYNC`）的 `SNAPSHOT` 首帧——它在 `handle_socket` 启动时第一个入队，通常最先到达；客户端最稳妥的做法仍是收到任何 `SNAPSHOT` 都按全量覆盖处理。**若 URL 带 `push=0`（或 `false`/`off`/`no`）**：服务端不发送首帧 `SNAPSHOT`，也不会主动推送 `DELTA`，连接上的第一帧通常是业务 `RESPONSE`（见 §6.4）。
 2. 收到 `SNAPSHOT`：**无条件用载荷替换本地全量状态**，设置 `local_rev = frame.rev`（它是重同步帧，可直接消除本地与服务的任何偏差）。
 3. 收到 `DELTA`：
    - `frame.rev <= local_rev`：重复、过期或在重同步边界内已覆盖的帧，**直接忽略**；
@@ -348,7 +429,7 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 4. 客户端可随时发送 `{"id":..., "method":"resync"}`：
    - 服务端在**连接读循环中同步处理**（早于 16 并发信号量检查，不受在途数限制，也不走 120s `ws_call` 超时）；
    - 先按顺序 `send_binary` 入队一张当前最新状态的 `SNAPSHOT`（`flags = 0x03`），再入队 `RESPONSE`，载荷为 `{"id":<请求id>,"result":{"resync":true,"rev":<snapshot_rev>}}`（该应答帧头 `rev` 同样为 `snapshot_rev`）；
-   - 显式 `resync` 不会重置连接广播门控 `DeltaGate` 的内部 `last_rev`，因此随后仍可能收到重同步前已入队的 `DELTA`——只要客户端严格执行上面的 `frame.rev <= local_rev` 忽略规则，状态就依然正确。
+   - **v2.4.0 起同步门控**：快照成功 `send_binary` 入队后会调用 `gate.mark_resynced(rev)`——清除 `resync_pending` 并把 `last_sent_rev` 对齐到快照 `rev`（避免显式 `resync` 后后台又重复补发一张重同步快照）。重同步前已排在快照前面的旧 `DELTA` 仍在队列 FIFO 中先于快照发出，按 `frame.rev <= local_rev` 忽略即可；队列中快照之后只会有 `rev > snapshot_rev` 的新增量。
 
 ### 6.3 背压、丢弃与重同步实现
 
@@ -359,16 +440,28 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
   - `Full`：调用 `gate.mark_overflow()`，置 `resync_pending = true` 并计入 `dropped`。
   - `Closed`：退出连接循环。
 - 广播 `brx.recv()` 返回 `Err(Lagged(n))`：调用 `gate.mark_lagged(n)`，同样置 `resync_pending = true` 并累计丢失帧数，同时记录一条 `warn` 日志（`dropped=n`）。
-- `resync_pending` 期间到达的所有 `DELTA` 都被丢弃（只计数）。`select!` 中的 50ms 周期分支在队列有空位时 `try_send` 一张最新 `SNAPSHOT`（带 `FLAG_RESYNC`）：
+- `resync_pending` 期间到达的所有 `DELTA` 都被丢弃（只计数）。`select!` 中的 50ms 周期分支（条件含 `push_enabled`）在队列有空位时 `try_send` 一张最新 `SNAPSHOT`（带 `FLAG_RESYNC`）：
   - 成功：调用 `gate.mark_resynced(rev)` 清除 `resync_pending` 并把 `last_rev` 推进到该快照 `rev`，之后恢复正常 `DELTA` 转发；
   - `Full`：继续等下一次 tick 重试，不会为慢客户端无限堆积内存。
+- 当连接处于纯 RPC / 退订状态（`push_enabled == false`）时：广播接收分支收到后立即 `continue`（不入队、也不推进/溢出 `gate`），50ms 重同步补发分支因 `push_enabled` 条件不满足而跳过；只有客户端显式调用 `resync` 或 `subscribe` 才会单发快照。
 - 队列中尚未被读写的消息与写出端之间隔着独占 writer 任务：单次 `sink.send` 有 10 秒超时，写不动即断开连接，避免单个慢客户端拖垮全局广播。状态载荷与增量帧在 `StateSync` 中只序列化一次为共享 `Bytes`（`resync` 帧与初始帧只重拼 10 字节头），不在每个连接重复序列化 JSON。
+
+### 6.4 纯 RPC 模式（`?push=0`）与动态订阅开关（v2.4.0 新增）
+
+适合只调 RPC 方法、不想处理 `SNAPSHOT`/`DELTA` 穿插帧的脚本客户端：
+
+- **URL 参数**：`ws://<host>:<port>/ws?push=0`（`push` 值去空白转小写后为 `0`、`false`、`off`、`no` 之一即视为关闭初始推送；其他值或缺省均为开启）。若同时需要 `token` 鉴权，写成 `/ws?token=<编码后的令牌>&push=0`（顺序不限）。注意 `push=0` 连接仍计入 `clients` 并发连接数，`collect_loop` 的 `warm` 判断仍按连接数 >0 预热核心 8 键。
+- **运行中切换**：在连接上直接发送普通 `REQUEST` 帧调用连接级方法 `unsubscribe` 或 `subscribe`（与 `resync` 一样在连接读循环同步执行，不占 16 信号量、不走 120s 业务超时）：
+  1. `unsubscribe`：立即把 `push_enabled` 置 `false`，然后回复 `RESPONSE`（`result: {"subscribed":false,"rev":<当前rev>}`）。收到该应答后，服务端不会再主动发送 `DELTA`。
+  2. `subscribe`：立即把 `push_enabled` 置 `true`，**先 `send_binary` 一张最新 `SNAPSHOT`（`flags = 0x03`）并调用 `gate.mark_resynced(rev)`，再回复 `RESPONSE`**（`result: {"subscribed":true,"rev":<快照rev>}`）。因此重新开启推送的客户端一定先拿到全量对齐快照，不会因退订期间漏掉的增量而出现版本缺口。
+  - 注意 `subscribe` 的快照、`RESPONSE` 与之前已入队帧之间共享同一 64 容量队列，发送快照时队列若持续满超过 5 秒，`send_binary` 会超时放弃该快照，但随后仍会发 `RESPONSE`（与显式 `resync` 的既有队列语义一致）。极端满队列场景下若发现收到 `subscribed:true` 却没收到对应快照，可再发一次 `resync` 或 `subscribe`。
+- 这两个方法都不改变其他连接；服务端重启后默认回到 URL `push` 参数指定的状态。
 
 ---
 
 ## 7. 统一 RPC 方法
 
-外部 WS 除 3 个连接级方法（`ping`、`state`、`resync`）外，业务方法调用链为 `dispatch_ws_call` → `handle_method`。因此**业务方法全集就是 `handle_method` 中的 18 个分支**，多传或改调 ucode 独有方法会返回 `-32601`。以下参数与返回均以 WS 直调后端的行为为准。
+外部 WS 除 5 个连接级方法（`ping`、`state`、`resync`、`subscribe`、`unsubscribe`）外，业务方法调用链为 `dispatch_ws_call` → `handle_method`。因此**业务方法全集就是 `handle_method` 中的 18 个分支**，多传或改调 ucode 独有方法会返回 `-32601`。以下参数与返回均以 WS 直调后端的行为为准。
 
 ### 7.1 连接级控制方法
 
@@ -376,7 +469,9 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 | :--- | :--- | :--- | :--- |
 | `ping` | `{}`（忽略） | `{"pong":true,"protocol":1,"server_time_ms":<i64>}` | 应用层存活与后端权威时间检查；占用 1 个在途信号量名额，不受 120s `ws_call` 超时限制 |
 | `state` | `{}`（忽略） | 当前缓存的 `StatePayload`（结构与 `SNAPSHOT` 载荷相同） | 返回的是 `StateSync` 内存中最近一次已发布的状态快照，**不是临时重新全量采集的状态**；`updated_at_ms` 为上次状态变化时刻。占用 1 个信号量名额 |
-| `resync` | `{}`（忽略） | `{"resync":true,"rev":<u64>}` | 见 §6.2；先收到一张 `FLAG_RESYNC` 的 `SNAPSHOT`，再收到该 `RESPONSE`；不占信号量名额 |
+| `resync` | `{}`（忽略） | `{"resync":true,"rev":<u64>}` | 见 §6.2；先收到一张 `FLAG_RESYNC` 的 `SNAPSHOT`，再收到该 `RESPONSE`；同步 `gate.mark_resynced`；不占信号量名额；即使 `push=0`/退订态也可调用 |
+| `subscribe` | `{}`（忽略） | `{"subscribed":true,"rev":<u64>}` | 开启本连接推送；先收到一张 `FLAG_RESYNC` 的 `SNAPSHOT`（并同步 `gate.mark_resynced`），再收到该 `RESPONSE`；`rev` 为快照版本；不占信号量名额 |
+| `unsubscribe` | `{}`（忽略） | `{"subscribed":false,"rev":<u64>}` | 关闭本连接推送（等价于运行中切到纯 RPC 模式）；只收到该 `RESPONSE`（无前置快照），此后不再主动收 `DELTA`；不占信号量名额 |
 
 ### 7.2 业务方法一览与详细参数
 
@@ -562,11 +657,11 @@ ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且
 | :--- | :--- | :--- | :--- |
 | 调用入口 | `dispatch_ws_call` → `handle_method` | `dispatch_call` → `authorize` → `handle_method` | `mt5700.uc` 各方法 `call` → ucode 预检/组参 → ubus `mt5700d` |
 | 鉴权 | 握手 `websocket_auth_key`（`?token=` 或 `Bearer`） | 每次调用 `params.auth_key` 比对 `ubus_auth_key` | ucode 自动注入 `ubus_auth_key`；LuCI 登录态由 rpcd 会话/ACL 控制 |
-| 业务方法数量 | 18 个业务方法 + `ping`/`state`/`resync` | `RPC_METHODS` 声明的 18 个方法 | ucode 仅导出其中一部分包装方法（不含 `task_status` / `task_cancel` / `task_list` 等直连方法；见 `mt5700.uc` `return { mt5700: {...} }`） |
+| 业务方法数量 | 18 个业务方法 + `ping`/`state`/`resync`/`subscribe`/`unsubscribe` | `RPC_METHODS` 声明的 18 个方法 | ucode 仅导出其中一部分包装方法（不含 `task_status` / `task_cancel` / `task_list` 等直连方法；见 `mt5700.uc` `return { mt5700: {...} }`） |
 | 错误呈现 | 参数/内部/SMS 错误为 `error:{code,message}` 信封；IMEI 与部分 QQ/通知失败在 `result` 内 | 后端 `RpcCallError` 被折叠成扁平 `{success:false, cause:"backend-error", code, error}`（ubus STATUS 仍为 OK），无 JSON-RPC `error` 信封 | ucode 预检失败直接返回 `{success:false, error}`；ubus 失败经 `rpcCall` 原样透传扁平对象（还可能附加 `cause:"no-reply"` / `"circuit-open"` 等 ucode 侧降级错误） |
 | 参数类型容错 | JSON 原类型（如 `power.enable` 严格布尔，`session_id` 必须整数） | 受 `RPC_METHODS` blob 类型声明约束（声明 `STRING` 的字段传数组会被 ubus 策略丢弃/拒绝） | ucode 用 `getStr`/`getBool`/`int` 做宽松转换（例如 `enable` 字符串/数字都尝试转换），并提前补齐默认值（如 `qq_qr_start.source` 过滤非法字符） |
 | `netrate` | 总是转发后端 `usage.counters()`（受 `usage_source` 影响，忽略 `device`） | 同左（转发后端） | `netdev` 来源时由 ucode 自己直接读 WAN sysfs（会校验显式 `device` 参数），仅 `modem` 来源转发后端 |
-| 超时预算 | 业务统一 `120s`（WS 外层） | `sms` 72s、`batch` 18s、其余 15s | 由 ubus 后端预算与 rpcd/ucode 调用链决定，前端另有页面侧超时/熔断 |
+| 超时预算 | 业务统一 `120s`（WS 外层；`ping`/`state`/`resync`/`subscribe`/`unsubscribe` 除外） | `sms` 72s、`batch` 18s、其余 15s | 由 ubus 后端预算与 rpcd/ucode 调用链决定，前端另有页面侧超时/熔断 |
 
 ---
 
@@ -757,9 +852,12 @@ asyncio.run(main())
 ### 8.3 健康检查与排障
 
 ```sh
-# 本机健康检查（无需鉴权）
+# 本机健康检查与模组摘要（无需鉴权，完整字段说明见 §2.2）
 curl -s http://127.0.0.1:6767/healthz
-# {"ok":true,"protocol":1,"rev":3,"service":"mt5700d.ws-rpc"}
+# {"clients":0,"modem":{"connected":true,"network":{"band":78,"band_label":"n78","carriers":[...],"dl_bw_mhz":100.0,"dl_freq_mhz":3540.0,"rat":"NR"},...},"ok":true,"protocol":1,"rev":3,"service":"mt5700d.ws-rpc"}
+
+# 只看信号、频段、温度和 SIM 是否就绪（OpenWrt 若装有 jq）
+curl -s http://127.0.0.1:6767/healthz | jq '{connected: .modem.connected, signal: .modem.signal, band: .modem.network.band_label, temp: .modem.temperature_c, sim: .modem.sim.label}' 
 
 # 检查监听绑定地址与端口（scope=local 应只看到 127.0.0.1:6767）
 netstat -ltnp 2>/dev/null | grep 6767 || ss -ltnp | grep 6767
@@ -773,7 +871,9 @@ logread -e mt5700d
 | 现象 | 优先排查原因 |
 | :--- | :--- |
 | 连接返回 `401` | `websocket_auth_key` 已配置但客户端没带令牌、令牌不一致，或 URL 里多余/错误的 `?token=` 覆盖了正确的 `Authorization` 头 |
-| 连接返回 `503` | 当前已有 32 个 WS 连接（含正在升级的连接），等待旧连接释放或重启服务清理异常连接 |
+| 连接返回 `503` | 当前已有 32 个 WS 连接（含正在升级的连接）；v2.4.0 起超过 90 秒无任何入站帧（含 Pong）的静默连接会被自动回收，若仍频繁满员请检查是否有客户端绕过代理循环重连或持有 32 个空闲长连接 |
+| `/healthz` 的 `modem` 部分字段为 `null` | 模组未连接（看 `modem.connected`）、缓存尚未拉到首轮数据（无 WS 订阅时 `/healthz` 10s 节流激活缓存，冷态首次查询后可隔几秒再查），或该指标原始值为 `255`/`0` 频率/无效温度哨兵 |
+| 长时间不读写后 WS 被断开 | v2.4.0 起服务端有 90 秒静默超时：请确保客户端库自动回协议 `Pong`（`websockets`/tungstenite 默认支持），或定期收发业务 `ping` / 协议 Ping |
 | 连上后只收到 `SNAPSHOT`、状态很久不变 | 属正常现象：只有 `connected`/`event_seq`/`values`/`usage` 发生变化才推进 `rev`；模组离线或短信事务占用期间缓存刷新会跳过，旧值保持不变 |
 | 业务返回 `-32000` | 单连接在途超过 16 条，或单业务调用超过 120 秒（扫频请用 `AT^CELLSCAN` 异步伪命令而非长轮询等待）；降低并发或改用 `task_status` 查询 |
 | 手工改 UCI 后端口没变 | 只执行了 `--reload-config`（仅重算 DNS）；需执行 `service mt5700d reload` 重启后端进程 |
@@ -784,14 +884,15 @@ logread -e mt5700d
 
 | 文件 | 职责与对应本文档章节 |
 | :--- | :--- |
-| `src/rust/src/ws_rpc.rs` | 协议常量与 10 字节帧编解码（`Frame`）、`StatePayload`/`DeltaPayload`/`UsageState` 与 `diff_state`、`StateSync`（`RwLock` + `broadcast` + 预编码 `Bytes` 缓存）、`DeltaGate` 背压/重同步状态机、`WsRpcHandler` 与 `ws_state` 采集、握手鉴权（`extract_token`/`token_allowed`）/连接数限制/axum 路由、连接读写任务与 16 并发信号量/120s 超时、优雅关闭、`tracing` → 统一 logger 桥接（`LoggerBridgeLayer`） |
-| `src/rust/src/config.rs` | `WebSocketConfig`（`enabled`/`port`/`scope`/`auth_key`/`scan_timeout`）、`WsRpcScope`（`from_uci` 大小写/别名解析、`bind_addr`）、`ws_rpc_*`/`websocket_auth_key`/`ubus_auth_key` UCI 读取与端口回落/告警逻辑 |
+| `src/rust/src/ws_rpc.rs` | 协议常量与 10 字节帧编解码（`Frame`）、`StatePayload`/`DeltaPayload`/`UsageState` 与 `diff_state`、`StateSync`（`RwLock` + `broadcast` + 预编码 `Bytes` 缓存、`snapshot_with_rev`）、`DeltaGate` 背压/重同步状态机、`WsRpcHandler`（`ws_call`/`ws_state`/`warm_health_cache`）与 `ws_state` 采集、握手鉴权（`extract_token`/`token_allowed`）/`push` 参数解析/连接数限制/axum 路由、`/healthz` 摘要纯函数解析（`build_modem_health` 等，复用 `temp_ring::parse_chip_temp_max`）与 10s 预热节流、协议 Ping 心跳与 90s 静默连接回收（`SocketOptions`）、连接级 `subscribe`/`unsubscribe` 与 `resync` 门控同步、16 并发信号量/120s 超时、优雅关闭、`tracing` → 统一 logger 桥接（`LoggerBridgeLayer`） |
+| `src/rust/src/config.rs` | `WebSocketConfig`（`enabled`/`port`/`scope`/`auth_key`/`scan_timeout`）、`WsRpcScope`（`from_uci` 与 `is_known_uci` 大小写/别名解析、`bind_addr`）、`ws_rpc_*`/`websocket_auth_key`/`ubus_auth_key` UCI 读取与端口回落/告警逻辑 |
 | `src/rust/src/main.rs` | `ws_rpc::init_tracing()`、构造 `RpcServer`（使用 `ubus_auth_key`）、`ws_rpc_enabled` 时拉起 `WsRpcServer`（绑定失败仅记日志）、主 `ctx_tx` 关闭信号与 5s 收尾超时内 `service.shutdown()`、启动配置摘要日志 |
 | `src/rust/src/rpcserver.rs` | `dispatch_ws_call`（非对象 `params` 归一化为 `{}`、剥离 `auth_key`、直调 `handle_method`、`response_into_result` 提取 `result`/`error`）；`handle_method` 全部 18 个业务分支；`at` 的伪命令/缓存/live 超时/IMEI 防护与 `at_ms` 注入；`handle_sms` 全部 18 个动作；`Hub`/`EventBus`（500 条环形缓冲）；`WARM` 缓存读取辅助方法（`at_connected`/`cache_values`/`warm_cache_value`/`usage_snapshot`/`event_seq`） |
+| `src/rust/src/temp_ring.rs` | `parse_chip_temp_max`：从 `AT^CHIPTEMP?` 提取最热有效传感器温度（供 `/healthz` `temperature_c` 复用，并独立用于温度环形缓存共享） |
 | `src/rust/src/state.rs`、`src/rust/src/state_cfg.rs` | 23 条缓存白名单与刷新周期/`active` 系数；`activate`（仅标记与空占位，不下发 AT）、`snapshot`（只取非空行条目）、模组断开 `clear` 与后台刷新避让（长命令/短信租约） |
 | `src/rust/src/ubus_rpc.rs`、`src/rust/src/system/ubus.rs` | 对照用内部 ubus 通道：对象名 `mt5700d`、`RPC_METHODS` blob 字段类型策略、`ubus_auth_key` 认证入口 `dispatch_call`、15s/18s/72s ubus 调用预算与扁平错误对象映射 |
 | `root/usr/share/rpcd/ucode/mt5700.uc` | 对照用 LuCI ucode 代理：导出 rpcd 对象 `mt5700`，读取 `ubus_auth_key` 并注入 ubus 调用，做参数预检/`getBool` 转换/`netrate` 分流——**不在 WS 调用链上** |
-| `htdocs/luci-static/resources/mt5700d/config-connection.js` | 「RPC 服务」区块控件：`ubus_auth_key` / `websocket_auth_key`（含 24 字节 base64url 随机生成）/ `ws_rpc_enabled` / `ws_rpc_scope` / `ws_rpc_port` 的显隐联动、校验与保存 |
+| `htdocs/luci-static/resources/mt5700d/config-connection.js` | 「RPC 服务」区块控件：`ubus_auth_key` / `websocket_auth_key`（含 24 字节 base64url 随机生成与「复制」按钮）/ `ws_rpc_enabled` / `ws_rpc_scope` / `ws_rpc_port` 的显隐联动、实时连接示例提示、校验与保存 |
 | `htdocs/luci-static/resources/mt5700d/config-drawer.js`、`htdocs/luci-static/resources/view/mt5700d/service.js`、`htdocs/luci-static/resources/mt5700d/rpc.js` | 抽屉保存 `uciSave`（`L.uci.save` + `L.uci.apply`）与 `onSaved` 触发 `reloadService()`（procd service delete + `rc init start` 重启） |
 | `root/etc/config/mt5700d`、`root/etc/init.d/mt5700d` | 默认 UCI 值与注释；`start_service`/`stop_service`/`reload_service`、`--kill-old` 清理与 `service_triggers()`（`procd_add_reload_trigger "mt5700d"`） |
 | `tests/ws-rpc-config-test.js` | 静态契约门禁：校验默认 UCI、配置页控件与文本、认证解耦正则、协议常量/有界队列/tracing 接线以及本文档关键约定是否齐全 |
@@ -804,16 +905,17 @@ logread -e mt5700d
 - **编码与扩展位**：v1 载荷统一使用 `serde_json` 序列化为 UTF-8 JSON 并以 `FLAG_JSON` 标识；固定 10 字节头与 4 种消息类型不变的前提下，保留扩展位用于未来其他二进制载荷编码（当前代码未实现 msgpack/postcard 解析，客户端不要自行发送非 JSON 载荷）。
 - **日志桥接**：`init_tracing()` 安装全局 `LoggerBridgeLayer`，只接收 `target` 以 `mt5700d` 开头的 `tracing` 事件，按级别映射到项目 logger 的 `Debug/Info/Warn/Error` 并归入 `logcat::Category::Rpc` 分类；`hyper`/`axum` 内部 target 不会写入业务日志。
 - **分配器**：项目未引入 `mimalloc` / `jemalloc` 等自定义分配器，保持系统默认分配器，不额外增加 C 依赖。
-- **异步与非阻塞**：监听绑定、握手、状态采集循环、广播扇出、请求并发任务（`JoinSet` + `Semaphore`）与写出全部运行在 Tokio 上；`StateCache::activate` 只写内存标记，AT 刷新由既有 `StateCache::run` 后台任务串行下发。USB sysfs 扫描通过 `tokio::task::spawn_blocking` 移出 reactor 线程；归档 I/O 同样使用 `spawn_blocking`。
+- **异步与非阻塞**：监听绑定、握手、`/healthz` 只读摘要与节流缓存激活、状态采集循环、广播扇出、连接级订阅控制、请求并发任务（`JoinSet` + `Semaphore`）与写出全部运行在 Tokio 上；`StateCache::activate` 只写内存标记，AT 刷新由既有 `StateCache::run` 后台任务串行下发。USB sysfs 扫描通过 `tokio::task::spawn_blocking` 移出 reactor 线程；归档 I/O 同样使用 `spawn_blocking`。
 
 ---
 
 ## 10. 版本变更与文档核对记录
 
-协议版本 `protocol` 仍为 `1`；下列「文档核对更新」只修正文档使其对齐既有后端实现，**没有改变线上协议**。
+协议版本 `protocol` 仍为 `1`；除 2026-12-15 的核对更新只修正文档外，2026-12-23（v2.4.0）条目为**向后兼容的功能扩展与门控对齐**（包版本升至 `2.4.0`，旧客户端无需改动）。
 
 | 协议版本 | 日期 | 说明 |
 | :---: | :---: | :--- |
 | v1 | 2026-12-15 | 初版：`/ws` 二进制帧协议（`Snapshot` / `Delta` / `Request` / `Response`，固定头 10 字节）、统一 RPC 分发、认证、有界队列背压与重同步、`/healthz` |
 | v1 | 2026-12-15（后续修订） | 认证密钥解耦：外部 WS 独立使用 `websocket_auth_key`（`ws_rpc_*` 配置），后端 ubus 对象独立使用 `ubus_auth_key`，`dispatch_ws_call` 剥离 `auth_key` 且跳过 ubus `auth_key` 校验 |
-| v1 | 2026-12-23（本次核对更新） | 按当前仓库代码（`6944ba9` / v2.3.0）全面校准：① 明确 WS 直调 `handle_method`，新增与 ubus、ucode 对象 `mt5700` 的差异表（§7.5）；② 修正 `sms` 错误一律为 `-32010` 信封、`power`/`set_ims` 严格布尔 `enable`、`delete` 不读 `mem`、补齐 `store_drop` 三种 scope/`items`/`indices` 与 `sms` 全部返回字段；③ 修正 `at`/`batch` 字段恒在性、`cause` 条件输出与 IMEI 拒绝不含 `at_ms` 的结构，补充伪命令与超时预算；④ 修正 `-32700`（`method` 缺失/非字符串属反序列化失败、`id:null`）与 `-32600` 的区分，明确 `-32001` 在 WS 不会出现及 `-32003` 的真实触发条件；⑤ 明确 `token` 查询参数优先于 `Bearer` 头、别名 `ws_rpc_scope` 与误导性告警日志、LuCI 保存后的真实重启链路（`uciSave` + `reloadService`）及菜单路径（5G 模组管理 → 服务配置 → 调制解调器连接）；⑥ 补充 23 条缓存白名单全表、生产 `usage` 恒非空、新连接立即唤醒采集、首帧 `flags=0x03`、队列 5s 入队超时、显式 `resync` 不受信号量限制且不更新 `DeltaGate`、`task_cancel` 终态也报「任务不存在」等细节；⑦ 修正 Node/Python 示例以正确处理并发响应与状态推送帧交错 |
+| v1 | 2026-12-23（本次核对更新） | 按当前仓库代码（`6944ba9` / v2.3.0）全面校准：① 明确 WS 直调 `handle_method`，新增与 ubus、ucode 对象 `mt5700` 的差异表（§7.5）；② 修正 `sms` 错误一律为 `-32010` 信封、`power`/`set_ims` 严格布尔 `enable`、`delete` 不读 `mem`、补齐 `store_drop` 三种 scope/`items`/`indices` 与 `sms` 全部返回字段；③ 修正 `at`/`batch` 字段恒在性、`cause` 条件输出与 IMEI 拒绝不含 `at_ms` 的结构，补充伪命令与超时预算；④ 修正 `-32700`（`method` 缺失/非字符串属反序列化失败、`id:null`）与 `-32600` 的区分，明确 `-32001` 在 WS 不会出现及 `-32003` 的真实触发条件；⑤ 明确 `token` 查询参数优先于 `Bearer` 头、别名 `ws_rpc_scope`（该版记录的误导性告警已在 v2.4.0 修复）、LuCI 保存后的真实重启链路（`uciSave` + `reloadService`）及菜单路径（5G 模组管理 → 服务配置 → 调制解调器连接）；⑥ 补充 23 条缓存白名单全表、生产 `usage` 恒非空、新连接立即唤醒采集、首帧 `flags=0x03`、队列 5s 入队超时、显式 `resync` 不受信号量限制（当时不更新 `DeltaGate`，已在 v2.4.0 改为同步门控）、`task_cancel` 终态也报「任务不存在」等细节；⑦ 修正 Node/Python 示例以正确处理并发响应与状态推送帧交错 |
+| v1 | 2026-12-23（v2.4.0 功能更新） | 包版本升级至 `2.4.0`，`protocol` 保持 `1`，向后兼容新增与完善：① `/healthz` 保留原 4 字段，新增顶层 `clients` 与 `modem`（`connected`/`signal`/`network`（含 CA `carriers`）/`temperature_c`/`sim`/`registration`），全部非敏感只读，通过 10s 节流 `warm_health_cache` 标记 6 个白名单缓存键活跃而绝不在请求线程下发 AT，不输出号码/IP/IMEI/ICCID/短信（§2.2）；② 新增协议层 Ping 心跳（30s，`HEARTBEAT_INTERVAL`）与静默连接超时回收（90s，`HEARTBEAT_TIMEOUT`），防止半开 TCP 永久占用 32 连接名额（§2.1、§4.4）；③ 支持 `/ws?push=0`（兼容 `false`/`off`/`no`）纯 RPC 模式与连接级 `subscribe`/`unsubscribe` 方法（读循环同步处理、不占信号量；`subscribe` 先发全量 `SNAPSHOT` 再发应答）（§6.4、§7.1）；④ 显式 `resync` 成功入队快照后同步调用 `gate.mark_resynced(rev)`，消除多余重同步补发；⑤ 修复 `ws_rpc_scope` 合法别名（`all`/`any`/`0.0.0.0`）误打「非法已回落 local」告警日志的问题（`WsRpcScope::is_known_uci`）；⑥ LuCI 配置页密钥新增「复制」按钮与实时连接示例提示；⑦ 补充 Rust 单元与集成测试（`healthz` HTTP/节流/脱敏、信号与频段与 SIM 解析、心跳保活与静默回收、`push=0`/`subscribe`/`unsubscribe` 往返）。 |

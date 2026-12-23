@@ -504,6 +504,14 @@ impl WsRpcScope {
         }
     }
 
+    /// 判断 UCI 原始值是否为已知合法取值（含 `lan` 的别名，避免误报回退日志）。
+    pub fn is_known_uci(raw: &str) -> bool {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "local" | "lan" | "all" | "any" | "0.0.0.0"
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             WsRpcScope::Local => "local",
@@ -1002,7 +1010,7 @@ pub async fn load_config() -> Config {
     };
     let raw_scope = values.str("ws_rpc_scope", "local");
     cfg.websocket.scope = WsRpcScope::from_uci(&raw_scope);
-    if !matches!(raw_scope.trim().to_ascii_lowercase().as_str(), "local" | "lan") {
+    if !WsRpcScope::is_known_uci(&raw_scope) {
         log_warn!(
             "ws_rpc_scope 非法（{}），已回落默认 local（仅本机监听）",
             raw_scope
@@ -1550,7 +1558,15 @@ mod tests {
     fn ws_rpc_scope_parses_known_values_and_falls_back_to_local() {
         assert_eq!(WsRpcScope::from_uci("local"), WsRpcScope::Local);
         assert_eq!(WsRpcScope::from_uci(" LAN "), WsRpcScope::Lan);
+        assert_eq!(WsRpcScope::from_uci("all"), WsRpcScope::Lan);
+        assert_eq!(WsRpcScope::from_uci("any"), WsRpcScope::Lan);
         assert_eq!(WsRpcScope::from_uci("0.0.0.0"), WsRpcScope::Lan);
+        for valid in ["local", " lan ", "all", "ANY", "0.0.0.0"] {
+            assert!(WsRpcScope::is_known_uci(valid), "合法取值不应误报告警: {valid}");
+        }
+        for invalid in ["", "wan", "localhost", "0.0.0.1"] {
+            assert!(!WsRpcScope::is_known_uci(invalid), "非法取值必须识别为未知: {invalid}");
+        }
         // 未知值/空值回落最小暴露面，不能意外变成局域网监听
         assert_eq!(WsRpcScope::from_uci(""), WsRpcScope::Local);
         assert_eq!(WsRpcScope::from_uci("wan"), WsRpcScope::Local);

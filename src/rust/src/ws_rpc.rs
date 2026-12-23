@@ -10,6 +10,12 @@
 //! 既可以通过统一 RPC 方法调用后端能力（`at` / `sms` / `usage` …），也可以
 //! 订阅轻量二进制状态同步帧（`Snapshot` / `Delta` + 单调递增 `rev`）。
 //!
+//! - `GET /healthz`：无鉴权健康检查，除 `rev` 外还返回非敏感只读模组摘要
+//!   （信号、频段/频率/带宽、芯片温度、SIM 状态、注册状态、在线客户端数）；
+//!   仅通过 10s 节流标记缓存键活跃，绝不在请求线程下发 AT，也不暴露号码/IP/卡号。
+//! - `/ws`：支持 `push=0` 纯 RPC 模式、连接级 `subscribe`/`unsubscribe`/`resync`
+//!   方法，并内置协议 Ping 心跳与静默连接超时回收（防止半开连接占满名额）。
+//!
 //! # 架构
 //!
 //! - [`StateSync`]：`tokio::sync::RwLock` 维护全量状态与 `rev`；状态变化时
@@ -47,16 +53,16 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, watch, Notify, RwLock, Semaphore};
 use tokio::task::JoinSet;
 
 /// WebSocket 路径。
 pub const WS_PATH: &str = "/ws";
-/// 健康检查路径（HTTP GET，无鉴权，仅返回协议版本与当前 rev）。
+/// 健康检查路径（HTTP GET，无鉴权，返回协议版本、`rev` 与只读模组摘要）。
 pub const HEALTH_PATH: &str = "/healthz";
 /// 协议版本（写入健康检查与 `ping` 结果）。
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -93,6 +99,21 @@ pub const STATE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单条 RPC 请求总超时（覆盖最长短信事务 70s）。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// 服务端协议 Ping 心跳间隔：周期发送 Ping，客户端自动回 Pong 以保活并刷新活跃时间。
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// 静默连接回收阈值：超过该时长未收到客户端任何帧（含 Pong）即断开并归还连接名额。
+pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(90);
+/// `/healthz` 触发后台只读缓存预热的节流间隔（预热只标记活跃，不在请求线程下发 AT）。
+pub const HEALTH_WARM_THROTTLE: Duration = Duration::from_secs(10);
+/// `/healthz` 模组摘要依赖的非敏感只读缓存键（刻意排除 CNUM/IMEI/IMSI/IP 等敏感项）。
+pub const HEALTH_WARM_COMMANDS: &[&str] = &[
+    "AT^HCSQ?",
+    "AT^HFREQINFO?",
+    "AT^SIMSQ?",
+    "AT^CHIPTEMP?",
+    "AT+C5GREG?",
+    "AT+CSQ?",
+];
 
 /// 有客户端在线时激活的核心状态缓存键（均由 [`crate::state_cfg`] 白名单定义）。
 ///
@@ -356,6 +377,12 @@ impl StateSync {
         self.inner.read().await.state.clone()
     }
 
+    /// 单次读锁原子取出 `(rev, 状态快照)`，保证健康摘要中的字段与同一 `rev` 对应。
+    pub async fn snapshot_with_rev(&self) -> (u64, StatePayload) {
+        let guard = self.inner.read().await;
+        (guard.rev, guard.state.clone())
+    }
+
     /// 取 Snapshot 帧；`resync=true` 时置 `FLAG_RESYNC`（共享缓存载荷，仅重拼 10 字节头）。
     pub async fn snapshot_frame(&self, resync: bool) -> Bytes {
         let guard = self.inner.read().await;
@@ -490,6 +517,8 @@ pub trait WsRpcHandler: Send + Sync {
     ) -> Result<serde_json::Value, RpcCallError>;
     /// 采集当前状态快照；`warm=true` 时激活核心状态缓存键（不阻塞串口）。
     async fn ws_state(&self, warm: bool) -> StatePayload;
+    /// 激活 `/healthz` 摘要所需的非敏感只读缓存键（只标记活跃，不在调用方下发 AT）。
+    async fn warm_health_cache(&self);
 }
 
 #[async_trait]
@@ -518,9 +547,30 @@ impl WsRpcHandler for crate::rpcserver::RpcServer {
             updated_at_ms: 0,
         }
     }
+
+    async fn warm_health_cache(&self) {
+        for cmd in HEALTH_WARM_COMMANDS {
+            self.warm_cache_value(cmd).await;
+        }
+    }
 }
 
 /* ----------------------------- 连接处理 ----------------------------- */
+
+#[derive(Debug, Clone, Copy)]
+struct SocketOptions {
+    heartbeat_interval: Duration,
+    heartbeat_timeout: Duration,
+}
+
+impl Default for SocketOptions {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            heartbeat_timeout: HEARTBEAT_TIMEOUT,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -530,11 +580,14 @@ struct AppState {
     clients: Arc<AtomicUsize>,
     refresh: Arc<Notify>,
     shutdown: watch::Receiver<bool>,
+    last_health_warm: Arc<std::sync::Mutex<Option<Instant>>>,
+    socket_options: SocketOptions,
 }
 
-/// 出站队列元素：业务帧预编码为 `Bytes`；关闭帧用于优雅收尾。
+/// 出站队列元素：业务帧与 Ping 预编码为 `Bytes`；关闭帧用于优雅收尾。
 enum Outbound {
     Binary(Bytes),
+    Ping(Bytes),
     Close,
 }
 
@@ -640,6 +693,11 @@ async fn ws_handler(
         tracing::warn!(target: "mt5700d::ws_rpc", "WebSocket 连接被拒绝：并发连接已达上限 {}", MAX_CLIENTS);
         return (StatusCode::SERVICE_UNAVAILABLE, "too many clients\n").into_response();
     }
+    // `push=0|false|off|no` 初始关闭状态推送（纯 RPC 模式），其余/缺省保持推送。
+    let push_initially = !params
+        .get("push")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "0" | "false" | "off" | "no"));
     let guard = ClientGuard(state.clients.clone());
     state.refresh.notify_one();
     let state2 = state.clone();
@@ -647,18 +705,359 @@ async fn ws_handler(
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             let _guard = guard;
-            handle_socket(socket, state2).await;
+            handle_socket(socket, state2, push_initially).await;
         })
         .into_response()
 }
 
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// 在行集合中查找首个 `prefix_upper`（大写、含 `:`）所在行，返回前缀后的正文。
+/// `str::to_ascii_uppercase` 保持字节长度不变，因此索引可直接切片回原行。
+fn find_at_prefix<'a>(text: &'a str, prefix_upper: &str) -> Option<&'a str> {
+    for line in text.lines() {
+        let upper = line.to_ascii_uppercase();
+        if let Some(pos) = upper.find(prefix_upper) {
+            return Some(line[pos + prefix_upper.len()..].trim());
+        }
+    }
+    None
+}
+
+/// 解析缓存中的 `AT^HCSQ?`（可选 `AT+CSQ?` 补 RSSI）为非敏感信号对象。
+fn build_signal_health(s: &StatePayload) -> serde_json::Value {
+    let mut mode: Option<String> = None;
+    let (mut rssi, mut rsrp, mut rsrq, mut sinr, mut rscp, mut ecio) =
+        (None, None, None, None, None, None);
+    if let Some(text) = s.values.get("AT^HCSQ?") {
+        if let Some(body) = find_at_prefix(text, "^HCSQ:") {
+            let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+            let raw_mode = parts.first().map(|m| m.trim_matches('"')).unwrap_or("");
+            let norm_mode = match raw_mode {
+                m if m.starts_with("NR") => "NR",
+                m if m.starts_with("LTE") => "LTE",
+                m if m.starts_with("WCDMA") => "WCDMA",
+                m if m.starts_with("GSM") => "GSM",
+                other => other,
+            };
+            if !norm_mode.is_empty() {
+                mode = Some(norm_mode.to_string());
+            }
+            // 0..=254 有效；255 为模组不可测哨兵，负数/越界一律忽略。
+            let pick = |idx: usize| -> Option<f64> {
+                parts
+                    .get(idx)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|v| (0..=254).contains(v))
+                    .map(|v| v as f64)
+            };
+            // 换算公式对齐 htdocs/luci-static/resources/mt5700d/rpc.js parseHCSQ。
+            let conv_rsrp = |raw: f64| -> f64 {
+                if raw == 0.0 {
+                    -140.0
+                } else if raw >= 97.0 {
+                    -44.0
+                } else {
+                    -140.0 + raw
+                }
+            };
+            let conv_rsrq = |raw: f64| -> f64 {
+                let v = if raw == 0.0 {
+                    -19.5
+                } else if raw >= 34.0 {
+                    -3.0
+                } else {
+                    -19.5 + raw * 0.5
+                };
+                (v * 10.0).round() / 10.0
+            };
+            let conv_sinr = |raw: f64| -> f64 {
+                let v = if raw == 0.0 {
+                    -20.0
+                } else if raw >= 251.0 {
+                    30.0
+                } else {
+                    (-20.0 + raw * 0.2).clamp(-20.0, 30.0)
+                };
+                (v * 10.0).round() / 10.0
+            };
+            let conv_rssi = |raw: f64| -> f64 {
+                if raw == 0.0 {
+                    -120.0
+                } else if raw >= 96.0 {
+                    -25.0
+                } else {
+                    -121.0 + raw
+                }
+            };
+            let conv_ecio = |raw: f64| -> f64 {
+                let v = if raw == 0.0 {
+                    -32.0
+                } else if raw >= 65.0 {
+                    0.0
+                } else {
+                    -32.0 + raw * 0.5
+                };
+                (v * 10.0).round() / 10.0
+            };
+            match norm_mode {
+                "NR" => {
+                    rsrp = pick(1).map(conv_rsrp);
+                    sinr = pick(2).map(conv_sinr);
+                    rsrq = pick(3).map(conv_rsrq);
+                }
+                "LTE" => {
+                    rssi = pick(1).map(conv_rssi);
+                    rsrp = pick(2).map(conv_rsrp);
+                    sinr = pick(3).map(conv_sinr);
+                    rsrq = pick(4).map(conv_rsrq);
+                }
+                "WCDMA" => {
+                    rssi = pick(1).map(conv_rssi);
+                    rscp = pick(2).map(conv_rssi);
+                    ecio = pick(3).map(conv_ecio);
+                }
+                "GSM" => {
+                    rssi = pick(1).map(conv_rssi);
+                }
+                _ => {}
+            }
+        }
+    }
+    if rssi.is_none() {
+        if let Some(text) = s.values.get("AT+CSQ?") {
+            if let Some(body) = find_at_prefix(text, "+CSQ:") {
+                if let Some(n) = body
+                    .split(',')
+                    .next()
+                    .and_then(|t| t.trim().parse::<i64>().ok())
+                    .filter(|v| (0..=31).contains(v))
+                {
+                    rssi = Some(-113.0 + 2.0 * n as f64);
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "mode": mode,
+        "rssi": rssi,
+        "rsrp": rsrp,
+        "rsrq": rsrq,
+        "sinr": sinr,
+        "rscp": rscp,
+        "ecio": ecio,
+    })
+}
+
+fn hfreq_sysmode_label(code: &str) -> String {
+    match code.trim().trim_matches('"') {
+        "1" => "GSM".to_string(),
+        "3" => "WCDMA".to_string(),
+        "6" => "LTE".to_string(),
+        "7" => "NR".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn band_label_for(rat: &str, band: Option<u32>) -> Option<String> {
+    band.map(|b| match rat {
+        "NR" => format!("n{b}"),
+        "LTE" => format!("B{b}"),
+        _ => b.to_string(),
+    })
+}
+
+/// 解析缓存中的 `AT^HFREQINFO?`（含 CA 多载波）为频段/下行频率/带宽摘要。
+fn build_network_health(s: &StatePayload, signal_mode: Option<&str>) -> serde_json::Value {
+    struct Carrier {
+        band: Option<u32>,
+        label: Option<String>,
+        dl_freq_mhz: Option<f64>,
+        dl_bw_mhz: Option<f64>,
+    }
+    let mut rat: Option<String> = None;
+    let mut carriers: Vec<Carrier> = Vec::new();
+    if let Some(text) = s.values.get("AT^HFREQINFO?") {
+        for line in text.lines() {
+            let upper = line.to_ascii_uppercase();
+            let Some(pos) = upper.find("^HFREQINFO:") else {
+                continue;
+            };
+            let body = line[pos + "^HFREQINFO:".len()..].trim();
+            let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+            // 共享头 `<n>,<sysmode>` 之后每 7 字段一组载波。
+            if parts.len() < 9 || !(parts.len() - 2).is_multiple_of(7) {
+                continue;
+            }
+            let line_rat = hfreq_sysmode_label(parts[1]);
+            if rat.as_deref().unwrap_or("").is_empty() && !line_rat.is_empty() {
+                rat = Some(line_rat.clone());
+            }
+            for off in (2..parts.len()).step_by(7) {
+                let band = parts[off].parse::<u32>().ok().filter(|b| *b > 0);
+                let dl_freq_khz = parts[off + 2]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|v| *v > 0.0);
+                let Some(freq_khz) = dl_freq_khz else {
+                    continue;
+                };
+                let dl_bw_khz = parts[off + 3]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|v| *v > 0.0);
+                carriers.push(Carrier {
+                    band,
+                    label: band_label_for(&line_rat, band),
+                    dl_freq_mhz: Some(round3(freq_khz / 1000.0)),
+                    dl_bw_mhz: dl_bw_khz.map(|bw| round3(bw / 1000.0)),
+                });
+            }
+        }
+    }
+    let rat = rat.or_else(|| {
+        signal_mode
+            .filter(|m| !m.is_empty() && *m != "NOSERVICE")
+            .map(str::to_string)
+    });
+    let carriers_json: Vec<serde_json::Value> = carriers
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "band": c.band,
+                "band_label": c.label,
+                "dl_freq_mhz": c.dl_freq_mhz,
+                "dl_bw_mhz": c.dl_bw_mhz,
+            })
+        })
+        .collect();
+    let first = carriers.first();
+    serde_json::json!({
+        "rat": rat,
+        "band": first.and_then(|c| c.band),
+        "band_label": first.and_then(|c| c.label.clone()),
+        "dl_freq_mhz": first.and_then(|c| c.dl_freq_mhz),
+        "dl_bw_mhz": first.and_then(|c| c.dl_bw_mhz),
+        "carriers": carriers_json,
+    })
+}
+
+/// 解析 `AT^SIMSQ?`（标签映射与前端 parse.js SIM_STATUS 一致，绝不读号码/卡号）。
+fn build_sim_health(s: &StatePayload) -> serde_json::Value {
+    let status = s
+        .values
+        .get("AT^SIMSQ?")
+        .and_then(|text| find_at_prefix(text, "^SIMSQ:"))
+        .and_then(|body| {
+            body.split(',')
+                .nth(1)
+                .and_then(|t| t.split_whitespace().next())
+                .and_then(|t| t.parse::<u32>().ok())
+        });
+    let label = status.map(|st| match st {
+        0 => "卡不在位".to_string(),
+        1 => "卡已插入".to_string(),
+        2 => "卡被 PIN/PUK 锁定".to_string(),
+        3 => "SIMLOCK 锁定".to_string(),
+        10 => "卡文件初始化中".to_string(),
+        11 => "卡初始化完成，可接入网络".to_string(),
+        12 => "卡就绪，短信与电话本可用".to_string(),
+        98 => "卡已失效（PUK 锁死或物理损坏）".to_string(),
+        99 => "卡已移除".to_string(),
+        100 => "卡初始化失败".to_string(),
+        other => format!("状态 {other}"),
+    });
+    serde_json::json!({
+        "status": status,
+        "label": label,
+        "present": status.is_some_and(|st| st != 0 && st != 99),
+        "ready": matches!(status, Some(11 | 12)),
+    })
+}
+
+/// 解析网络注册状态（优先 `C5GREG` 已有缓存，回退 `CEREG` / `CREG` 缓存）。
+fn build_registration_health(s: &StatePayload) -> serde_json::Value {
+    let stat = [
+        ("AT+C5GREG?", "+C5GREG:"),
+        ("AT+CEREG?", "+CEREG:"),
+        ("AT+CREG?", "+CREG:"),
+    ]
+    .into_iter()
+    .filter_map(|(key, prefix)| s.values.get(key).and_then(|t| find_at_prefix(t, prefix)))
+    .find_map(|body| {
+        body.split(',')
+            .nth(1)
+            .and_then(|t| t.split_whitespace().next())
+            .and_then(|t| t.parse::<u32>().ok())
+    });
+    let label = stat.map(|st| match st {
+        0 => "未注册，正在搜索",
+        1 => "已注册（本地网络）",
+        2 => "未注册，正在搜索（但允许紧急呼叫）",
+        3 => "注册被拒绝",
+        4 => "未知",
+        5 => "已注册（漫游）",
+        _ => "等待状态中",
+    });
+    serde_json::json!({
+        "stat": stat,
+        "registered": matches!(stat, Some(1 | 5)),
+        "roaming": stat == Some(5),
+        "label": label,
+    })
+}
+
+/// 从内存状态快照构造只读、非敏感模组摘要；所有字段恒在，无数据为 `null`。
+/// 刻意不读 `AT+CNUM`（号码）、IMEI/IMSI/ICCID、IP、短信内容与原始小区标识。
+fn build_modem_health(s: &StatePayload) -> serde_json::Value {
+    let signal = build_signal_health(s);
+    let network = build_network_health(s, signal.get("mode").and_then(|v| v.as_str()));
+    let temperature_c = s
+        .values
+        .get("AT^CHIPTEMP?")
+        .and_then(|text| crate::temp_ring::parse_chip_temp_max(text));
+    serde_json::json!({
+        "connected": s.connected,
+        "signal": signal,
+        "network": network,
+        "temperature_c": temperature_c,
+        "sim": build_sim_health(s),
+        "registration": build_registration_health(s),
+    })
+}
+
 async fn health_handler(State(state): State<AppState>) -> Response {
-    let rev = state.sync.current_rev().await;
+    // 节流激活只读缓存键（纯内存标记，绝不在当前任务下发 AT），避免无 WS 订阅时摘要一直为 null。
+    let need_warm = match state.last_health_warm.lock() {
+        Ok(mut guard) => {
+            let due = guard.as_ref().is_none_or(|t| t.elapsed() >= HEALTH_WARM_THROTTLE);
+            if due {
+                *guard = Some(Instant::now());
+            }
+            due
+        }
+        Err(_) => false,
+    };
+    if need_warm {
+        state.handler.warm_health_cache().await;
+    }
+
+    let (rev, snapshot) = state.sync.snapshot_with_rev().await;
     let body = serde_json::json!({
         "ok": true,
         "service": "mt5700d.ws-rpc",
         "protocol": PROTOCOL_VERSION,
         "rev": rev,
+        "clients": state.clients.load(Ordering::Relaxed),
+        "modem": build_modem_health(&snapshot),
     })
     .to_string();
     (
@@ -669,7 +1068,7 @@ async fn health_handler(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+async fn handle_socket(socket: WebSocket, state: AppState, push_initially: bool) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Outbound>(OUTBOUND_QUEUE_CAPACITY);
 
@@ -678,6 +1077,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         while let Some(item) = rx.recv().await {
             let msg = match item {
                 Outbound::Binary(bytes) => Message::Binary(bytes),
+                Outbound::Ping(bytes) => Message::Ping(bytes),
                 Outbound::Close => Message::Close(None),
             };
             match tokio::time::timeout(WRITE_TIMEOUT, sink.send(msg)).await {
@@ -696,8 +1096,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     });
 
     let mut brx = state.sync.subscribe();
-    let initial = state.sync.snapshot_frame(true).await;
-    let initial_rev = Frame::peek_rev(&initial).unwrap_or(0);
+    let push_enabled = Arc::new(AtomicBool::new(push_initially));
+    let mut initial_rev = state.sync.current_rev().await;
     let mut gate = DeltaGate::new(initial_rev);
     let mut ctx = state.shutdown.clone();
     let semaphore = Arc::new(Semaphore::new(MAX_INFLIGHT_PER_CLIENT));
@@ -706,13 +1106,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     resync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     resync_tick.tick().await;
 
-    let _ = send_binary(&tx, initial).await;
+    let mut heartbeat_tick = tokio::time::interval(state.socket_options.heartbeat_interval);
+    heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat_tick.tick().await;
+    let mut last_activity = Instant::now();
+
+    if push_initially {
+        let initial = state.sync.snapshot_frame(true).await;
+        initial_rev = Frame::peek_rev(&initial).unwrap_or(initial_rev);
+        if send_binary(&tx, initial).await {
+            gate.mark_resynced(initial_rev);
+        }
+    }
 
     loop {
         tokio::select! {
             _ = ctx.changed() => break,
             Some(_) = req_tasks.join_next(), if !req_tasks.is_empty() => {}
             frame = brx.recv() => {
+                if !push_enabled.load(Ordering::Relaxed) {
+                    continue;
+                }
                 match frame {
                     Ok(bytes) => {
                         let rev = Frame::peek_rev(&bytes).unwrap_or(0);
@@ -732,7 +1146,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            _ = resync_tick.tick(), if gate.resync_pending() => {
+            _ = resync_tick.tick(), if gate.resync_pending() && push_enabled.load(Ordering::Relaxed) => {
                 let snap = state.sync.snapshot_frame(true).await;
                 let rev = Frame::peek_rev(&snap).unwrap_or(0);
                 match tx.try_send(Outbound::Binary(snap)) {
@@ -744,15 +1158,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     Err(mpsc::error::TrySendError::Closed(_)) => break,
                 }
             }
+            _ = heartbeat_tick.tick() => {
+                // 超过阈值未收到任何客户端帧（含自动 Pong）：判定为半开/静默连接并回收名额。
+                if last_activity.elapsed() > state.socket_options.heartbeat_timeout {
+                    tracing::debug!(target: "mt5700d::ws_rpc", idle_ms = last_activity.elapsed().as_millis() as u64, "WebSocket 心跳超时，回收静默连接");
+                    break;
+                }
+                match tx.try_send(Outbound::Ping(Bytes::from_static(b"mt5700d"))) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
+            }
             msg = stream.next() => {
+                last_activity = Instant::now();
                 match msg {
                     Some(Ok(Message::Binary(data))) => {
-                        handle_client_binary(&state, &tx, &semaphore, &mut req_tasks, data).await;
+                        handle_client_binary(&state, &tx, &semaphore, &mut req_tasks, &mut gate, &push_enabled, data).await;
                     }
                     Some(Ok(Message::Text(text))) => {
                         // 调试用文本帧：直接当作 JSON 请求载荷解析，响应仍走二进制 RESPONSE。
                         let payload = Bytes::copy_from_slice(text.as_str().as_bytes());
-                        handle_client_request_payload(&state, &tx, &semaphore, &mut req_tasks, payload).await;
+                        handle_client_request_payload(&state, &tx, &semaphore, &mut req_tasks, &mut gate, &push_enabled, payload).await;
                     }
                     Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | None => break,
@@ -788,6 +1214,8 @@ async fn handle_client_binary(
     tx: &mpsc::Sender<Outbound>,
     semaphore: &Arc<Semaphore>,
     tasks: &mut JoinSet<()>,
+    gate: &mut DeltaGate,
+    push_enabled: &Arc<AtomicBool>,
     data: Bytes,
 ) {
     match Frame::decode(data) {
@@ -803,7 +1231,7 @@ async fn handle_client_binary(
                 .await;
                 return;
             }
-            handle_client_request_payload(state, tx, semaphore, tasks, frame.payload).await;
+            handle_client_request_payload(state, tx, semaphore, tasks, gate, push_enabled, frame.payload).await;
         }
         Err(e) => {
             send_error_now(state, tx, serde_json::Value::Null, -32600, e.to_string()).await;
@@ -816,6 +1244,8 @@ async fn handle_client_request_payload(
     tx: &mpsc::Sender<Outbound>,
     semaphore: &Arc<Semaphore>,
     tasks: &mut JoinSet<()>,
+    gate: &mut DeltaGate,
+    push_enabled: &Arc<AtomicBool>,
     payload: Bytes,
 ) {
     let req: RpcRequestPayload = match serde_json::from_slice(&payload) {
@@ -840,11 +1270,36 @@ async fn handle_client_request_payload(
     if req.method == "resync" {
         let snap = state.sync.snapshot_frame(true).await;
         let rev = Frame::peek_rev(&snap).unwrap_or(0);
-        let _ = send_binary(tx, snap).await;
+        if send_binary(tx, snap).await {
+            gate.mark_resynced(rev);
+        }
         let frame = encode_response(
             rev,
             &req.id,
             Ok(serde_json::json!({ "resync": true, "rev": rev })),
+        );
+        let _ = send_binary(tx, frame).await;
+        return;
+    }
+
+    // 连接级订阅开关：同步在连接读循环处理，不占 RPC 并发信号量，不受 RPC 超时影响。
+    if req.method == "subscribe" || req.method == "unsubscribe" {
+        let enable = req.method == "subscribe";
+        push_enabled.store(enable, Ordering::Relaxed);
+        let rev = if enable {
+            let snap = state.sync.snapshot_frame(true).await;
+            let rev = Frame::peek_rev(&snap).unwrap_or(0);
+            if send_binary(tx, snap).await {
+                gate.mark_resynced(rev);
+            }
+            rev
+        } else {
+            state.sync.current_rev().await
+        };
+        let frame = encode_response(
+            rev,
+            &req.id,
+            Ok(serde_json::json!({ "subscribed": enable, "rev": rev })),
         );
         let _ = send_binary(tx, frame).await;
         return;
@@ -939,6 +1394,15 @@ impl WsRpcServer {
         cfg: WebSocketConfig,
         shutdown: watch::Receiver<bool>,
     ) -> Result<Self, String> {
+        Self::start_with_options(handler, cfg, shutdown, SocketOptions::default()).await
+    }
+
+    async fn start_with_options(
+        handler: Arc<dyn WsRpcHandler>,
+        cfg: WebSocketConfig,
+        shutdown: watch::Receiver<bool>,
+        socket_options: SocketOptions,
+    ) -> Result<Self, String> {
         let addr_text = format!("{}:{}", cfg.scope.bind_addr(), cfg.port);
         let addr: SocketAddr = addr_text
             .parse()
@@ -970,6 +1434,8 @@ impl WsRpcServer {
             clients: clients.clone(),
             refresh: refresh.clone(),
             shutdown: shutdown.clone(),
+            last_health_warm: Arc::new(std::sync::Mutex::new(None)),
+            socket_options,
         };
         let app = Router::new()
             .route(WS_PATH, get(ws_handler))
@@ -1284,6 +1750,118 @@ mod tests {
             );
         }
         assert!(!WARM_STATE_COMMANDS.is_empty());
+        for cmd in HEALTH_WARM_COMMANDS {
+            assert!(
+                rules.iter().any(|r| r.key() == *cmd),
+                "健康摘要预热指令 {cmd} 不在 StateCache 白名单中"
+            );
+        }
+        for forbidden in ["AT+CNUM?", "AT+CGPADDR", "AT+CGSN", "AT+CIMI"] {
+            assert!(!HEALTH_WARM_COMMANDS.contains(&forbidden), "健康摘要不得预热敏感项 {forbidden}");
+        }
+    }
+
+    #[test]
+    fn health_modem_summary_parses_fields_and_redacts_sensitive() {
+        let mut s = StatePayload {
+            connected: true,
+            event_seq: 1,
+            values: BTreeMap::from([
+                ("AT^HCSQ?".to_string(), "^HCSQ: \"NR\",89,20,20\r\nOK".to_string()),
+                (
+                    "AT^HFREQINFO?".to_string(),
+                    "^HFREQINFO: 2,7,78,643333,3540000,100000,651666,3576000,100000,3,221000,1840000,20000,193000,1925000,20000"
+                        .to_string(),
+                ),
+                ("AT^SIMSQ?".to_string(), "^SIMSQ: 1,12\r\nOK".to_string()),
+                (
+                    "AT^CHIPTEMP?".to_string(),
+                    "^CHIPTEMP: 350,412,65535,399,380,410,390,400,370,360,355,365\r\nOK".to_string(),
+                ),
+                ("AT+C5GREG?".to_string(), "+C5GREG: 1,5\r\nOK".to_string()),
+                ("AT+CNUM?".to_string(), "+CNUM: \"\",\"+8613800138000\",145\r\nOK".to_string()),
+                ("AT+CGPADDR".to_string(), "+CGPADDR: 1,\"10.23.45.67\"".to_string()),
+            ]),
+            usage: None,
+            updated_at_ms: 100,
+        };
+        let m = build_modem_health(&s);
+        assert_eq!(m["connected"], serde_json::json!(true));
+        assert_eq!(m["signal"]["mode"], serde_json::json!("NR"));
+        assert_eq!(m["signal"]["rsrp"], serde_json::json!(-51.0));
+        assert_eq!(m["signal"]["sinr"], serde_json::json!(-16.0));
+        assert_eq!(m["signal"]["rsrq"], serde_json::json!(-9.5));
+        assert!(m["signal"]["rssi"].is_null());
+        assert_eq!(m["network"]["rat"], serde_json::json!("NR"));
+        assert_eq!(m["network"]["band"], serde_json::json!(78));
+        assert_eq!(m["network"]["band_label"], serde_json::json!("n78"));
+        assert_eq!(m["network"]["dl_freq_mhz"], serde_json::json!(3540.0));
+        assert_eq!(m["network"]["dl_bw_mhz"], serde_json::json!(100.0));
+        assert_eq!(m["network"]["carriers"].as_array().unwrap().len(), 2);
+        assert_eq!(m["temperature_c"], serde_json::json!(41.2));
+        assert_eq!(m["sim"]["status"], serde_json::json!(12));
+        assert_eq!(m["sim"]["present"], serde_json::json!(true));
+        assert_eq!(m["sim"]["ready"], serde_json::json!(true));
+        assert_eq!(m["registration"]["stat"], serde_json::json!(5));
+        assert_eq!(m["registration"]["roaming"], serde_json::json!(true));
+        assert_eq!(m["registration"]["label"], serde_json::json!("已注册（漫游）"));
+
+        // 脱敏红线：不含号码、IP 或原始 values 大表
+        let serialized = serde_json::to_string(&m).unwrap();
+        assert!(!serialized.contains("13800138000"), "摘要泄漏了手机号: {serialized}");
+        assert!(!serialized.contains("10.23.45.67"), "摘要泄漏了 IP: {serialized}");
+        assert!(m.get("values").is_none());
+
+        // LTE 信号 + 频段 + SIM 未就绪 + 哨兵 255 / 无效温度
+        s.values.insert("AT^HCSQ?".to_string(), "^HCSQ: \"LTE\",60,72,30,22".to_string());
+        s.values.insert(
+            "AT^HFREQINFO?".to_string(),
+            "^HFREQINFO: 1,6,3,1300,1825000,20000,1300,1925000,20000".to_string(),
+        );
+        s.values.insert("AT^SIMSQ?".to_string(), "^SIMSQ: 0,2".to_string());
+        s.values.insert("AT^CHIPTEMP?".to_string(), "^CHIPTEMP: 65535,65535".to_string());
+        let m = build_modem_health(&s);
+        assert_eq!(m["signal"]["rssi"], serde_json::json!(-61.0));
+        assert_eq!(m["signal"]["rsrp"], serde_json::json!(-68.0));
+        assert_eq!(m["signal"]["sinr"], serde_json::json!(-14.0));
+        assert_eq!(m["signal"]["rsrq"], serde_json::json!(-8.5));
+        assert_eq!(m["network"]["band_label"], serde_json::json!("B3"));
+        assert_eq!(m["network"]["dl_freq_mhz"], serde_json::json!(1825.0));
+        assert!(m["temperature_c"].is_null());
+        assert_eq!(m["sim"]["status"], serde_json::json!(2));
+        assert_eq!(m["sim"]["label"], serde_json::json!("卡被 PIN/PUK 锁定"));
+        assert_eq!(m["sim"]["present"], serde_json::json!(true));
+        assert_eq!(m["sim"]["ready"], serde_json::json!(false));
+
+        // 255 不可测哨兵全为 null；WCDMA / CSQ 兜底 / 未注册 0 频率
+        s.values.insert("AT^HCSQ?".to_string(), "^HCSQ: \"NR\",255,255,255".to_string());
+        s.values.insert("AT+CSQ?".to_string(), "+CSQ: 12,99".to_string());
+        s.values.insert(
+            "AT^HFREQINFO?".to_string(),
+            "^HFREQINFO: 1,6,3,1300,0,20000,1300,1900,20000".to_string(),
+        );
+        let m = build_modem_health(&s);
+        assert!(m["signal"]["rsrp"].is_null());
+        assert_eq!(m["signal"]["rssi"], serde_json::json!(-89.0));
+        assert!(m["network"]["band"].is_null());
+        assert_eq!(m["network"]["carriers"], serde_json::json!([]));
+
+        s.values.remove("AT+CSQ?");
+        s.values.remove("AT^HCSQ?");
+        s.values.insert("AT+CEREG?".to_string(), "+CEREG: 1,1\r\nOK".to_string());
+        s.values.remove("AT+C5GREG?");
+        let m = build_modem_health(&s);
+        assert_eq!(m["registration"]["registered"], serde_json::json!(true));
+        assert_eq!(m["registration"]["roaming"], serde_json::json!(false));
+
+        // 空快照：全部字段恒在且可空子字段为 null，不 panic
+        let empty = build_modem_health(&StatePayload::default());
+        assert_eq!(empty["connected"], serde_json::json!(false));
+        assert!(empty["signal"]["mode"].is_null());
+        assert!(empty["temperature_c"].is_null());
+        assert!(empty["sim"]["status"].is_null());
+        assert_eq!(empty["sim"]["ready"], serde_json::json!(false));
+        assert!(empty["registration"]["stat"].is_null());
     }
 
     #[test]
@@ -1304,17 +1882,23 @@ mod tests {
 
     struct MockHandler {
         state: std::sync::Mutex<StatePayload>,
+        warm_calls: AtomicUsize,
     }
 
     impl MockHandler {
         fn new() -> Arc<Self> {
             Arc::new(MockHandler {
                 state: std::sync::Mutex::new(StatePayload::default()),
+                warm_calls: AtomicUsize::new(0),
             })
         }
 
         fn set_connected(&self, connected: bool) {
             self.state.lock().unwrap().connected = connected;
+        }
+
+        fn warm_call_count(&self) -> usize {
+            self.warm_calls.load(Ordering::Relaxed)
         }
     }
 
@@ -1340,6 +1924,10 @@ mod tests {
 
         async fn ws_state(&self, _warm: bool) -> StatePayload {
             self.state.lock().unwrap().clone()
+        }
+
+        async fn warm_health_cache(&self) {
+            self.warm_calls.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1547,5 +2135,207 @@ mod tests {
             Err(err) => assert!(err.contains("绑定"), "错误信息应说明绑定失败: {err}"),
         }
         drop(blocker);
+    }
+
+    async fn http_get_health(addr: SocketAddr) -> (u16, String, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("连接健康检查端口失败");
+        let req = format!("GET {HEALTH_PATH} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("读取健康检查响应失败");
+        let text = String::from_utf8(buf).expect("响应应为 UTF-8");
+        let (head, body) = text.split_once("\r\n\r\n").expect("HTTP 响应缺少头体分隔");
+        let status: u16 = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let ct = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
+            .map(|l| l.to_ascii_lowercase())
+            .unwrap_or_default();
+        let json: serde_json::Value = serde_json::from_str(body).expect("健康检查正文应为 JSON");
+        (status, ct, json)
+    }
+
+    #[tokio::test]
+    async fn healthz_http_reports_modem_summary_and_throttles_warm() {
+        let mock = MockHandler::new();
+        {
+            let mut st = mock.state.lock().unwrap();
+            st.connected = true;
+            st.values.insert("AT^HCSQ?".to_string(), "^HCSQ: \"LTE\",60,72,30,22".to_string());
+            st.values.insert("AT^SIMSQ?".to_string(), "^SIMSQ: 1,12".to_string());
+        }
+        let (_tx, rx) = watch::channel(false);
+        // 配置了 WS 认证令牌时，/healthz 仍按既有契约免鉴权访问。
+        let server = WsRpcServer::start(mock.clone(), test_cfg(0, "s3cret"), rx)
+            .await
+            .expect("服务应启动成功");
+        let addr = server.local_addr();
+
+        let (status, ct, body) = http_get_health(addr).await;
+        assert_eq!(status, 200);
+        assert!(ct.contains("application/json"), "content-type 异常: {ct}");
+        assert_eq!(body["ok"], serde_json::json!(true));
+        assert_eq!(body["service"], serde_json::json!("mt5700d.ws-rpc"));
+        assert_eq!(body["protocol"], serde_json::json!(1));
+        assert!(body["rev"].is_u64());
+        assert_eq!(body["clients"], serde_json::json!(0));
+        assert_eq!(body["modem"]["connected"], serde_json::json!(true));
+        assert_eq!(body["modem"]["signal"]["rsrp"], serde_json::json!(-68.0));
+        assert_eq!(body["modem"]["sim"]["ready"], serde_json::json!(true));
+        assert_eq!(mock.warm_call_count(), 1, "首次探测应触发一次缓存预热");
+
+        // 10s 节流窗口内重复请求不重复标记缓存活跃
+        let _ = http_get_health(addr).await;
+        assert_eq!(mock.warm_call_count(), 1, "节流窗口内不应重复预热");
+
+        // 建立 WS 连接后 clients 计数随之变化
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}?token=s3cret"))
+            .await
+            .unwrap();
+        ws.next().await;
+        let (_s, _c, body2) = http_get_health(addr).await;
+        assert_eq!(body2["clients"], serde_json::json!(1));
+        ws.close(None).await.unwrap();
+
+        server.shutdown().await;
+    }
+
+    fn request_bytes(id: &str, method: &str, params: serde_json::Value) -> Bytes {
+        Frame {
+            msg_type: MSG_REQUEST,
+            flags: FLAG_JSON,
+            rev: 0,
+            payload: serialize_json(&serde_json::json!({ "id": id, "method": method, "params": params })),
+        }
+        .to_bytes()
+    }
+
+    #[tokio::test]
+    async fn ws_push0_subscribe_unsubscribe_roundtrip() {
+        let mock = MockHandler::new();
+        let (_tx, rx) = watch::channel(false);
+        let server = WsRpcServer::start(mock.clone(), test_cfg(0, ""), rx)
+            .await
+            .expect("服务应启动成功");
+        let addr = server.local_addr();
+
+        // 纯 RPC 模式：首帧即 RPC 响应而非 SNAPSHOT
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}?push=0"))
+            .await
+            .unwrap();
+        ws.send(TungMessage::Binary(request_bytes("p1", "ping", serde_json::json!({}))))
+            .await
+            .unwrap();
+        let first = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(first.msg_type, MSG_RESPONSE, "push=0 首帧不应是状态推送");
+        let body: serde_json::Value = serde_json::from_slice(&first.payload).unwrap();
+        assert_eq!(body["id"], "p1");
+        assert_eq!(body["result"]["pong"], serde_json::json!(true));
+
+        // push=0 下状态变化不推送 Delta
+        mock.set_connected(true);
+        let no_push = tokio::time::timeout(Duration::from_millis(1300), ws.next()).await;
+        assert!(no_push.is_err(), "push=0 模式下不应收到状态广播: {no_push:?}");
+
+        // subscribe：先补发带 RESYNC 标记的 Snapshot，再回 subscribed=true 应答
+        ws.send(TungMessage::Binary(request_bytes("s1", "subscribe", serde_json::json!({}))))
+            .await
+            .unwrap();
+        let snap = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(snap.msg_type, MSG_SNAPSHOT);
+        assert_eq!(snap.flags & FLAG_RESYNC, FLAG_RESYNC);
+        let sub_resp = Frame::decode(read_binary(&mut ws).await).unwrap();
+        let sub_body: serde_json::Value = serde_json::from_slice(&sub_resp.payload).unwrap();
+        assert_eq!(sub_body["id"], "s1");
+        assert_eq!(sub_body["result"]["subscribed"], serde_json::json!(true));
+
+        // 恢复推送后能收到新 Delta
+        mock.set_connected(false);
+        let delta = read_frame_of_type(&mut ws, MSG_DELTA).await;
+        let dp: DeltaPayload = serde_json::from_slice(&delta.payload).unwrap();
+        assert_eq!(dp.connected, Some(false));
+
+        // unsubscribe：回执后不再收到 Delta
+        ws.send(TungMessage::Binary(request_bytes("u1", "unsubscribe", serde_json::json!({}))))
+            .await
+            .unwrap();
+        let un_resp = Frame::decode(read_binary(&mut ws).await).unwrap();
+        let un_body: serde_json::Value = serde_json::from_slice(&un_resp.payload).unwrap();
+        assert_eq!(un_body["id"], "u1");
+        assert_eq!(un_body["result"]["subscribed"], serde_json::json!(false));
+        mock.set_connected(true);
+        let after_unsub = tokio::time::timeout(Duration::from_millis(1300), ws.next()).await;
+        assert!(after_unsub.is_err(), "unsubscribe 后不应再收到状态广播: {after_unsub:?}");
+
+        // resync 同步门控 rev：不再重复触发重同步快照
+        ws.send(TungMessage::Binary(request_bytes("r1", "resync", serde_json::json!({}))))
+            .await
+            .unwrap();
+        let rs = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(rs.msg_type, MSG_SNAPSHOT);
+        let _ = read_binary(&mut ws).await;
+
+        ws.close(None).await.ok();
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_heartbeat_reclaims_silent_connection_and_keeps_live_client() {
+        let mock = MockHandler::new();
+        let (_tx, rx) = watch::channel(false);
+        let options = SocketOptions {
+            heartbeat_interval: Duration::from_millis(30),
+            heartbeat_timeout: Duration::from_millis(100),
+        };
+        let server = WsRpcServer::start_with_options(mock, test_cfg(0, ""), rx, options)
+            .await
+            .expect("服务应启动成功");
+        let addr = server.local_addr();
+
+        // 活跃客户端：持续读取并自动回 Pong，跨越多个超时周期后仍存活
+        let (mut live, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}?push=0"))
+            .await
+            .unwrap();
+        let mut pings_seen = 0usize;
+        let deadline = Instant::now() + Duration::from_millis(320);
+        while Instant::now() < deadline {
+            let msg = tokio::time::timeout(Duration::from_millis(300), live.next())
+                .await
+                .expect("活跃客户端读取超时")
+                .expect("活跃客户端流提前结束")
+                .expect("活跃客户端读取报错");
+            if matches!(msg, TungMessage::Ping(_)) {
+                pings_seen += 1;
+            }
+            assert!(!matches!(msg, TungMessage::Close(_)), "活跃客户端被意外关闭");
+        }
+        assert!(pings_seen >= 3, "应持续收到服务端协议 Ping，实际 {pings_seen}");
+
+        // 静默客户端：建立后完全不读取（不触发自动 Pong 回写），超过阈值后被服务端回收
+        let (mut silent, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}?push=0"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        let drained = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match silent.next().await {
+                    Some(Ok(TungMessage::Close(_))) | None | Some(Err(_)) => break true,
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+        .await
+        .expect("静默客户端应被服务端主动断开");
+        assert!(drained);
+
+        drop(silent);
+        drop(live);
+        server.shutdown().await;
     }
 }

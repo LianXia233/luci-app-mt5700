@@ -25,6 +25,7 @@
 
 <div align="center">
 
+[✨ v2.4.0 外部 WS 增强](#-v240--外部-websocket-健康摘要与连接治理) &nbsp;•&nbsp;
 [🌡️ v2.3.0 温度环形缓存共享](#-v230--芯片温度内存环形缓存共享) &nbsp;•&nbsp;
 [🎨 v2.2.1 短信中心界面优化](#-v221--短信中心界面与移动端排版优化) &nbsp;•&nbsp;
 [🚀 v2.2 原生后端与外部 RPC](#-v22-原生后端与外部-rpc) &nbsp;•&nbsp;
@@ -52,6 +53,17 @@
 | `🛡️ 安全` | 安全加固 | 3 | 注入风险防御、高危操作分级确认、第三方依赖审计 |
 
 ---
+
+## ✨ v2.4.0 · 外部 WebSocket 健康摘要与连接治理
+
+> [!NOTE]
+> 本小节为 `2.4.0` 开发版本记录（正式版下载矩阵仍以已发布 Release 为准）；WS 协议版本 `protocol` 保持 `1`，全部改动向后兼容。
+
+| 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
+| :--- | :---: | :--- | :--- |
+| v2.4.0 | 2026-12-23 | `✨ 新增` `🛡️ 安全` | **`/healthz` 模组只读摘要**：保留原有 `ok`/`service`/`protocol`/`rev` 四字段，新增顶层 `clients`（当前 WS 连接数）与 `modem`（`connected`、`signal` 信号、`network` 频段/下行频率/带宽与 CA `carriers` 多载波、`temperature_c` 芯片最高有效温度、`sim` 状态码与文案、`registration` 网络注册状态）；所有子字段恒在、无数据为 `null`，复用 `temp_ring::parse_chip_temp_max` 与前端同口径信号换算。严格脱敏：不输出号码、IP、IMEI/IMSI/ICCID、短信与原始小区标识；经 `StateSync::snapshot_with_rev` 单次读锁保证 `rev` 与数据一致，并按 10s 节流调用 `warm_health_cache` 只标记 6 个白名单只读缓存键活跃，绝不在请求线程下发 AT |
+| v2.4.0 | 2026-12-23 | `⚡ 性能` `✨ 新增` | **WS 心跳与订阅控制完善**：新增协议 Ping 心跳（30s，`HEARTBEAT_INTERVAL`）与 90s 静默连接回收（`HEARTBEAT_TIMEOUT`，以收到客户端任意帧刷新活跃时间，正常回 Pong 的客户端不受影响），自动释放半开连接占用的 32 连接名额；支持 `/ws?push=0`（兼容 `false`/`off`/`no`）纯 RPC 模式与连接级 `subscribe`/`unsubscribe` 方法（读循环同步处理，不占 16 信号量、不走 120s 超时；`subscribe` 先发全量 `FLAG_RESYNC` 快照再发应答）；显式 `resync` 入队快照后同步 `gate.mark_resynced(rev)` 清除冗余补发 |
+| v2.4.0 | 2026-12-23 | `🐛 修复` `🎨 界面` | **作用域告警修复与配置页体验**：修复 `WsRpcScope` 合法别名 `all`/`any`/`0.0.0.0` 被误打「非法已回落 local」`warn` 日志的问题（新增 `is_known_uci` 统一判定）；LuCI「RPC 服务」区块密钥旁新增「复制」按钮（`navigator.clipboard` 失败回退选区复制与提示）与随开关/范围/端口实时联动的连接示例提示；版本号升至 `2.4.0`（`PKG_VERSION`、`Cargo.toml`/`Cargo.lock`、`MT5700_UI_VERSION`），同步更新 `docs/ws-rpc-api.md` 与 Rust/Node 测试 |
 
 ## 🌡️ v2.3.0 · 芯片温度内存环形缓存共享
 

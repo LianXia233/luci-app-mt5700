@@ -131,4 +131,23 @@ assert.ok(docs.includes('ws_rpc_enabled') && docs.includes('ws_rpc_port') && doc
 assert.ok(docs.includes('ubus_auth_key'), '文档需说明独立的 ubus 认证密钥');
 assert.ok(docs.includes('随机生成'), '文档需说明配置页随机生成');
 
+// 7) v2.4.0 增量契约：/healthz 模组摘要、心跳与订阅控制、scope 别名告警修复、配置页增强（只增不减）
+assert.match(configRs, /pub fn is_known_uci\(raw: &str\) -> bool/, 'WsRpcScope 必须提供 is_known_uci 判定合法别名');
+assert.match(configRs, /if !WsRpcScope::is_known_uci\(&raw_scope\)/, 'ws_rpc_scope 告警必须复用 is_known_uci，避免别名误报');
+assert.match(ui, /authKeyRow\.appendChild\(authKeyCopy\)/, '配置页必须提供密钥复制按钮');
+assert.match(ui, /function updateWsEndpointHint\(\)/, '配置页必须提供连接地址预览提示');
+assert.match(wsRs, /pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs\(30\);/, '必须定义 30s 协议 Ping 心跳间隔');
+assert.match(wsRs, /pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs\(90\);/, '必须定义 90s 静默连接超时');
+assert.match(wsRs, /pub const HEALTH_WARM_THROTTLE: Duration = Duration::from_secs\(10\);/, 'healthz 缓存预热必须 10s 节流');
+assert.match(wsRs, /Outbound::Ping\(bytes\) => Message::Ping\(bytes\)/, 'writer 必须把 Outbound::Ping 映射为协议 Ping 帧');
+assert.match(wsRs, /fn build_modem_health\(s: &StatePayload\) -> serde_json::Value/, '必须提供 build_modem_health 摘要构造函数');
+assert.match(wsRs, /crate::temp_ring::parse_chip_temp_max/, 'healthz 温度必须复用 temp_ring 最高有效温度解析');
+assert.match(wsRs, /state\.sync\.snapshot_with_rev\(\)\.await/, 'healthz 必须原子读取同一快照的 rev 与状态');
+const resyncBlock = wsRs.slice(wsRs.indexOf('if req.method == "resync"'), wsRs.indexOf('if req.method == "subscribe"'));
+assert.ok(resyncBlock.includes('gate.mark_resynced(rev);'), '显式 resync 成功入队快照后必须同步 DeltaGate');
+assert.ok(wsRs.includes('req.method == "subscribe"') && wsRs.includes('req.method == "unsubscribe"'), '必须实现 subscribe/unsubscribe 连接级方法');
+assert.ok(wsRs.includes('params\n        .get("push")') || wsRs.includes('params.get("push")'), '握手必须解析 push 查询参数');
+assert.ok(docs.includes('"temperature_c"') && docs.includes('"band_label"') && docs.includes('"clients"'), '文档需说明 healthz 模组摘要字段');
+assert.ok(docs.includes('?push=0') && docs.includes('unsubscribe') && docs.includes('HEARTBEAT_TIMEOUT'), '文档需说明 push 开关、订阅方法与心跳超时');
+
 console.log('外部 WebSocket RPC 配置/协议/文档契约检查通过');
