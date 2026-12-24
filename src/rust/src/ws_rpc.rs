@@ -27,6 +27,9 @@
 //! - 认证：使用外部 WebSocket 独立的 UCI `websocket_auth_key`（不与后端 ubus
 //!   对象认证 `ubus_auth_key` 共用）；握手支持 `?token=` 或
 //!   `Authorization: Bearer`；留空（默认）表示不校验，`lan` 监听启动时告警。
+//! - CSWSH 防护：浏览器握手必带 `Origin` 头，须命中可信来源白名单（同主机 + 同源端口
+//!   或 uhttpd LuCI 监听端口；拒绝 `null`、跨站域名、DNS 重绑定域名及其它同 IP 非可信端口
+//!   来源，HTTP `403`）；无 `Origin` 的非浏览器客户端（Node `ws` 等）不受此检查影响。
 //!
 //! # 帧格式（固定头 + 载荷）
 //!
@@ -41,6 +44,7 @@
 
 use crate::config::{WebSocketConfig, WsRpcScope};
 use crate::rpcserver::RpcCallError;
+use crate::system::uci::Uci;
 use async_trait::async_trait;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -582,6 +586,7 @@ struct AppState {
     shutdown: watch::Receiver<bool>,
     last_health_warm: Arc<std::sync::Mutex<Option<Instant>>>,
     socket_options: SocketOptions,
+    origin_policy: OriginPolicy,
 }
 
 /// 出站队列元素：业务帧与 Ping 预编码为 `Bytes`；关闭帧用于优雅收尾。
@@ -667,6 +672,170 @@ fn token_allowed(expected: &str, provided: Option<&str>) -> bool {
     }
 }
 
+/// 可信浏览器来源策略：
+/// - 同源：Origin 端口与请求 `Host` 端口（或本 WS 实际监听端口）相等；
+/// - LuCI 入口跨端口：Origin 的 scheme+port 属于 uhttpd `listen_http`/`listen_https`
+///   （外加默认 `http:80` / `https:443`），从而保留 LuCI 80 端口连 6767 WS 的端口差异，
+///   同时拒绝同 IP 其它非 LuCI 端口/不同 scheme 的服务页面。
+#[derive(Debug, Clone)]
+struct OriginPolicy {
+    ws_port: u16,
+    http_ports: Vec<u16>,
+    https_ports: Vec<u16>,
+}
+
+impl OriginPolicy {
+    fn new(ws_port: u16) -> Self {
+        Self { ws_port, http_ports: vec![80], https_ports: vec![443] }
+    }
+
+    fn from_lists(ws_port: u16, http: Vec<u16>, https: Vec<u16>) -> Self {
+        let mut p = Self::new(ws_port);
+        for v in http {
+            if !p.http_ports.contains(&v) {
+                p.http_ports.push(v);
+            }
+        }
+        for v in https {
+            if !p.https_ports.contains(&v) {
+                p.https_ports.push(v);
+            }
+        }
+        p
+    }
+
+    fn scheme_port_trusted(&self, scheme: &str, port: u16) -> bool {
+        if scheme == "http" {
+            self.http_ports.contains(&port)
+        } else {
+            self.https_ports.contains(&port)
+        }
+    }
+}
+
+/// 解析 `uhttpd` 的 `listen_*` 值（如 `"0.0.0.0:8080"` / `"[::]:8443"` / `"80"`）为端口列表。
+fn parse_listen_ports<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<u16> {
+    let mut out = Vec::new();
+    for raw in values {
+        let s = raw.trim();
+        let port_str = s.rsplit_once(':').map(|(_, p)| p).unwrap_or(s);
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(port) = port_str.parse::<u16>() {
+            if port != 0 && !out.contains(&port) {
+                out.push(port);
+            }
+        }
+    }
+    out
+}
+
+/// 启动时从 UCI 读取 uhttpd 监听端口（在 `spawn_blocking` 中执行，纯内存/文件读不写配置）。
+fn load_origin_policy(ws_port: u16) -> OriginPolicy {
+    let Ok(mut uci) = Uci::new() else {
+        return OriginPolicy::new(ws_port);
+    };
+    let mut read_ports = |key: &str| -> Vec<u16> {
+        uci.get(key)
+            .ok()
+            .flatten()
+            .map(|v| parse_listen_ports(v.as_list()))
+            .unwrap_or_default()
+    };
+    let http = read_ports("uhttpd.main.listen_http");
+    let https = read_ports("uhttpd.main.listen_https");
+    OriginPolicy::from_lists(ws_port, http, https)
+}
+
+/// 从 `Origin` 的 authority 或 `Host` 头里解析 `(host, Option<port>)`（去 IPv6 方括号）。
+/// 拒绝 userinfo（`@`）与非数字/超范围/为 0 的端口，避免畸形 authority 混淆比较。
+fn authority_parts(authority: &str) -> Option<(String, Option<u16>)> {
+    let parse_port = |p: &str| -> Option<u16> {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n = p.parse::<u16>().ok()?;
+        if n == 0 { None } else { Some(n) }
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let inner = &rest[..close];
+        let after = &rest[close + 1..];
+        if after.is_empty() {
+            (inner.to_string(), None)
+        } else {
+            let p = after.strip_prefix(':')?;
+            (inner.to_string(), Some(parse_port(p)?))
+        }
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h.to_string(), Some(parse_port(p)?))
+    } else {
+        (authority.to_string(), None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// 解析 Origin 为 `(scheme, host, port)`，其中 `scheme` 已转小写，缺省端口补 `80`/`443`。
+fn origin_parts(origin: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = origin.trim().split_once("://")?;
+    let scheme_lower = if scheme.eq_ignore_ascii_case("http") {
+        "http".to_string()
+    } else if scheme.eq_ignore_ascii_case("https") {
+        "https".to_string()
+    } else {
+        return None;
+    };
+    // Origin 规范不含 path；一旦出现路径段，截掉再取 authority。
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = authority_parts(authority)?;
+    let port = port.unwrap_or(if scheme_lower == "http" { 80 } else { 443 });
+    Some((scheme_lower, host, port))
+}
+
+fn host_parts(host: &str) -> Option<(String, Option<u16>)> {
+    authority_parts(host.trim())
+}
+
+/// 归一化可接受的主机标识：仅允许 `localhost` 或 IP 字面量（拒绝任意域名以防 DNS 重绑定），
+/// 并把回环地址（`localhost` / `127.x` / `::1`）归一到 `127.0.0.1` 便于等价比较。
+fn canonical_loopback_or_ip(host: &str) -> Option<String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some("127.0.0.1".to_string());
+    }
+    match host.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(v4) if v4.is_loopback() => Some("127.0.0.1".to_string()),
+        std::net::IpAddr::V6(v6) if v6.is_loopback() => Some("127.0.0.1".to_string()),
+        ip => Some(ip.to_string()),
+    }
+}
+
+/// 浏览器 WebSocket 无法自定义 `Authorization` 头，CSWSH 防线放在可信 `Origin` 白名单上：
+/// - 无 `Origin`：非浏览器客户端（Node `ws`、tungstenite、curl 等），放行；
+/// - 有 `Origin`：必须是 `http(s)://` 且主机为 `localhost` 或 IP 字面量，归一化后与 `Host` 主机一致，
+///   且满足以下二者之一：
+///   1) 同源：`Origin` 端口与 `Host` 端口（未写端口时用本 WS 监听端口）相同（兼容反代同端口入口）；
+///   2) LuCI Web 入口：`scheme + port` 命中 uhttpd 监听端口（含默认 `http:80`、`https:443`），
+///      保留 LuCI（如 80 端口）访问 WS（6767 端口）的端口差异，同时拒绝同 IP 其它任意端口服务页面。
+fn origin_allowed(origin: Option<&str>, host: Option<&str>, policy: &OriginPolicy) -> bool {
+    let Some(origin) = origin else { return true };
+    let Some((scheme, oh_raw, oport)) = origin_parts(origin) else { return false };
+    let Some(oh) = canonical_loopback_or_ip(&oh_raw) else { return false };
+    let Some((hh_raw, hport_opt)) = host.and_then(host_parts) else { return false };
+    let Some(hh) = canonical_loopback_or_ip(&hh_raw) else { return false };
+    if oh != hh {
+        return false;
+    }
+    let hport = hport_opt.unwrap_or(policy.ws_port);
+    oport == hport || policy.scheme_port_trusted(&scheme, oport)
+}
+
 struct ClientGuard(Arc<AtomicUsize>);
 
 impl Drop for ClientGuard {
@@ -681,6 +850,13 @@ async fn ws_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let origin = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok());
+    let host_hdr = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok());
+    if !origin_allowed(origin, host_hdr, &state.origin_policy) {
+        // 日志只输出是否携带 Origin，不回显外部传入的完整头值。
+        tracing::warn!(target: "mt5700d::ws_rpc", "WebSocket 握手被拒绝：跨站 Origin 不被允许");
+        return (StatusCode::FORBIDDEN, "forbidden origin\n").into_response();
+    }
     let token = extract_token(&params, &headers);
     if !token_allowed(&state.auth_key, token.as_deref()) {
         tracing::warn!(target: "mt5700d::ws_rpc", "WebSocket 握手被拒绝：认证令牌无效");
@@ -1427,6 +1603,10 @@ impl WsRpcServer {
         let initial = handler.ws_state(false).await;
         let _ = sync.update(initial).await;
 
+        let bound_port = local_addr.port();
+        let origin_policy = tokio::task::spawn_blocking(move || load_origin_policy(bound_port))
+            .await
+            .unwrap_or_else(|_| OriginPolicy::new(bound_port));
         let app_state = AppState {
             handler: handler.clone(),
             sync: sync.clone(),
@@ -1436,6 +1616,7 @@ impl WsRpcServer {
             shutdown: shutdown.clone(),
             last_health_warm: Arc::new(std::sync::Mutex::new(None)),
             socket_options,
+            origin_policy,
         };
         let app = Router::new()
             .route(WS_PATH, get(ws_handler))
@@ -1718,6 +1899,60 @@ mod tests {
         assert!(gate.resync_pending());
         gate.mark_resynced(21);
         assert!(!gate.resync_pending());
+    }
+
+    #[test]
+    fn origin_guard_blocks_cswsh_and_dns_rebinding_but_allows_local_panels() {
+        let policy = OriginPolicy::new(6767);
+        // 非浏览器客户端（无 Origin）保持兼容
+        assert!(origin_allowed(None, Some("127.0.0.1:6767"), &policy));
+        // 同源（Origin 端口与 Host 端口或 WS 监听端口一致）放行，含 https 反代同端口
+        assert!(origin_allowed(Some("http://192.168.1.1:6767"), Some("192.168.1.1:6767"), &policy));
+        assert!(origin_allowed(Some("https://192.168.1.1"), Some("192.168.1.1:443"), &policy));
+        // LuCI uhttpd 默认入口跨端口放行（http:80、https:443 → ws:6767），含回环别名等价
+        assert!(origin_allowed(Some("http://192.168.1.1"), Some("192.168.1.1:6767"), &policy));
+        assert!(origin_allowed(Some("http://192.168.1.1:80"), Some("192.168.1.1:6767"), &policy));
+        assert!(origin_allowed(Some("https://192.168.1.1"), Some("192.168.1.1:6767"), &policy));
+        assert!(origin_allowed(Some("http://localhost"), Some("127.0.0.1:6767"), &policy));
+        assert!(origin_allowed(Some("http://[::1]:80"), Some("[::1]:6767"), &policy));
+        assert!(origin_allowed(Some("http://[::1]"), Some("localhost:6767"), &policy));
+        // 自定义 uhttpd 监听端口进入白名单，但 scheme 与端口列表严格配对
+        let custom = OriginPolicy::from_lists(6767, vec![8080], vec![8443]);
+        assert!(origin_allowed(Some("http://192.168.1.1:8080"), Some("192.168.1.1:6767"), &custom));
+        assert!(origin_allowed(Some("https://192.168.1.1:8443"), Some("192.168.1.1:6767"), &custom));
+        assert!(!origin_allowed(Some("https://192.168.1.1:8080"), Some("192.168.1.1:6767"), &custom), "https 不得套用 http 端口");
+
+        // Codex P2：同 IP 非同源端口且非 LuCI 端口的来源（如本机 :3000 开发服务、同 IP :9999）拒绝
+        assert!(!origin_allowed(Some("http://localhost:3000"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://127.0.0.1:8080"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://192.168.1.1:8080"), Some("192.168.1.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://192.168.1.1:9999"), Some("192.168.1.1:6767"), &policy));
+        // scheme 与端口不配对（https://ip:80）拒绝
+        assert!(!origin_allowed(Some("https://192.168.1.1:80"), Some("192.168.1.1:6767"), &policy));
+
+        // 跨站网页、Origin: null、DNS 重绑定域名一律拒绝
+        assert!(!origin_allowed(Some("https://evil.example"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("https://evil.example"), Some("192.168.1.1:6767"), &policy));
+        assert!(!origin_allowed(Some("null"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("Origin: null"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("file://"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("ftp://127.0.0.1"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://evil.example:6767"), Some("evil.example:6767"), &policy));
+        assert!(!origin_allowed(Some("http://192.168.1.2"), Some("192.168.1.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://127.0.0.1:bad"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://127.0.0.1:0"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://user@127.0.0.1"), Some("127.0.0.1:6767"), &policy));
+        assert!(!origin_allowed(Some("http://127.0.0.1"), None, &policy));
+        // Host 省略端口时按 WS 监听端口判同源：6767 同源与 80 LuCI 放行，其它端口拒绝
+        assert!(origin_allowed(Some("http://127.0.0.1:6767"), Some("127.0.0.1"), &policy));
+        assert!(origin_allowed(Some("http://127.0.0.1"), Some("127.0.0.1"), &policy));
+        assert!(!origin_allowed(Some("http://127.0.0.1:8080"), Some("127.0.0.1"), &policy));
+    }
+
+    #[test]
+    fn parse_uhttpd_listen_ports_extracts_valid_ports() {
+        let vals = ["0.0.0.0:80", "0.0.0.0:8080", "[::]:8443", "9000", "bad", "0.0.0.0:0", "0.0.0.0:99999", "80"];
+        assert_eq!(parse_listen_ports(vals), vec![80, 8080, 8443, 9000]);
     }
 
     #[test]
@@ -2115,6 +2350,60 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
             .await
             .expect("websocket_auth_key 为空时应允许匿名连接");
+        let snapshot = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(snapshot.msg_type, MSG_SNAPSHOT);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_server_rejects_cross_site_origin_and_allows_loopback_origin() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mock = MockHandler::new();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        // 即便 websocket_auth_key 为空（匿名模式），CSWSH 也应被 Origin 拦截
+        let server = WsRpcServer::start(mock, test_cfg(0, ""), shutdown_rx)
+            .await
+            .expect("服务应绑定成功");
+        let addr = server.local_addr();
+
+        let mut evil = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        evil.headers_mut().insert("Origin", "https://evil.example".parse().unwrap());
+        match tokio_tungstenite::connect_async(evil).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+            Err(e) => panic!("跨站 Origin 预期 HTTP 403，实际错误: {e:?}"),
+            Ok(_) => panic!("跨站 Origin 不应握手成功"),
+        }
+
+        let mut rebinding = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        rebinding.headers_mut().insert("Origin", format!("http://evil.example:{}", addr.port()).parse().unwrap());
+        rebinding.headers_mut().insert("Host", format!("evil.example:{}", addr.port()).parse().unwrap());
+        match tokio_tungstenite::connect_async(rebinding).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+            Err(e) => panic!("重绑定预期 HTTP 403，实际错误: {e:?}"),
+            Ok(_) => panic!("DNS 重绑定域名不应握手成功"),
+        }
+
+        // 同 IP 非 LuCI 端口来源（如本机 :8080 其它 Web 服务）也必须 403
+        let mut wrong_port = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        wrong_port.headers_mut().insert("Origin", "http://127.0.0.1:8080".parse().unwrap());
+        match tokio_tungstenite::connect_async(wrong_port).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+            Err(e) => panic!("非可信端口 Origin 预期 HTTP 403，实际错误: {e:?}"),
+            Ok(_) => panic!("非可信端口 Origin 不应握手成功"),
+        }
+
+        // LuCI 默认 http:80 跨端口来源正常放行（保留 LuCI-to-WS 端口差异）
+        let mut good = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        good.headers_mut().insert("Origin", "http://localhost".parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(good)
+            .await
+            .expect("LuCI 默认 80 端口 Origin 应放行");
         let snapshot = Frame::decode(read_binary(&mut ws).await).unwrap();
         assert_eq!(snapshot.msg_type, MSG_SNAPSHOT);
         server.shutdown().await;

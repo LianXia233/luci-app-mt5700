@@ -203,9 +203,9 @@ pub fn on_downlink(uci: &mut Uci, iface_settings: &IfaceSettings) -> Result<Vec<
 	if resolved.v6.is_empty() {
 		return Ok(Vec::new());
 	}
-	let cleared = if dns::iface_clear_dns(uci, &resolved.v6)? {
+	let cleared = if dns::iface_clear_v6_dns(uci, &resolved.v6)? {
 		log_info!(
-			"链路断开，已清除 {} 的默认 DNS（等下次拨号按实际情况重新下发）",
+			"链路断开，已撤掉 {} 的 IPv6 DNS（IPv4 DNS 保留，等下次拨号按实际情况重新下发）",
 			resolved.v6
 		);
 		vec![resolved.v6]
@@ -422,6 +422,29 @@ config mt5700d 'config'
 		let text = std::fs::read_to_string(dir.join("network")).unwrap();
 		assert!(text.contains("list dns '119.29.29.29'"), "IPv4 DNS 不得清: {text}");
 		assert!(!text.contains("2402:4e00::"), "{text}");
+	}
+
+	#[test]
+	fn on_downlink_on_mixed_interface_keeps_v4_dns_and_peerdns() {
+		let (_tmp, dir) = confdir(&[
+			("mt5700d", CONFIG),
+			(
+				"network",
+				"config interface 'MT5700M'\n\toption proto 'dhcp'\n\
+\nconfig interface 'MT5700Mv6'\n\toption proto 'dhcp'\n\toption peerdns '0'\n\
+\tlist dns '119.29.29.29'\n\tlist dns '223.5.5.5'\n\tlist dns '2402:4e00::'\n",
+			),
+			("firewall", "config zone 'wan'\n\toption name 'wan'\n\tlist network 'MT5700M'\n\tlist network 'MT5700Mv6'\n"),
+		]);
+		let mut uci = Uci::open(Some(&dir)).unwrap();
+		let iface = modemif::load_settings(&mut uci).unwrap();
+		let cleared = on_downlink(&mut uci, &iface).unwrap();
+		assert_eq!(cleared, vec!["MT5700Mv6".to_string()]);
+		let text = std::fs::read_to_string(dir.join("network")).unwrap();
+		assert!(text.contains("list dns '119.29.29.29'"), "混合接口上的 IPv4 DNS 不得被误清: {text}");
+		assert!(text.contains("list dns '223.5.5.5'"), "{text}");
+		assert!(!text.contains("2402:4e00"), "IPv6 DNS 应撤掉: {text}");
+		assert!(text.contains("option peerdns '0'"), "peerdns 不应被恢复成默认 1: {text}");
 	}
 
 	#[test]

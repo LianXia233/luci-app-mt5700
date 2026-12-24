@@ -124,7 +124,9 @@ assert(networkRs.includes('pub fn dns_direct_ifaces'), 'Rust 缺少直接承载�
 assert(networkRs.includes('pub fn alias_ifaces_of'), 'Rust 缺少 IPv6 别名接口反查');
 assert(networkRs.includes('pub fn iface_in_wan_zone'), 'Rust 缺少 WAN 区域归属校验');
 assert(dnsRs.includes('network::dns_direct_ifaces'), 'DNS 下发目标未改用自动识别');
-assert(dnsRs.includes('iface_set_dns'), 'DNS 需仍写回接口 dns 列表');
+assert(dnsRs.includes('set_dns_staged') && dnsRs.includes('write_dns_list_staged')
+	&& dnsRs.includes('add_list(&format!("network.{iface}.dns")'),
+	'DNS 需仍写回接口 dns 列表');
 assert(networkRs.includes('pub fn direct_ifaces_for_device'),
 	'WAN 归属无结果时需能回落到纯物理网卡反查');
 assert(dnsRs.includes('alias_ifaces_of') && dnsRs.includes('iface_in_wan_zone'),

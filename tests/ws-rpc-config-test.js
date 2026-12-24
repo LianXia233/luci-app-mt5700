@@ -150,4 +150,13 @@ assert.ok(wsRs.includes('params\n        .get("push")') || wsRs.includes('params
 assert.ok(docs.includes('"temperature_c"') && docs.includes('"band_label"') && docs.includes('"clients"'), '文档需说明 healthz 模组摘要字段');
 assert.ok(docs.includes('?push=0') && docs.includes('unsubscribe') && docs.includes('HEARTBEAT_TIMEOUT'), '文档需说明 push 开关、订阅方法与心跳超时');
 
+// 8) CSWSH / Origin 防护契约（握手可信 Origin 白名单与文档同步）
+assert.match(wsRs, /fn origin_allowed\(origin: Option<&str>, host: Option<&str>, policy: &OriginPolicy\) -> bool/, '必须提供带 OriginPolicy 的 origin_allowed 判定');
+assert.match(wsRs, /if !origin_allowed\(origin, host_hdr, &state\.origin_policy\)/, 'ws_handler 必须执行带策略的 Origin 校验');
+assert.match(wsRs, /fn scheme_port_trusted\(&self, scheme: &str, port: u16\) -> bool/, 'OriginPolicy 必须校验 scheme 与端口配对');
+assert.match(wsRs, /uhttpd\.main\.listen_http/, '必须读取 uhttpd listen_http 构造 LuCI 来源端口白名单');
+assert.match(wsRs, /uhttpd\.main\.listen_https/, '必须读取 uhttpd listen_https 构造 LuCI HTTPS 端口白名单');
+assert.match(wsRs, /StatusCode::FORBIDDEN, "forbidden origin\\n"/, 'Origin 拒绝必须返回 HTTP 403');
+assert.ok(docs.includes('403') && docs.includes('forbidden origin') && docs.includes('Origin') && docs.includes('listen_http'), '文档需说明可信 Origin 白名单与 uhttpd 端口规则');
+
 console.log('外部 WebSocket RPC 配置/协议/文档契约检查通过');
