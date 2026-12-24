@@ -150,4 +150,10 @@ assert.ok(wsRs.includes('params\n        .get("push")') || wsRs.includes('params
 assert.ok(docs.includes('"temperature_c"') && docs.includes('"band_label"') && docs.includes('"clients"'), '文档需说明 healthz 模组摘要字段');
 assert.ok(docs.includes('?push=0') && docs.includes('unsubscribe') && docs.includes('HEARTBEAT_TIMEOUT'), '文档需说明 push 开关、订阅方法与心跳超时');
 
+// 8) CSWSH / Origin 防护契约（握手 Origin 校验与文档同步）
+assert.match(wsRs, /fn origin_allowed\(origin: Option<&str>, host: Option<&str>\) -> bool/, '必须提供 origin_allowed 判定');
+assert.match(wsRs, /if !origin_allowed\(origin, host_hdr\)/, 'ws_handler 必须执行 Origin 校验');
+assert.match(wsRs, /StatusCode::FORBIDDEN, "forbidden origin\\n"/, 'Origin 拒绝必须返回 HTTP 403');
+assert.ok(docs.includes('403') && docs.includes('forbidden origin') && docs.includes('Origin'), '文档需说明 Origin 403 规则');
+
 console.log('外部 WebSocket RPC 配置/协议/文档契约检查通过');

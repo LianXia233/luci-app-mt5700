@@ -27,6 +27,9 @@
 //! - 认证：使用外部 WebSocket 独立的 UCI `websocket_auth_key`（不与后端 ubus
 //!   对象认证 `ubus_auth_key` 共用）；握手支持 `?token=` 或
 //!   `Authorization: Bearer`；留空（默认）表示不校验，`lan` 监听启动时告警。
+//! - CSWSH 防护：浏览器握手必带 `Origin` 头，须满足同源回环或同源 IP 字面量规则
+//!   （拒绝 `null`、跨站域名与 DNS 重绑定域名，HTTP `403`）；无 `Origin` 的非浏览器
+//!   客户端（Node `ws` / Python `websockets` 等）不受此检查影响。
 //!
 //! # 帧格式（固定头 + 载荷）
 //!
@@ -667,6 +670,84 @@ fn token_allowed(expected: &str, provided: Option<&str>) -> bool {
     }
 }
 
+/// 从 `Origin`（`scheme://authority`）或 `Host` 头里提取主机名（去掉端口与 IPv6 方括号）。
+///
+/// 返回 `(scheme, host)`；`Host` 头无 scheme 时 `scheme` 为 `None`。拒绝 userinfo（`@`）、
+/// 非法端口与非 http/https 来源，避免畸形 authority 混淆比较结果。
+fn authority_host_port(authority: &str) -> Option<String> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let inner = &rest[..close];
+        let after = &rest[close + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        inner.to_string()
+    } else if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        h.to_string()
+    } else {
+        authority.to_string()
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
+fn origin_host(origin: &str) -> Option<String> {
+    let (scheme, rest) = origin.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    // Origin 规范不含 path；一旦出现路径段，截掉再取 authority。
+    let authority = rest.split('/').next().unwrap_or("");
+    authority_host_port(authority)
+}
+
+fn host_header_host(host: &str) -> Option<String> {
+    authority_host_port(host.trim())
+}
+
+/// 归一化可接受的主机标识：仅允许 `localhost` 或 IP 字面量（拒绝任意域名以防 DNS 重绑定），
+/// 并把回环地址（`localhost` / `127.x` / `::1`）归一到 `127.0.0.1` 便于等价比较。
+fn canonical_loopback_or_ip(host: &str) -> Option<String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some("127.0.0.1".to_string());
+    }
+    match host.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(v4) if v4.is_loopback() => Some("127.0.0.1".to_string()),
+        std::net::IpAddr::V6(v6) if v6.is_loopback() => Some("127.0.0.1".to_string()),
+        ip => Some(ip.to_string()),
+    }
+}
+
+/// 浏览器 WebSocket 无法自定义 `Authorization` 头，CSWSH 防线放在 `Origin` 上：
+/// - 无 `Origin`：非浏览器客户端（Node `ws`、tungstenite、curl 等），放行；
+/// - 有 `Origin`：必须是 `http(s)://` 的 `localhost` 或 IP 字面量（拒绝 `Origin: null` 与
+///   任意域名重绑定），且归一化后与 `Host` 头的主机一致。不同源网站页面（如 `evil.example`）
+///   即使能路由到 `127.0.0.1:6767` 也会被 403 拦截；同源局域网面板（Origin 与 Host 同为
+///   路由器 IP）不受影响。
+fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let Some(oh) = origin_host(origin).and_then(|h| canonical_loopback_or_ip(&h)) else { return false };
+    let Some(hh) = host
+        .and_then(host_header_host)
+        .and_then(|h| canonical_loopback_or_ip(&h))
+    else {
+        return false;
+    };
+    oh == hh
+}
+
 struct ClientGuard(Arc<AtomicUsize>);
 
 impl Drop for ClientGuard {
@@ -681,6 +762,13 @@ async fn ws_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let origin = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok());
+    let host_hdr = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok());
+    if !origin_allowed(origin, host_hdr) {
+        // 日志只输出是否携带 Origin，不回显外部传入的完整头值。
+        tracing::warn!(target: "mt5700d::ws_rpc", "WebSocket 握手被拒绝：跨站 Origin 不被允许");
+        return (StatusCode::FORBIDDEN, "forbidden origin\n").into_response();
+    }
     let token = extract_token(&params, &headers);
     if !token_allowed(&state.auth_key, token.as_deref()) {
         tracing::warn!(target: "mt5700d::ws_rpc", "WebSocket 握手被拒绝：认证令牌无效");
@@ -1721,6 +1809,33 @@ mod tests {
     }
 
     #[test]
+    fn origin_guard_blocks_cswsh_and_dns_rebinding_but_allows_local_panels() {
+        // 非浏览器客户端（无 Origin）保持兼容
+        assert!(origin_allowed(None, Some("127.0.0.1:6767")));
+        // 同源局域网面板（Origin 端口与 WS 端口不同属正常）放行
+        assert!(origin_allowed(Some("http://192.168.1.1:8080"), Some("192.168.1.1:6767")));
+        assert!(origin_allowed(Some("https://192.168.1.1"), Some("192.168.1.1:6767")));
+        assert!(origin_allowed(Some("http://localhost:3000"), Some("127.0.0.1:6767")));
+        assert!(origin_allowed(Some("http://127.0.0.1:8080"), Some("[::1]:6767")));
+        assert!(origin_allowed(Some("http://[::1]:8080"), Some("[::1]:6767")));
+        assert!(origin_allowed(Some("http://[::1]:8080"), Some("localhost:6767")));
+        // 跨站网页、Origin: null、DNS 重绑定域名一律拒绝
+        assert!(!origin_allowed(Some("https://evil.example"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("https://evil.example"), Some("192.168.1.1:6767")));
+        assert!(!origin_allowed(Some("null"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("Origin: null"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("file://"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("ftp://127.0.0.1"), Some("127.0.0.1:6767")));
+        // DNS 重绑定：Host 与 Origin 同为攻击者域名时也不能放行
+        assert!(!origin_allowed(Some("http://evil.example:6767"), Some("evil.example:6767")));
+        // 不同 IP 字面量 / 非回环端口非法 / 缺 Host 时带 Origin 也拒绝
+        assert!(!origin_allowed(Some("http://192.168.1.2"), Some("192.168.1.1:6767")));
+        assert!(!origin_allowed(Some("http://127.0.0.1:bad"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("http://user@127.0.0.1"), Some("127.0.0.1:6767")));
+        assert!(!origin_allowed(Some("http://127.0.0.1"), None));
+    }
+
+    #[test]
     fn auth_token_accepts_query_or_bearer_and_rejects_mismatch() {
         let mut params = HashMap::new();
         params.insert("token".to_string(), "secret".to_string());
@@ -2115,6 +2230,48 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
             .await
             .expect("websocket_auth_key 为空时应允许匿名连接");
+        let snapshot = Frame::decode(read_binary(&mut ws).await).unwrap();
+        assert_eq!(snapshot.msg_type, MSG_SNAPSHOT);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_server_rejects_cross_site_origin_and_allows_loopback_origin() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mock = MockHandler::new();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        // 即便 websocket_auth_key 为空（匿名模式），CSWSH 也应被 Origin 拦截
+        let server = WsRpcServer::start(mock, test_cfg(0, ""), shutdown_rx)
+            .await
+            .expect("服务应绑定成功");
+        let addr = server.local_addr();
+
+        let mut evil = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        evil.headers_mut().insert("Origin", "https://evil.example".parse().unwrap());
+        match tokio_tungstenite::connect_async(evil).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+            Err(e) => panic!("跨站 Origin 预期 HTTP 403，实际错误: {e:?}"),
+            Ok(_) => panic!("跨站 Origin 不应握手成功"),
+        }
+
+        let mut rebinding = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        rebinding.headers_mut().insert("Origin", format!("http://evil.example:{}", addr.port()).parse().unwrap());
+        rebinding.headers_mut().insert("Host", format!("evil.example:{}", addr.port()).parse().unwrap());
+        match tokio_tungstenite::connect_async(rebinding).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+            Err(e) => panic!("重绑定预期 HTTP 403，实际错误: {e:?}"),
+            Ok(_) => panic!("DNS 重绑定域名不应握手成功"),
+        }
+
+        let mut good = format!("ws://{addr}{WS_PATH}").into_client_request().unwrap();
+        good.headers_mut().insert("Origin", "http://localhost:8080".parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(good)
+            .await
+            .expect("本机回环面板 Origin 应放行");
         let snapshot = Frame::decode(read_binary(&mut ws).await).unwrap();
         assert_eq!(snapshot.msg_type, MSG_SNAPSHOT);
         server.shutdown().await;
