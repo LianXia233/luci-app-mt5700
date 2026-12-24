@@ -47,7 +47,7 @@
 - 协议为**明文 WebSocket（`ws://`）**，不提供服务端 TLS；请仅在本机或可信局域网启用，不要把端口映射到公网。若需跨不可信网络访问，应在前面自行架设带 TLS 的反向代理并注意配置 `Authorization` 头透传。
 - 默认 `local` 仅绑定 `127.0.0.1`，不经过路由器防火墙入站链；`lan` 绑定 `0.0.0.0`，能否从局域网访问还取决于 OpenWrt 防火墙区域策略（仓库不会为 `ws_rpc_port` 自动放行 WAN/防火墙端口）。
 - `websocket_auth_key` 非空时握手必须携带匹配令牌；为空时不校验任何令牌（即使客户端带了错误 token 也放行），并在 `lan` 监听启动时输出 `warn` 告警。该令牌与 `ubus_auth_key` 完全独立。
-- **CSWSH（跨站 WebSocket 劫持）防护**：握手若携带 `Origin` 头，必须通过同源回环/同源 IP 字面量校验（见 §3.1），不通过返回 HTTP `403`（在令牌校验与连接数占用之前）。因此即便 `websocket_auth_key` 留空，恶意网页或 DNS 重绑定域名也无法借浏览器跨站连入执行 `at`/`sms` 等调用；不发送 `Origin` 的非浏览器客户端不受影响。
+- **CSWSH（跨站 WebSocket 劫持）防护**：握手若携带 `Origin` 头，必须命中可信来源白名单（同主机 + 同源端口或 uhttpd LuCI 监听端口，见 §3.1），不通过返回 HTTP `403`（在令牌校验与连接数占用之前）。因此即便 `websocket_auth_key` 留空，外部恶意网页、DNS 重绑定域名或同 IP 其它非 LuCI 端口上的网页也无法借浏览器跨源连入执行 `at`/`sms` 等调用；不发送 `Origin` 的非浏览器客户端不受影响。
 - 令牌比较先检查长度、再逐字节异或累积比较（不提前按首字符差异返回）；日志不会输出令牌内容或带 `token` 查询参数的完整 URL，鉴权失败日志只记录固定的「WebSocket 握手被拒绝：认证令牌无效」，Origin 拦截日志不回显外部传入头值。
 
 ---
@@ -58,7 +58,7 @@
 
 | 端点 | 方法 | 说明 |
 | :--- | :--- | :--- |
-| `/ws` | `GET`（WebSocket Upgrade） | 主 RPC 与状态同步通道。支持查询参数 `token`（鉴权令牌，优先级高于 `Bearer` 头）与 `push`（`0`/`false`/`off`/`no`，不区分大小写与首尾空白，表示初始关闭状态推送的纯 RPC 模式，其余值或缺省为开启推送）。携带 `Origin` 头时须通过同源回环/同源 IP 校验（否则返回 HTTP `403`，见 §3.1）。缺少 Upgrade 等必要握手头时由 axum 提取器拒绝（非 101 响应）；请求其他未注册路径或 `/ws/` 返回 HTTP `404` |
+| `/ws` | `GET`（WebSocket Upgrade） | 主 RPC 与状态同步通道。支持查询参数 `token`（鉴权令牌，优先级高于 `Bearer` 头）与 `push`（`0`/`false`/`off`/`no`，不区分大小写与首尾空白，表示初始关闭状态推送的纯 RPC 模式，其余值或缺省为开启推送）。携带 `Origin` 头时须通过可信来源白名单校验（否则返回 HTTP `403`，见 §3.1）。缺少 Upgrade 等必要握手头时由 axum 提取器拒绝（非 101 响应）；请求其他未注册路径或 `/ws/` 返回 HTTP `404` |
 | `/healthz` | `GET` | 健康检查与模组只读摘要：返回 `200 OK`、`content-type: application/json; charset=utf-8`，JSON 含 `ok`/`service`/`protocol`/`rev`/`clients`/`modem`（详见 §2.2）。**无需鉴权**，不占用 32 个 WS 连接名额，也不下发同步 AT |
 
 连接地址示例：
@@ -186,12 +186,21 @@ ws://127.0.0.1:6767/ws?push=0                 # 纯 RPC 模式：不主动发 SN
 令牌检查**之前**先检查 `Origin` 与 `Host` 头（不通过返回 HTTP `403 Forbidden`，响应体 `forbidden origin\n`，不升级 WS、不占连接名额、不读取 token）：
 
 - **请求不带 `Origin` 头**：放行（Node `ws`、Python `websockets`、tungstenite 等非浏览器客户端默认不发 `Origin`）。
-- **请求带 `Origin` 头**（浏览器 `new WebSocket()` 必带）：必须同时满足：
+- **请求带 `Origin` 头**（浏览器 `new WebSocket()` 必带）：必须**全部满足**以下规则（`OriginPolicy`）：
   1. 形如 `http://` 或 `https://`（不区分大小写）；`Origin: null`（本地文件 / 沙箱 iframe）、`file://`、`ftp://` 等均拒绝；
-  2. Origin 的主机部分（去端口、IPv6 去 `[]`、拒绝含 `@` 的 userinfo 与非纯数字端口）是 **`localhost` 或 IP 字面量**——任意域名（包括解析到 `127.0.0.1` 的域名）一律拒绝，防 DNS 重绑定；
-  3. 请求 `Host` 头的主机部分同样通过第 2 条校验，且与 Origin 主机归一化后相等：`localhost` 与 `127.x.x.x` / `[::1]` 归一为回环 `127.0.0.1`，其它 IP 按规范字符串比较（端口不参与比较，面板在 `8080`、WS 在 `6767` 不受影响）。
+  2. Origin 的主机部分（去端口、IPv6 去 `[]`、拒绝含 `@` 的 userinfo、非纯数字/为 0/超 `u16` 范围的端口）是 **`localhost` 或 IP 字面量**——任意域名（包括解析到 `127.0.0.1` 的域名）一律拒绝，防 DNS 重绑定；请求 `Host` 头的主机部分同样须通过本条，且与 Origin 主机归一化后相等（`localhost` 与 `127.x.x.x` / `[::1]` 等价归一为 `127.0.0.1`）；
+  3. 来源的 `scheme + port` 还须命中以下两个来源类别之一（端口默认补 `http:80` / `https:443`）：
+     - **同源（含反向代理同端口）**：Origin 的端口等于请求 `Host` 头的端口（`Host` 未显式写端口时取本 WS 实际监听端口）。例如面板/反代在 `https://192.168.1.1:8443`、代理到 `ws://127.0.0.1:6767` 且透传 `Host` 时，`Origin: https://192.168.1.1:8443` 与 `Host: 192.168.1.1:8443` 匹配放行；
+     - **LuCI Web 入口跨端口白名单**：`(scheme, port)` 命中启动时从 `uhttpd.main.listen_http`（对应 `http`）与 `uhttpd.main.listen_https`（对应 `https`）读取的监听端口列表，外加固定默认 `http:80` 与 `https:443`（读取失败或无配置时仍保证默认端口）。这保留了 LuCI 在 `80`/`443` 端口、WS 在 `6767` 端口的**预期端口差异**，同时要求 `http` 与 `https` 各自匹配自己的端口列表（不允许 `https://ip:80` 混用）。
 
-示例：面板在 `http://192.168.1.1:8080` 连 `ws://192.168.1.1:6767/ws` → 放行；任意网页 `https://evil.example` 连 `ws://127.0.0.1:6767/ws` 或 `ws://192.168.1.1:6767/ws` → `403`；`Origin: http://evil.example:6767` + `Host: evil.example:6767`（DNS 重绑定）→ `403`。
+  拒绝同 IP 其它端口/服务的跨源页面（例如 `http://127.0.0.1:3000` 本机开发服务页面或 `http://192.168.1.1:9999` 其它 Web 服务），即使其 IP 与 WS 相同也不会放行。
+
+示例（默认 uhttpd 端口、WS 端口 `6767`）：
+- LuCI `Origin: http://192.168.1.1`（80 端口）连 `ws://192.168.1.1:6767/ws` → **放行**；
+- 同源面板 `Origin: http://192.168.1.1:6767` 连 `ws://192.168.1.1:6767/ws` → **放行**；
+- 同机其它端口服务 `Origin: http://127.0.0.1:3000` 或 `Origin: http://192.168.1.1:9999` 连 WS → **`403`**；
+- 任意网页 `Origin: https://evil.example` 连 `ws://127.0.0.1:6767/ws` 或 `ws://192.168.1.1:6767/ws` → **`403`**；
+- `Origin: http://evil.example:6767` + `Host: evil.example:6767`（DNS 重绑定）→ **`403`**。
 
 以上鉴权只作用于 `/ws` 升级握手；`GET /healthz` 从不鉴权（不受 `websocket_auth_key` 影响），也不检查 32 个 WS 连接上限。
 
@@ -884,7 +893,7 @@ logread -e mt5700d
 | 现象 | 优先排查原因 |
 | :--- | :--- |
 | 连接返回 `401` | `websocket_auth_key` 已配置但客户端没带令牌、令牌不一致，或 URL 里多余/错误的 `?token=` 覆盖了正确的 `Authorization` 头 |
-| 连接返回 `403`（`forbidden origin`） | 请求携带了不被允许的浏览器 `Origin` 头：非 `http(s)`（含 `null`）、非 `localhost`/IP 字面量（域名或 DNS 重绑定），或与请求 `Host` 主机不一致；从网页脚本接入请把页面放在与 WS 同主机 IP 的同源入口下，非浏览器客户端请省略自定义 `Origin` 头 |
+| 连接返回 `403`（`forbidden origin`） | 请求携带了不在可信白名单的浏览器 `Origin` 头：非 `http(s)`（含 `null`）、域名/DNS 重绑定、与 `Host` 主机不一致，或虽同主机 IP 但既非同源端口、也不属于 uhttpd LuCI 监听端口（如 `127.0.0.1:3000`）；网页脚本请从 LuCI 页面或同源入口接入，非浏览器客户端省略自定义 `Origin` 头 |
 | 连接返回 `503` | 当前已有 32 个 WS 连接（含正在升级的连接）；v2.4.0 起超过 90 秒无任何入站帧（含 Pong）的静默连接会被自动回收，若仍频繁满员请检查是否有客户端绕过代理循环重连或持有 32 个空闲长连接 |
 | `/healthz` 的 `modem` 部分字段为 `null` | 模组未连接（看 `modem.connected`）、缓存尚未拉到首轮数据（无 WS 订阅时 `/healthz` 10s 节流激活缓存，冷态首次查询后可隔几秒再查），或该指标原始值为 `255`/`0` 频率/无效温度哨兵 |
 | 长时间不读写后 WS 被断开 | v2.4.0 起服务端有 90 秒静默超时：请确保客户端库自动回协议 `Pong`（`websockets`/tungstenite 默认支持），或定期收发业务 `ping` / 协议 Ping |
