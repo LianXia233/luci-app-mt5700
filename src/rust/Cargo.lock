@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "mt5700d"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
