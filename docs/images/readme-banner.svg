@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" fill="none" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0B1224"/>
+      <stop offset="0.52" stop-color="#1E3A8A"/>
+      <stop offset="1" stop-color="#0369A1"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="0" cy="0" r="1" gradientTransform="translate(900 120) rotate(90) scale(260 340)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38BDF8" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBlue" cx="0" cy="0" r="1" gradientTransform="translate(380 40) rotate(90) scale(200 360)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366F1" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="spark" x1="780" y1="200" x2="1110" y2="200" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#FFFFFF" fill-opacity="0.07"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="24" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="24" fill="url(#glowCyan)"/>
+  <rect width="1200" height="320" rx="24" fill="url(#glowBlue)"/>
+  <path d="M0 268C240 218 420 296 660 254C890 215 1030 244 1200 196V320H0V268Z" fill="#38BDF8" fill-opacity="0.07"/>
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="23.5" stroke="#FFFFFF" stroke-opacity="0.14"/>
+
+  <!-- Left typography -->
+  <rect x="64" y="40" width="332" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.1" stroke="#BAE6FD" stroke-opacity="0.35"/>
+  <circle cx="84" cy="57" r="4.5" fill="#38BDF8"/>
+  <text x="98" y="62.5" font-size="14" font-weight="700" letter-spacing="1.4" fill="#E0F2FE">OPENWRT · IMMORTALWRT · LuCI JS</text>
+
+  <text x="60" y="138" font-size="54" font-weight="800" fill="#FFFFFF" letter-spacing="-0.5">mt5700d · MT5700M</text>
+  <text x="64" y="180" font-size="26" font-weight="700" fill="#7DD3FC">MT5700M 5G 模组全功能控制中心</text>
+  <text x="64" y="212" font-size="16" font-weight="400" fill="#CBD5E1">12 个原生 LuCI 页面 ｜ 标准 / Deck 双前端单包 ｜ 数据真实可信</text>
+
+  <!-- Capsules -->
+  <g font-size="14.5" font-weight="600" fill="#F8FAFC">
+    <rect x="64" y="246" width="188" height="38" rx="19" fill="#0F172A" fill-opacity="0.38" stroke="#7DD3FC" stroke-opacity="0.3"/>
+    <circle cx="84" cy="265" r="4.5" fill="#38BDF8"/>
+    <text x="96" y="270.5">Rust + Tokio 守护</text>
+
+    <rect x="264" y="246" width="204" height="38" rx="19" fill="#0F172A" fill-opacity="0.38" stroke="#A5B4FC" stroke-opacity="0.3"/>
+    <circle cx="284" cy="265" r="4.5" fill="#818CF8"/>
+    <text x="296" y="270.5">v2.4.1 · GPL-3.0-only</text>
+
+    <rect x="480" y="246" width="158" height="38" rx="19" fill="#0F172A" fill-opacity="0.38" stroke="#6EE7B7" stroke-opacity="0.3"/>
+    <circle cx="500" cy="265" r="4.5" fill="#34D399"/>
+    <text x="512" y="270.5">自动拨号对账</text>
+  </g>
+
+  <!-- Right self-drawn signal arcs + mini dashboard motif -->
+  <g stroke="#7DD3FC" stroke-width="3.5" stroke-linecap="round" fill="none">
+    <path d="M902 24C918 8 942 8 958 24" stroke-opacity="0.4"/>
+    <path d="M912 36C924 25 936 25 948 36" stroke-opacity="0.7"/>
+    <path d="M923 47C927 43 933 43 937 47"/>
+  </g>
+
+  <rect x="736" y="62" width="404" height="212" rx="20" fill="#0F172A" fill-opacity="0.56" stroke="#BAE6FD" stroke-opacity="0.28"/>
+  <circle cx="764" cy="90" r="5" fill="#38BDF8"/>
+  <text x="778" y="95.5" font-size="15" font-weight="700" fill="#E0F2FE">mt5700d 射频与载波态势</text>
+  <rect x="1050" y="78" width="70" height="24" rx="12" fill="#0EA5E9" fill-opacity="0.22" stroke="#38BDF8" stroke-opacity="0.45"/>
+  <text x="1062" y="95" font-size="12" font-weight="700" fill="#7DD3FC">5G NR SA</text>
+
+  <!-- three mini metric cards -->
+  <g>
+    <rect x="756" y="114" width="114" height="58" rx="10" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="770" y="134" font-size="11.5" font-weight="600" fill="#93C5FD">RSRP 信号</text>
+    <rect x="770" y="146" width="78" height="6" rx="3" fill="#1E3A8A"/>
+    <rect x="770" y="146" width="62" height="6" rx="3" fill="#38BDF8"/>
+    <text x="770" y="165" font-size="11" fill="#CBD5E1">3GPP 真实读数</text>
+
+    <rect x="880" y="114" width="114" height="58" rx="10" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="894" y="134" font-size="11.5" font-weight="600" fill="#93C5FD">SINR 质量</text>
+    <rect x="894" y="146" width="78" height="6" rx="3" fill="#1E3A8A"/>
+    <rect x="894" y="146" width="70" height="6" rx="3" fill="#34D399"/>
+    <text x="894" y="165" font-size="11" fill="#CBD5E1">综合信号评分</text>
+
+    <rect x="1004" y="114" width="116" height="58" rx="10" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="1018" y="134" font-size="11.5" font-weight="600" fill="#93C5FD">CA 载波聚合</text>
+    <rect x="1018" y="146" width="78" height="6" rx="3" fill="#1E3A8A"/>
+    <rect x="1018" y="146" width="54" height="6" rx="3" fill="#818CF8"/>
+    <text x="1018" y="165" font-size="11" fill="#CBD5E1">频谱组合可视</text>
+  </g>
+
+  <!-- sparkline -->
+  <path d="M760 238L792 226L822 230L854 208L886 214L918 198L950 204L984 188L1016 194L1050 182L1116 192" stroke="url(#spark)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="984" cy="188" r="4" fill="#38BDF8" stroke="#0F172A" stroke-width="2"/>
+  <line x1="760" y1="250" x2="1116" y2="250" stroke="#FFFFFF" stroke-opacity="0.1" stroke-dasharray="4 4"/>
+</svg>

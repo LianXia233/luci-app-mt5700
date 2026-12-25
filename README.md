@@ -1,31 +1,24 @@
+<a id="top"></a>
+
 <div align="center">
 
-<img src="docs/images/mascot.png" alt="MT5700M 5G Mascot" width="108" height="108" style="border-radius: 50%; box-shadow: 0 4px 16px rgba(0,0,0,0.12); margin-bottom: 8px;" />
+<img src="docs/images/readme-banner.svg" alt="mt5700d · MT5700M 5G 模组管理" width="100%" />
 
 # mt5700d · MT5700M 5G 模组管理
 
-**适用于 OpenWrt / ImmortalWrt 平台的 MT5700M 5G 模组全功能控制中心与常驻守护套件**
+**<img src="docs/images/mascot.png" alt="" width="30" height="30" align="absmiddle" style="border-radius:50%;margin-right:6px;" /> 适用于 OpenWrt / ImmortalWrt 平台的 MT5700M 5G 模组全功能控制中心与常驻守护套件**
 
-[![Version](https://img.shields.io/badge/Version-v2.4.1-3b82f6?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md)
-[![OpenWrt CI](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/build-openwrt.yml?branch=main&label=Build%20OpenWrt&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/build-openwrt.yml)
-[![Static Checks](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/checks.yml?branch=main&label=Checks&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/checks.yml)
-[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
-
-[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.x-00C49F?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/)
-[![ImmortalWrt](https://img.shields.io/badge/ImmortalWrt-Compatible-f97316?style=flat-square)](https://immortalwrt.org/)
-[![Backend](https://img.shields.io/badge/Backend-Rust%20%7C%20Tokio-DEA584?style=flat-square&logo=rust&logoColor=white)](src/rust/)
-[![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8b5cf6?style=flat-square)](https://github.com/LianXia233/luci-app-mt5700/releases)
-
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9?style=flat-square&logo=googlechrome&logoColor=white)](https://lianxia233.github.io/luci-app-mt5700/)
-[![GitHub Stars](https://img.shields.io/github/stars/LianXia233/luci-app-mt5700?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700/stargazers)
-[![主仓库](https://img.shields.io/badge/主仓库-GitHub-181717?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700)
-[![镜像仓库](https://img.shields.io/badge/镜像仓库-CNB-2F54EB?style=flat-square)](https://cnb.cool/LianXia233/luci-app-mt5700)
+[![Version](https://img.shields.io/badge/Version-v2.4.1-3b82f6?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md) [![OpenWrt CI](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/build-openwrt.yml?branch=main&label=Build%20OpenWrt&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/build-openwrt.yml) [![Static Checks](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/checks.yml?branch=main&label=Checks&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/checks.yml) [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
+[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.x-00C49F?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/) [![ImmortalWrt](https://img.shields.io/badge/ImmortalWrt-Compatible-f97316?style=flat-square)](https://immortalwrt.org/) [![Backend](https://img.shields.io/badge/Backend-Rust%20%7C%20Tokio-DEA584?style=flat-square&logo=rust&logoColor=white)](src/rust/) [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8b5cf6?style=flat-square)](https://github.com/LianXia233/luci-app-mt5700/releases)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9?style=flat-square&logo=googlechrome&logoColor=white)](https://lianxia233.github.io/luci-app-mt5700/) [![GitHub Stars](https://img.shields.io/github/stars/LianXia233/luci-app-mt5700?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700/stargazers) [![主仓库](https://img.shields.io/badge/主仓库-GitHub-181717?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700) [![镜像仓库](https://img.shields.io/badge/镜像仓库-CNB-2F54EB?style=flat-square)](https://cnb.cool/LianXia233/luci-app-mt5700)
 
 <p align="center">
   <b>📦 单包融合交付</b>：集成 12 个原生 LuCI 现代化管理页面与高性能常驻后端 <code>/usr/bin/mt5700d</code><br>
   同一 Release 提供 <b>标准前端</b> 与 <b>Deck 前端</b> 两个自带同一后端的单包（二选一安装）<br>
   涵盖全自动 NDIS 拨号对账 · 真实射频打分看板 · 全网扫频 · 智能锁频 · 聊天式短信中心 · 交互式 AT 终端
 </p>
+
+[核心特性](#overview) · [界面预览](#screenshots) · [快速安装](#install) · [系统拓扑](#architecture) · [功能矩阵](#features) · [数据口径](#metrics) · [消息推送](#notify) · [UCI 配置](#uci) · [兼容性](#compat) · [测试门禁](#tests) · [FAQ](#faq) · [开源许可](#license-section)
 
 </div>
 
@@ -47,6 +40,8 @@
 
 ---
 
+<a id="overview"></a>
+
 ## 🌟 核心特性
 
 | 特性维度 | 说明 |
@@ -59,7 +54,22 @@
 | 🔔 **多通道多格式告警推送** | 支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**，具备富文本 Markdown 表格卡片、内嵌跳转键盘与底部菜单，内置信号突变与定时巡检防刷屏节流保护。 |
 | 🔌 **外部 WebSocket RPC（可选）** | 独立于 LuCI 内部 ubus 通道的外部接入服务（默认关闭）：配置页一键启用，默认仅监听 `127.0.0.1:6767`（可切换本机 / 局域网与自定义端口），提供 `axum` + 明文 WebSocket + 二进制状态同步帧（`Snapshot` / `Delta` / `rev`）与统一 RPC 方法分发；详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。 |
 
+### 📚 进阶文档与资源导航
+
+| 文档 / 资源 | 说明 |
+|:---|:---|
+| [在线交互预览站（GitHub Pages）](https://lianxia233.github.io/luci-app-mt5700/) | 仓库 `docs/index.html` 文档门户，支持在线查看功能演示与版本发布包下载入口 |
+| [短信功能使用手册](docs/sms-usage.md) | 短信界面操作指南、关闭短信副作用设置、常见提示处置与实机验收清单 |
+| [短信链路与 AT 协议参考](docs/sms-at-protocol.md) | 3GPP PDU 编解码细节、三条短信链路的 AT 序列、超时预算与真实报文核对 |
+| [外部 WebSocket RPC API](docs/ws-rpc-api.md) | 独立 `axum` WebSocket 服务配置、二进制状态同步帧（`Snapshot`/`Delta`/`rev`）与客户端接入示例 |
+| [双前端形态与页面清点](docs/dual-ui-mode-inventory.md) | 标准前端与 Deck 前端的路由、菜单及共享模块对照清单 |
+| [当前版本发布说明 v2.4.1](docs/release-notes/v2.4.1.md) | 最近一次正式版的安全加固、稳定性修复明细（更多版本见 `docs/release-notes/`） |
+| [维护规范 `AGENTS.md`](AGENTS.md) | 版本联动、样式缓存版本戳、署名保护、脱敏流程与 Rust/Tokio 后端不变量 |
+| [第三方声明 `THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) | 角色素材权利归属与逐文件指纹、Rust/Node 依赖许可证审计清单 |
+
 ---
+
+<a id="screenshots"></a>
 
 ## 📸 界面预览
 
@@ -104,6 +114,8 @@
 </details>
 
 ---
+
+<a id="install"></a>
 
 ## 🚀 快速安装与上手
 
@@ -186,7 +198,7 @@ ubus call service list '{"name":"mt5700d"}'
 
 进入 LuCI 侧边栏：标准前端为 **移动网络** → **5G 模组管理**（`/cgi-bin/luci/admin/modem/5g`）；Deck 前端为 **MT5700 控制台**（`/cgi-bin/luci/admin/mt5700deck`），即可开始使用。
 
-> **界面语言**：简体中文为源语言，随包提供 `luci-i18n-mt5700-zh-cn` 语言包。共享组件（页面标题、卡片、按钮、表单标签、空态、下拉选项）已统一经 `mt5700.js` 的 `tr()` 调用 LuCI `_()`；新增语言只需在 `po/<lang>/` 建同名 `.po`，无需改 12 个视图。`tests/i18n-test.js` 校验 po 集合、菜单标题与组件接入。
+> **界面语言**：简体中文为源语言，随包提供 `luci-i18n-mt5700-zh-cn` 语言包。共享组件（页面标题、卡片、按钮、表单标签、空态、下拉选项）已统一经 `mt5700.js` 的 `trText()` 调用 LuCI `_()`（函数名不缩写为 `tr`，避免被 `api.table` 内局部变量 `var tr` 遮蔽）；新增语言只需在 `po/<lang>/` 建同名 `.po`，无需改 12 个视图。`tests/i18n-test.js` 校验 po 集合、菜单标题与组件接入。
 
 <details>
 <summary><b>📦 架构选型流程图、报错排查与稳定串口绑定（点击展开）</b></summary>
@@ -246,6 +258,8 @@ service mt5700d restart
 </details>
 
 ---
+
+<a id="architecture"></a>
 
 ## 🏗️ 系统拓扑与数据链路
 
@@ -430,23 +444,25 @@ sequenceDiagram
 
 ---
 
+<a id="features"></a>
+
 ## 📊 功能矩阵 (12 大独立管理页面)
 
-插件所有视图源码位于 `htdocs/luci-static/resources/view/mt5700d/`，各页面能力明细如下：
+插件所有视图源码位于 `htdocs/luci-static/resources/view/mt5700d/`，下表路径均与 `root/usr/share/luci/menu.d/luci-app-mt5700.json` 中的实际注册项逐一核对，各页面能力明细如下：
 
-| 业务领域 | 页面名称 | 访问路径 | 核心能力说明 |
+| 业务领域 | 页面名称 | `menu.d` 路由路径 | 核心能力说明 |
 |:---|:---|:---|:---|
 | 📡 **射频与基站** | **网络状态** | `admin/modem/5g/status` | 4 联射频仪表盘（RSRP / RSRQ / SINR / 综合信号评分）；**实时双 Y 轴趋势图**（支持质量底色、图例开关、缺口断点）；载波聚合（CA）频谱图；芯片 12 路微热力矩阵；MCS 动态 I/Q 星座图；**内核级流量火花线与设备侧使用量累计**（重启不丢失、定时清零）；SIM 签约速率（`^DSAMBR`）与 QoS 等级（5QI / QCI，`+C5GQOSRDP`）；双栈地址与驻网制式。 |
-| | **网络设置** | `admin/modem/5g/network` | 5G / 4G 网络模式优先选择、SA / NSA 组网模式指定；APN 接入点分组配置（预设公众卡与物联网卡，精准剔除失效老 APN）。 |
+| | **网络设置** | `admin/modem/5g/settings` | 5G / 4G 网络模式优先选择、SA / NSA 组网模式指定；APN 接入点分组配置（预设公众卡与物联网卡，精准剔除失效老 APN）。 |
 | | **全网扫频** | `admin/modem/5g/scan` | 全频段或指定频段邻区基站快速扫描，物理层小区参数导出；扫频期间自动优雅暂离蜂窝数据并在完成后无缝复原。 |
 | | **定时锁频** | `admin/modem/5g/schedule` | 支持锁定指定频段（Band）、频点（EARFCN）与基站物理小区 ID（PCI）；支持按日间/夜间时间策略自动轮转执行。 |
 | 🌐 **数据与链路** | **拨号设置** | `admin/modem/5g/dial` | USB NDIS 拨号与转以太网口模式无缝切换；承载网络链路状态守护与自动对账。 |
-| | **模组设置** | `admin/modem/5g/modem` | 模组核心硬件元数据查询（sysfs 零 AT 识别 USB 协商速率）；SIM 卡槽切换、热插拔与 PIN 码管理；载波聚合 / DSS / VoNR 射频特性控制；软硬件复位重启与出厂重置。 |
-| | **模组升级** | `admin/modem/5g/firmware` | 模组新固件远程推送检测；本地固件升级包安全校验与刷写。 |
+| | **模组设置** | `admin/modem/5g/modem-settings` | 模组核心硬件元数据查询（sysfs 零 AT 识别 USB 协商速率）；SIM 卡槽切换、热插拔与 PIN 码管理；载波聚合 / DSS / VoNR 射频特性控制；软硬件复位重启与出厂重置。 |
+| | **模组升级** | `admin/modem/5g/upgrade` | 模组新固件远程推送检测；本地固件升级包安全校验与刷写。 |
 | 💬 **消息与运维** | **短信中心** | `admin/modem/5g/sms` | 支持 PDU / Text 短信收发与长短信自动合并分片；**聊天式 IM 会话界面**（双方头像、时间分隔、宽度随文收缩）；**发出记录本地 ChaCha20 加密归档**（路由闪存 2 MiB 循环配额，解决模组不写已发槽位的限制）；时间戳与 NTP 精确对齐；批量降序安全删除。 |
 | | **短信设置** | `admin/modem/5g/sms-settings` | 自定义短信中心号码（SMSC，写入回读强校验）；存储介质切换（ME 模组 FLASH / SM SIM 卡）；USSD 快捷查询（话费/流量代码）。 |
 | | **AT 调试终端** | `admin/modem/5g/terminal` | Web 原生交互式控制台，支持常用 AT 指令自动补全、历史回溯、原语调试与脱敏复制。 |
-| | **运行日志** | `admin/modem/5g/log` | 后端内存环形缓冲 + 插件自有日志文件 + 系统 syslog 三源统一入口；日志按 **21 个业务域细分**（AT 通道 / 主动上报 / 拨号承载 / 接口防火墙 / 信号射频 / SIM / 短信 / 通话 / 通知推送 / 扫频 / 锁频 / 模组升级 / 流量 / 时间，以及运行时 / 配置 / RPC / 串口 / 任务 / 存储 / 其他），**类别由后端定类**而非前端拿正则猜；模组业务痕迹不再刷 syslog，只落内存环形缓冲与插件文件（`/tmp/mt5700d/plugin.log`，有界裁剪），仅 `ERR` 破例外发以便 `logread` 直接看到硬故障；支持关键词过滤与一键筛选「错误+警告」；通知记录留痕与企业微信/QQ 告警流追踪。 |
+| | **运行日志** | `admin/modem/5g/logs` | 后端内存环形缓冲 + 插件自有日志文件 + 系统 syslog 三源统一入口；日志按 **21 个业务域细分**（AT 通道 / 主动上报 / 拨号承载 / 接口防火墙 / 信号射频 / SIM / 短信 / 通话 / 通知推送 / 扫频 / 锁频 / 模组升级 / 流量 / 时间，以及运行时 / 配置 / RPC / 串口 / 任务 / 存储 / 其他），**类别由后端定类**而非前端拿正则猜；模组业务痕迹不再刷 syslog，只落内存环形缓冲与插件文件（`/tmp/mt5700d/plugin.log`，有界裁剪），仅 `ERR` 破例外发以便 `logread` 直接看到硬故障；支持关键词过滤与一键筛选「错误+警告」；通知记录留痕与企业微信/QQ 告警流追踪。 |
 | | **服务配置** | `admin/modem/5g/config` | 常驻后端参数调优、串口绑定路径选择、自动拨号守护策略、退避重试阈值设置与自愈巡检总控。 |
 
 > 📖 **进阶文档**：
@@ -454,6 +470,8 @@ sequenceDiagram
 > - [短信链路协议与命令参考 (docs/sms-at-protocol.md)](docs/sms-at-protocol.md) —— 3GPP PDU 编解码、三条链路的 AT 命令序列、三层超时预算与实机报文核对。
 
 ---
+
+<a id="metrics"></a>
 
 ## 🎯 数据可信度与取数规范
 
@@ -502,6 +520,8 @@ DNS 下发同样按「USB 模组网口 + WAN 区域」自动反查承载接口�
 
 ---
 
+<a id="notify"></a>
+
 ## 🔔 事件通知与远程告警
 
 系统支持将模组硬件事件与链路状态实时外发至远程通道，支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**。
@@ -525,6 +545,8 @@ DNS 下发同样按「USB 模组网口 + WAN 区域」自动反查承载接口�
   2. **平台通道节流 (`qq_max_per_minute`)**：默认 10 条/分钟，超额消息进入滑动窗口排队发送，避免撞上 QQ 官方频控封禁。
 
 ---
+
+<a id="uci"></a>
 
 ## 🛠️ UCI 配置参考 (`/etc/config/mt5700d`)
 
@@ -573,6 +595,8 @@ config mt5700d 'config'
 
 ---
 
+<a id="compat"></a>
+
 ## 📋 OpenWrt 版本兼容性与架构支持
 
 | OpenWrt 版本 | 对应分支 | 包管理器 | 产物格式 | 支持状态 | 运行说明 |
@@ -589,6 +613,8 @@ config mt5700d 'config'
 - **`aarch64_generic`**：Arm SystemReady (armsr / armv8)、通用 64 位 ARM 路由及 iStoreOS。
 
 ---
+
+<a id="tests"></a>
 
 ## 🧪 本地测试与质量保证
 
@@ -611,6 +637,8 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 外部 WebSocket RPC 的配置/协议/文档契约由 `tests/ws-rpc-config-test.js` 与 `src/rust/src/ws_rpc.rs` 的单元测试、真实 axum WebSocket 集成测试共同覆盖；接口与帧格式详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
 
 ---
+
+<a id="faq"></a>
 
 ## ❓ 常见问题排错 (FAQ)
 
@@ -653,7 +681,7 @@ MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件�
 </details>
 
 <details>
-<summary><b>4. 为什么安装后 LuCI 里看不到菜单，手动输入地址也报错？</b></summary>
+<summary><b>5. 为什么安装后 LuCI 里看不到菜单，手动输入地址也报错？</b></summary>
 
 插件是纯 ucode：菜单由 `menu.d/*.json` 经 `dispatcher.uc` 渲染，RPC 由 `rpcd/ucode/mt5700.uc` 注册。宿主 LuCI 没有 ucode 运行时（仅 Lua 的旧版或二次定制固件），或 rpcd 未重载、菜单缓存未清，都会导致菜单不显示。
 
@@ -664,6 +692,8 @@ MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件�
 </details>
 
 ---
+
+<a id="license-section"></a>
 
 ## 📄 许可证与开源声明
 
@@ -715,6 +745,6 @@ SPDX-License-Identifier: GPL-3.0-only
 
 **LianXia233 · 开发与维护**
 
-[GitHub](https://github.com/LianXia233) · [项目仓库](https://github.com/LianXia233/luci-app-mt5700) · [提交 Issue](https://github.com/LianXia233/luci-app-mt5700/issues)
+[GitHub](https://github.com/LianXia233) · [项目仓库](https://github.com/LianXia233/luci-app-mt5700) · [提交 Issue](https://github.com/LianXia233/luci-app-mt5700/issues) · [返回顶部](#top)
 
 </div>
