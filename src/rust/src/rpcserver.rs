@@ -494,6 +494,9 @@ impl RpcServer {
                 let action = req.params.get("action").and_then(|v| v.as_str()).unwrap_or("");
                 self.handle_sms(&id, action, &req.params).await
             }
+            // 手动锁频原子事务：一次 RPC 内完成 CFUN=0 → 锁频 → CFUN=1 → 回读核验，
+            // 全程独占 AT 通道，失败强制回滚射频（Issue #68）。
+            "lock_freq" => self.handle_lock_freq(&id, &req.params).await,
             // 通知通道测试（LuCI「发送测试通知」按钮）：绕过事件链路直发一条测试消息。
             // channel 分两组语义：
             //   qq / wechat —— 只测**通道连通性**（固定文案，不走事件链路）；
@@ -873,6 +876,56 @@ impl RpcServer {
     }
 
     /// 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。
+    /// 手动锁频/解锁：一次 RPC 交一个语义化动作，由 [`crate::rf`] 在独占事务里跑完。
+    ///
+    /// 参数均为数据而非命令片段，不存在 AT 注入面；`type=3` 的 `<forbidFlag>`
+    /// 由 [`crate::rf::build_command`] 统一强制为 1，防止旧前端绕过规则。
+    async fn handle_lock_freq(&self, id: &serde_json::Value, params: &serde_json::Value) -> serde_json::Value {
+        let kind = params.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "lte" && kind != "nr" {
+            return serde_json::json!({ "id": id, "result": {
+                "success": false,
+                "failedAt": "校验参数",
+                "failedDetail": "kind 只能是 lte 或 nr",
+                "stepsDone": [],
+                "radioRecovered": false,
+                "registered": null,
+                "commands": []
+            }});
+        }
+        let get_i64 = |key: &str, default: i64| params.get(key).and_then(|v| v.as_i64()).unwrap_or(default);
+        let get_str = |key: &str| params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let toggle_airplane = params.get("toggle_airplane").and_then(|v| v.as_bool()).unwrap_or(true);
+        let step = match crate::rf::build_command(
+            kind,
+            get_i64("type", 0),
+            get_i64("mobility", 1),
+            &get_str("bands"),
+            &get_str("arfcns"),
+            &get_str("scs_types"),
+            &get_str("pcis"),
+        ) {
+            Some((command, action)) => crate::rf::LockStep { command, action },
+            None => {
+                let mut res = crate::rf::LockApplyResult::default();
+                res.fail("生成锁频命令", "频段为空或参数不合法，未下发任何 AT 命令");
+                return serde_json::json!({ "id": id, "result": res });
+            }
+        };
+        let res = crate::rf::apply_lock_transaction(
+            &self.ctx,
+            &self.client,
+            "manual.lock_freq",
+            &[step],
+            toggle_airplane,
+        ).await;
+        if res.success {
+            // 手动设置生效后暂不让当前时段的定时锁频覆盖回去。
+            self.sched.note_manual_lock().await;
+        }
+        serde_json::json!({ "id": id, "result": res })
+    }
+
     async fn handle_sms(
         &self,
         id: &serde_json::Value,
@@ -1277,8 +1330,16 @@ impl RpcServer {
         // 是同一个判断：字面 `\r`（业务路径与厂商形态）与真 CR（终端页手敲）都算。
         // 只报长度的那一半（`AT+CMGS=14`，两种分隔符都没有）仍走短超时，它只等提示符。
         let is_sms_submit = crate::atclient::is_single_shot_cmgs(&command);
+        // 终端页/旧前端手发的 CFUN 开关同样不能沿用 2 秒预算：
+        // 模组拉起射频时回话变慢，2 秒会误判失败并掩盖射频已关闭的事实。
+        let trimmed = command.trim();
+        let is_cfun_set = trimmed.eq_ignore_ascii_case("AT+CFUN=0")
+            || trimmed.eq_ignore_ascii_case("AT+CFUN=1")
+            || trimmed.eq_ignore_ascii_case("AT+CFUN=1,0");
         let cmd_timeout = if is_sms_submit {
             crate::atclient::SMS_SUBMIT_TIMEOUT
+        } else if is_cfun_set {
+            crate::rf::CFUN_SET_TIMEOUT
         } else {
             crate::atclient::COMMAND_TIMEOUT
         };

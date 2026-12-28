@@ -1007,6 +1007,41 @@ return {
 			}
 		},
 		/*
+		 * 手动锁频原子事务（Issue #68）。
+		 *
+		 * 前端不再逐条发 AT+CFUN=0 / AT^xxFREQLOCK / AT+CFUN=1：
+		 * 一次 RPC 交结构化参数，由后端在独占事务里跑完整序列，
+		 * 10s CFUN 预算 + 回读确认 + 失败强制回滚，且对 type=3 强制 forbidFlag=1。
+		 * 参数均为数据而非命令片段，杜绝 AT 注入。
+		 */
+		lock_freq: {
+			args: { kind: '', type: 0, mobility: 1, bands: '', arfcns: '', scs_types: '', pcis: '', toggle_airplane: true, _rid: '' },
+			call: function (req) {
+				let a = req.args;
+				let kind = getStr(a, 'kind');
+				if (kind != 'lte' && kind != 'nr') {
+					return { success: false, error: 'kind 只能是 lte 或 nr' };
+				}
+				let mob = int(getStr(a, 'mobility'));
+				if (mob == null || (mob != 0 && mob != 1)) mob = 1;
+				let params = {
+					kind: kind,
+					type: int(getStr(a, 'type')) || 0,
+					mobility: mob,
+					bands: getStr(a, 'bands') || '',
+					arfcns: getStr(a, 'arfcns') || '',
+					scs_types: getStr(a, 'scs_types') || '',
+					pcis: getStr(a, 'pcis') || '',
+					_rid: getStr(a, '_rid')
+				};
+				/* 省略时留给后端默认 true；显式 false 必须按原值透传 */
+				if (getStr(a, 'toggle_airplane') != null) {
+					params.toggle_airplane = getBool(a, 'toggle_airplane');
+				}
+				return rpcCall('lock_freq', params);
+			}
+		},
+		/*
 		 * 语义化短信接口。
 		 *
 		 * 为什么不继续用 `at` 透传一串 AT+CMGF/CSCA/CMGS：那些命令是**多步**的，

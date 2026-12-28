@@ -46,10 +46,14 @@ const MAX_INFLIGHT: usize = 32;
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const BATCH_TIMEOUT: Duration = Duration::from_secs(18);
 const SMS_TIMEOUT: Duration = Duration::from_secs(72);
+/// 手动锁频原子事务：最坏约 62s（CFUN 10s×2 + 锁频 5s + 恢复轮询 15s + 回读），
+/// 通道给 72s 让后端先出权威结论，与短信 power 动作同档。
+const LOCK_TIMEOUT: Duration = Duration::from_secs(72);
 
 fn call_timeout(method: &str) -> Duration {
     match method {
         "sms" => SMS_TIMEOUT,
+        "lock_freq" => LOCK_TIMEOUT,
         "batch" => BATCH_TIMEOUT,
         _ => RPC_TIMEOUT,
     }
@@ -424,6 +428,7 @@ mod tests {
         assert_eq!(call_timeout("at"), Duration::from_secs(15));
         assert_eq!(call_timeout("batch"), Duration::from_secs(18));
         assert_eq!(call_timeout("sms"), Duration::from_secs(72));
+        assert_eq!(call_timeout("lock_freq"), Duration::from_secs(72));
         assert_eq!(call_timeout("task_status"), Duration::from_secs(15));
     }
 

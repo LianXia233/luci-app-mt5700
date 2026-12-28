@@ -59,25 +59,9 @@ async fn persist_storage_uci(mem: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `AT+CFUN=1` 的应答预算。
-///
-/// 不能用默认的 2 秒：模组拉起射频、重新附着时这条命令的回话本身就会变慢，
-/// 实测（mock 注入 3 秒延迟）2 秒预算会让整串在 `AT+CFUN=1` 上判超时，
-/// 后面的 `IMSSWITCH`/`CSCA` 一条都发不出去，而射频已经被关闭着 —— 比不开更糟。
-pub const CFUN_SET_TIMEOUT: Duration = Duration::from_secs(10);
-/// `AT+CFUN=1` 之后确认「射频回来了、网也注册上了」的轮询上限。
-///
-/// 手册没给恢复时长，所以只能轮询而不能死等。上限压在 15 秒：加上前面各步，
-/// 整条 enable 序列最坏 ≈ 40 秒，仍在 `mt5700.uc` 给 power 动作的 70 秒以内，
-/// 不会出现「后端还在跑、前端已经报超时」的错配。
-pub const RF_RECOVER_BUDGET: Duration = Duration::from_secs(15);
-/// 射频恢复轮询的间隔（同时也是两次查询之间的天然喘息）。
-pub const RF_RECOVER_STEP: Duration = Duration::from_millis(1500);
-/// `AT+CFUN=0` 与 `AT+CFUN=1` 之间必须保持的间隔。
-///
-/// 手册 6.1.2：「cfun=0/1 生效至少大于 1s，建议 CFUN=0 与 CFUN=1 间隔至少大于 1s」。
-/// 取 1100ms 留一点余量 —— 原来只差 3ms，等于把约束写在悬崖边上。
-pub const CFUN_SWITCH_GAP: Duration = Duration::from_millis(1100);
+/// 射频开关预算与间隔统一由 [`crate::rf`] 定义，短信/手动锁频/定时锁频共用一套口径。
+/// 这里的 `pub use` 保留既有调用点与测试的引用路径，避免两套常量分叉。
+pub use crate::rf::{CFUN_SET_TIMEOUT, CFUN_SWITCH_GAP, RF_RECOVER_BUDGET, RF_RECOVER_STEP};
 /// `AT+CPMS=` 切完存储区到 `AT+CMGD=1,4` 之间的等待。
 ///
 /// 手册 8.1 没说切换何时生效，只说删除作用在 `<mem1>` 上（8.6.2）。厂商 WebUI 的
@@ -1633,52 +1617,7 @@ fn parse_ceus_state(text: &str) -> Option<u8> {
     None
 }
 
-/// `AT+CFUN?` 应答 → 射频功能状态（无法判定为 None）。
-fn parse_cfun_state(text: &str) -> Option<u8> {
-    for line in text.replace('\r', "").lines() {
-        let line = line.trim();
-        let Some(payload) = line.strip_prefix("+CFUN:") else {
-            continue;
-        };
-        let first = payload.split(',').next()?.trim().trim_matches('"');
-        return first.parse::<u8>().ok();
-    }
-    None
-}
-
-/// `AT+CEREG?` 应答 → 是否已注册（1=本地、5=漫游）。
-///
-/// 返回 None 表示「答不上来 / 看不懂」，调用方据此**不再等注册**，
-/// 而不是当成未注册死等到超时上限。
-fn parse_reg_state(text: &str) -> Option<bool> {
-    for line in text.replace('\r', "").lines() {
-        let line = line.trim();
-        let Some(payload) = line.strip_prefix("+CEREG:") else {
-            continue;
-        };
-        // 两种形态（3GPP TS 27.007）：
-        //   查询回读  `+CEREG: <n>,<stat>`                  → <stat> 在第二位
-        //   主动上报  `+CEREG: <stat>[,<tac>,<ci>,<AcT>]`   → <stat> 在第一位，后面是带引号的 TAC/CI
-        // 用「第二位是不是引号串」区分两者，比数字段数可靠。
-        let second_quoted = payload
-            .split(',')
-            .nth(1)
-            .map(|f| f.trim().starts_with('"'))
-            .unwrap_or(false);
-        let fields: Vec<&str> = payload.split(',').map(|f| f.trim().trim_matches('"')).collect();
-        let stat = if second_quoted {
-            fields.first()
-        } else {
-            fields.get(1).or_else(|| fields.first())
-        }?;
-        return match *stat {
-            "1" | "5" => Some(true),
-            "0" | "2" | "3" | "4" | "8" => Some(false),
-            _ => None,
-        };
-    }
-    None
-}
+pub use crate::rf::{parse_cfun_state, parse_reg_state};
 
 /// 是否需要为了应用 CEUS 而重启射频。
 ///
@@ -1771,27 +1710,7 @@ fn first_line_capped(text: &str) -> String {
     line.to_string()
 }
 
-/// 压缩成一句给人看的失败原因。
-///
-/// 优先挑**模组给出的错误行**（`+CMS ERROR: 500` 之类）而不是最后一行：
-/// 应答里往往既有错误码又有别的行，取最后一行会把真正的错误码丢掉，
-/// 用户看到的就只剩一句没有信息量的「失败」。
-fn compact_detail(detail: &str) -> String {
-    let line = detail
-        .lines()
-        .map(|l| l.trim())
-        .find(|l| l.starts_with("+CMS ERROR:") || l.starts_with("+CME ERROR:") || *l == "ERROR")
-        .or_else(|| detail.lines().last())
-        .unwrap_or(detail)
-        .trim();
-    if line.is_empty() {
-        "(无应答)".into()
-    } else if line.chars().count() > 120 {
-        format!("{}…", line.chars().take(120).collect::<String>())
-    } else {
-        line.to_string()
-    }
-}
+pub use crate::rf::compact_detail;
 
 fn is_memory_full_detail(detail: &str) -> bool {
     detail.contains("MEMORY FULL") || detail.contains("+CMS ERROR: 322") || detail.contains("^SMMEMFULL")

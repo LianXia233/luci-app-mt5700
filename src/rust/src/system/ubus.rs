@@ -54,6 +54,18 @@ pub const SERVICE_OBJECT: &str = "mt5700d";
 pub const RPC_METHODS: &[(&str, &[(&str, ::ubus::BlobMsgType)])] = &[
     ("at", &[("cmd", ::ubus::BlobMsgType::STRING), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
     ("batch", &[("cmds", ::ubus::BlobMsgType::ARRAY), ("_rid", ::ubus::BlobMsgType::STRING), ("auth_key", ::ubus::BlobMsgType::STRING)]),
+    ("lock_freq", &[
+        ("kind", ::ubus::BlobMsgType::STRING),
+        ("type", ::ubus::BlobMsgType::INT32),
+        ("mobility", ::ubus::BlobMsgType::INT32),
+        ("bands", ::ubus::BlobMsgType::STRING),
+        ("arfcns", ::ubus::BlobMsgType::STRING),
+        ("scs_types", ::ubus::BlobMsgType::STRING),
+        ("pcis", ::ubus::BlobMsgType::STRING),
+        ("toggle_airplane", ::ubus::BlobMsgType::BOOL),
+        ("_rid", ::ubus::BlobMsgType::STRING),
+        ("auth_key", ::ubus::BlobMsgType::STRING),
+    ]),
     ("sms", &[
         ("action", ::ubus::BlobMsgType::STRING),
         ("destination", ::ubus::BlobMsgType::STRING),

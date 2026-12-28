@@ -26,6 +26,7 @@ mod pdu;
 mod qqbind;
 mod qqpush;
 mod qqqr;
+mod rf;
 mod ringlog;
 mod rpcserver;
 mod schedconfig;
