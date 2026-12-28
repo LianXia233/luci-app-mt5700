@@ -2190,6 +2190,7 @@ mod tests {
                         Reply::Lines(v) => Reply::Lines(v.clone()),
                         Reply::Prompt => Reply::Prompt,
                         Reply::Silent => Reply::Silent,
+                        Reply::Delayed(d, v) => Reply::Delayed(*d, v.clone()),
                     };
                 }
             }

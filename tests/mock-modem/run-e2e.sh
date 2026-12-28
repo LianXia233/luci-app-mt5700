@@ -120,6 +120,13 @@ echo "==> 3/4 运行 RPC 端到端测试"
 E2E_RC=0
 node e2e-test.js "$RPC_PORT" test-key-123 || E2E_RC=$?
 
+# 进程级退出射频恢复回归（独立端口隔离运行）：验证 SIGTERM 落在 CFUN=0 窗口时
+# 后端退出前完成回滚，不把模组留在飞行模式（PR #69 复审 P1-1）。
+if [ "$E2E_RC" -eq 0 ]; then
+	echo "==> 3b/4 SIGTERM 窗口射频恢复测试"
+	node shutdown-rf-test.js "$RUST_BIN" test-key-123 || E2E_RC=$?
+fi
+
 echo "==> 4/4 清理"
 cleanup
 trap - EXIT INT TERM

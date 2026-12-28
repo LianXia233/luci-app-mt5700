@@ -119,6 +119,50 @@ try {
 		/let \(_recover_tx, recover_ctx\) = tokio::sync::watch::channel\(false\);[\s\S]*?timing\.restore_cfun_timeout/.test(rfRs));
 	check('锁频未确认恢复时强制进入 restore_radio，而非只看 failed 标志',
 		/if !out\.radio_recovered \{\s*restore_radio\(client, &tx, &mut out, timing\)\.await;\s*\}/.test(rfRs));
+
+	/* PR #69 后续审查回归门禁：以下契约被改回视为回归 */
+	const atClientRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'atclient.rs'), 'utf8');
+	const mainRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'main.rs'), 'utf8');
+	const scheduleRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'schedule.rs'), 'utf8');
+	const rpcServerRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'rpcserver.rs'), 'utf8');
+	const initd = fs.readFileSync(path.join(root, 'root', 'etc', 'init.d', 'mt5700d'), 'utf8');
+	const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+
+	check('P1-1：退出前等待活动射频事务屏障接入 main.rs 与 AtClient::run',
+		mainRs.indexOf('rf::wait_active_transactions(') >= 0
+			&& atClientRs.indexOf('crate::rf::wait_active_transactions(') >= 0);
+	check('P1-1：init.d 显式配置 procd term_timeout >= 20s（防 SIGKILL 打断回滚）',
+		(function () {
+			const m = /procd_set_param\s+term_timeout\s+(\d+)/.exec(initd);
+			return !!m && parseInt(m[1], 10) >= 20000;
+		})());
+	check('P1-2：failed=true 时跳过 wait_for_rf 直接回滚',
+		/if !failed \{\s*let \(cfun_back, reg\) = wait_for_rf\(/.test(rfRs));
+	check('P2-3：step 与 query_cfun_state 使用外层硬墙钟 timeout 防前导开销顶穿预算',
+		rfRs.indexOf('tokio::time::timeout(timeout, client.run_in_transaction(ctx, tx, command, reply_budget))') >= 0
+			&& rfRs.indexOf('tokio::time::timeout(t, client.run_in_transaction(ctx, tx, "AT+CFUN?", t))') >= 0);
+	check('Codex P2：restore_radio 的 CFUN=1 保留完整 restore_cfun_timeout 应答窗口，外层墙钟另受保留预算约束',
+		/let Some\(reply_t\) = budget\.timeout\(timing\.restore_cfun_timeout\)[\s\S]*?reply_t\.saturating_add\(STEP_PRELUDE_BUDGET\)\.min\(remaining_until\(deadline\)\)[\s\S]*?step\(&recover_ctx, client, tx, "AT\+CFUN=1", reply_t, wall_t\)/.test(rfRs));
+	check('P2-4：bands/arfcns/pcis/scs 均经 is_digits 纯数字校验',
+		rfRs.indexOf('fn is_digits(') >= 0
+			&& rfRs.indexOf('!band_list.iter().all(|b| is_digits(b))') >= 0
+			&& rfRs.indexOf('!pci_list.iter().all(|p| is_digits(p))') >= 0
+			&& rfRs.indexOf('!scs.iter().all(|s| is_digits(s))') >= 0);
+	check('P2-5 + P3：区分 CFUN 读不到(None)与读到 0，注册解析支持 C5GREG 且回退不误终止',
+		rfRs.indexOf('cfun_back: Option<bool>') >= 0 && rfRs.indexOf('+C5GREG:') >= 0);
+	check('P2-6：note_reconnect 清除 manual_lock',
+		/async fn note_reconnect[\s\S]*?s\.manual_lock = false;/.test(scheduleRs));
+	check('P3：handle_sms 紧邻自身文档注释（短信业务入口），不挂到 handle_lock_freq',
+		/\/\/\/ 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。\s*async fn handle_sms\(/.test(rpcServerRs)
+			&& !/\/\/\/ 短信业务入口[\s\S]{0,300}async fn handle_lock_freq/.test(rpcServerRs));
+	check('P3：CHANGELOG 设未发版小节，2026-12-28 锁频条目不再挂在已发布 v2.4.1 小节下',
+		(function () {
+			const unreleasedIdx = changelog.indexOf('## 🚧 未发版');
+			const v241Idx = changelog.indexOf('## 🛡️ v2.4.1');
+			return unreleasedIdx >= 0 && v241Idx > unreleasedIdx
+				&& changelog.slice(unreleasedIdx, v241Idx).indexOf('锁频无法注网修复（Issue #68') >= 0
+				&& changelog.slice(v241Idx).indexOf('2026-12-28') < 0;
+		})());
 } catch (e) {
 	failed++;
 	console.log('FAIL  加载/断言异常: ' + (e && e.stack ? e.stack : e));

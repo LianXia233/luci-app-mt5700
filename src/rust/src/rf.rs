@@ -24,7 +24,7 @@ use crate::log_warn;
 use crate::schedconfig::{lte_band_arfcn, nr_band_arfcn};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// `AT+CFUN=1` 的应答预算。
@@ -60,6 +60,54 @@ pub const LOCK_RECOVER_RESERVE: Duration = Duration::from_secs(13);
 const LOCK_RESTORE_CFUN_TIMEOUT: Duration = Duration::from_secs(5);
 /// 正常阶段单条命令的最小有效预算；剩余额度不足该值时不再下发注定超时的命令。
 const MIN_STEP_SLICE: Duration = Duration::from_millis(500);
+/// 单步前导开销预留：命令间隔 `COMMAND_GAP`(100ms) + 失步重同步（通常 150ms 静默窗，
+/// 持续输出时上限 `RESYNC_MAX_WAIT`=2s）。`exec_locked` 的应答计时从写完命令才开始，
+/// 预算切片若不扣掉这段前导，连续超时失步会顶穿单调截止时间。
+const STEP_PRELUDE_BUDGET: Duration = Duration::from_millis(2200);
+/// 进程退出 / AT 通道关闭前等待活动射频事务收尾的上限：覆盖恢复保留窗口 13s 并留 2s 余量。
+pub const RADIO_QUIESCE_WAIT: Duration = Duration::from_secs(15);
+
+/// 进行中的锁频/射频事务计数（watch 保存最新计数，无遗失唤醒）。
+fn rf_active_tx() -> &'static tokio::sync::watch::Sender<usize> {
+    static TX: OnceLock<tokio::sync::watch::Sender<usize>> = OnceLock::new();
+    TX.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+/// 在事务任务生命周期内持有计数；任务真正跑完（含外层 detach 后自行回滚完）才释放。
+struct ActiveTxGuard;
+
+impl ActiveTxGuard {
+    fn new() -> Self {
+        rf_active_tx().send_modify(|n| *n += 1);
+        Self
+    }
+}
+
+impl Drop for ActiveTxGuard {
+    fn drop(&mut self) {
+        rf_active_tx().send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// 等待所有进行中的锁频/射频事务退出（上限 `max_wait`）；无活动事务立即返回。
+///
+/// 供两条退出路径调用，保证模组不会停在 `CFUN=0`：
+/// - `AtClient::run`：全局 `ctx` 关闭后、关闭 transport 前（否则回滚命令无串口可写）；
+/// - `main.rs`：5s 后台任务收尾后、进程退出 Tokio runtime 前（否则 runtime 直接杀掉任务）。
+pub async fn wait_active_transactions(max_wait: Duration) {
+    let mut rx = rf_active_tx().subscribe();
+    let wait_zero = async {
+        loop {
+            if *rx.borrow_and_update() == 0 {
+                break;
+            }
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(max_wait, wait_zero).await;
+}
 
 /// 一条锁频/解锁命令及其日志动作名。
 #[derive(Debug, Clone)]
@@ -102,14 +150,18 @@ pub fn parse_cfun_state(text: &str) -> Option<u8> {
     None
 }
 
-/// `AT+CEREG?` 应答 → 是否已注册（1=本地、5=漫游）。
+/// `AT+C5GREG?` / `AT+CEREG?` / `AT+CREG?` 应答 → 是否已注册（1=本地、5=漫游）。
 ///
-/// 返回 None 表示「答不上来 / 看不懂」，调用方据此**不再等注册**，
+/// 返回 None 表示「答不上来 / 看不懂」，调用方据此换用下一条注册查询，
 /// 而不是当成未注册死等到超时上限。
 pub fn parse_reg_state(text: &str) -> Option<bool> {
     for line in text.replace('\r', "").lines() {
         let line = line.trim();
-        let Some(payload) = line.strip_prefix("+CEREG:") else {
+        let Some(payload) = line
+            .strip_prefix("+C5GREG:")
+            .or_else(|| line.strip_prefix("+CEREG:"))
+            .or_else(|| line.strip_prefix("+CREG:"))
+        else {
             continue;
         };
         let second_quoted = payload
@@ -192,9 +244,26 @@ fn auto_detect_scs(bands: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// 严格数字项：非空且全部字符为 ASCII 数字。
+///
+/// 所有拼进 AT 命令的列表参数（bands / arfcns / pcis / scs）都必须先过这一关：
+/// `exec_locked` 只补尾部 CR、不过滤内容中的 `\r`，若放过非数字字符，含 `\r` 或引号的
+/// 参数就会拆出额外 AT 命令。纯数字校验后参数只是数据，不存在 AT 注入面。
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// 校验频段与频点是否匹配已知范围；表里没有的频段直接放行。
 fn validate_pairs(bands: &[String], arfcns: &[String], table: &HashMap<i64, (i64, i64)>, kind: &str) -> bool {
     for (i, band_s) in bands.iter().enumerate() {
+        if !is_digits(band_s) {
+            log_warn!("{} 锁频参数不是纯数字: 频段 {:?}", kind, band_s);
+            return false;
+        }
+        if !is_digits(&arfcns[i]) {
+            log_warn!("{} 锁频参数不是纯数字: 频点 {:?}", kind, arfcns[i]);
+            return false;
+        }
         let band: i64 = match band_s.parse() {
             Ok(b) => b,
             Err(_) => {
@@ -258,10 +327,16 @@ pub fn build_command(
     let num = band_list.len();
     let bands_q = format!("\"{}\"", band_list.join(","));
     match type_ {
-        3 => Some((
-            format!("{cmd}=3,{flag},{num},{bands_q}"),
-            format!("{label}锁频段(类型3)"),
-        )),
+        3 => {
+            if !band_list.iter().all(|b| is_digits(b)) {
+                log_warn!("{label} 锁 Band：频段含非数字字符，改为解锁");
+                return unlock();
+            }
+            Some((
+                format!("{cmd}=3,{flag},{num},{bands_q}"),
+                format!("{label}锁频段(类型3)"),
+            ))
+        }
         1 | 2 => {
             let arfcn_list = split_list(arfcns);
             if arfcn_list.len() != num {
@@ -285,6 +360,10 @@ pub fn build_command(
                     log_warn!("LTE 小区锁定：PCI 数量与频段不一致({}/{})，改为解锁", num, pci_list.len());
                     return unlock();
                 }
+                if !pci_list.iter().all(|p| is_digits(p)) {
+                    log_warn!("LTE 小区锁定：PCI 含非数字字符，改为解锁");
+                    return unlock();
+                }
                 return Some((
                     format!("{cmd}=2,{flag},{num},{bands_q},{arfcns_q},\"{}\"", pci_list.join(",")),
                     "LTE锁频(类型2)".into(),
@@ -298,6 +377,10 @@ pub fn build_command(
                 log_warn!("NR 锁频：SCS 数量与频段不一致({}/{})，改为解锁", num, scs.len());
                 return unlock();
             }
+            if !scs.iter().all(|s| is_digits(s)) {
+                log_warn!("NR 锁频：SCS 含非数字字符，改为解锁");
+                return unlock();
+            }
             let scs_q = format!("\"{}\"", scs.join(","));
             if type_ == 1 {
                 return Some((
@@ -308,6 +391,10 @@ pub fn build_command(
             let pci_list = split_list(pcis);
             if pci_list.len() != num {
                 log_warn!("NR 小区锁定：PCI 数量与频段不一致({}/{})，改为解锁", num, pci_list.len());
+                return unlock();
+            }
+            if !pci_list.iter().all(|p| is_digits(p)) {
+                log_warn!("NR 小区锁定：PCI 含非数字字符，改为解锁");
                 return unlock();
             }
             Some((
@@ -337,23 +424,38 @@ fn query_lock_type(text: &str) -> Option<i64> {
 }
 
 /// 在事务内执行一条命令，返回 `(是否成功, 简明失败原因)`。
+///
+/// `reply_budget` 是传给 AT 执行器的**应答窗口**；`timeout` 是包含 `COMMAND_GAP`、
+/// `resync_if_suspect` 与写入开销的**本步外层总墙钟**，再套 `tokio::time::timeout`
+/// 硬约束：即使前导同步/写入停滞，本步也绝不越过单调截止时间；硬 drop
+/// `run_in_transaction` 由 `PendingGuard` 负责清理并标记失步。
 async fn step(
     ctx: &tokio::sync::watch::Receiver<bool>,
     client: &Arc<AtClient>,
     tx: &SmsTransaction,
     command: &str,
+    reply_budget: Duration,
     timeout: Duration,
 ) -> (bool, String) {
-    match client.run_in_transaction(ctx, tx, command, timeout).await {
-        Ok(resp) if resp.ok() && !resp.has_error() => (true, String::new()),
+    match tokio::time::timeout(timeout, client.run_in_transaction(ctx, tx, command, reply_budget)).await {
+        Ok(Ok(resp)) if resp.ok() && !resp.has_error() => (true, String::new()),
         // exec_locked 在超时窗口内收到过 URC 等零散行时会返回不带 OK/ERROR 的 Ok(AtResponse)，
         // 不能把 URC 行当成本命令的失败原因，必须明确报告超时。
-        Ok(resp) if !resp.ok() && !resp.has_error() => (
+        Ok(Ok(resp)) if !resp.ok() && !resp.has_error() => (
             false,
-            format!("命令超时（{}ms 内未收到 OK/ERROR，期间仅收到 {}）", timeout.as_millis(), compact_detail(&resp.text())),
+            format!("命令超时（{}ms 内未收到 OK/ERROR，期间仅收到 {}）", reply_budget.as_millis(), compact_detail(&resp.text())),
         ),
-        Ok(resp) => (false, compact_detail(&resp.text())),
-        Err(e) => (false, compact_detail(&e)),
+        Ok(Ok(resp)) => (false, compact_detail(&resp.text())),
+        // exec_locked 纯静默超时返回 Err("模组无响应（已等待 Xms）...")，与写失败/取消统一区分开，明确报「超时」。
+        Ok(Err(e)) if e.starts_with("模组无响应") => (
+            false,
+            format!("命令超时（{}ms 内模组无响应）", reply_budget.as_millis()),
+        ),
+        Ok(Err(e)) => (false, compact_detail(&e)),
+        Err(_) => (
+            false,
+            format!("命令超时（{}ms 总预算耗尽，含通道间隔与同步开销）", timeout.as_millis()),
+        ),
     }
 }
 
@@ -436,7 +538,10 @@ async fn step_bounded(
     budget: Budget,
 ) -> Option<(bool, String)> {
     let t = budget.timeout(max_timeout)?;
-    Some(step(ctx, client, tx, command, t).await)
+    let reply_budget = t
+        .saturating_sub(STEP_PRELUDE_BUDGET)
+        .max(Duration::from_millis(500).min(t));
+    Some(step(ctx, client, tx, command, reply_budget, t).await)
 }
 
 /// 睡眠至多 `d`，但不越过 `deadline`；返回 `false` 表示截止或收到关闭信号。
@@ -461,20 +566,21 @@ async fn query_cfun_state(
     max_timeout: Duration,
 ) -> Option<u8> {
     let t = budget.timeout(max_timeout)?;
-    let resp = client.run_in_transaction(ctx, tx, "AT+CFUN?", t).await.ok()?;
+    let resp = tokio::time::timeout(t, client.run_in_transaction(ctx, tx, "AT+CFUN?", t)).await.ok()?.ok()?;
     parse_cfun_state(&resp.text())
 }
 
-/// 轮询 `AT+CFUN?` 与 `AT+CEREG?` / `AT+C5GREG?`（受 `deadline` 严格约束），
-/// 返回（最后一次确认到的射频是否回到 1，注册状态）。
+/// 轮询 `AT+CFUN?` 与 `AT+C5GREG?` / `AT+CEREG?`（受 `deadline` 严格约束），
+/// 返回 `(cfun_back, reg)`：`cfun_back` 为 `Some(true)`（明确读到 1）、`Some(false)`
+/// （明确读到非 1）或 `None`（始终未读到有效 `+CFUN:`，调用方不得把 None 当成 0）。
 async fn wait_for_rf(
     ctx: &tokio::sync::watch::Receiver<bool>,
     client: &Arc<AtClient>,
     tx: &SmsTransaction,
     deadline: Instant,
     timing: &LockTiming,
-) -> (bool, Option<bool>) {
-    let mut back = false;
+) -> (Option<bool>, Option<bool>) {
+    let mut cfun_back: Option<bool> = None;
     let mut reg: Option<bool> = None;
     let mut reg_unsupported = false;
     loop {
@@ -483,36 +589,43 @@ async fn wait_for_rf(
             break;
         }
         if let Some(state) = query_cfun_state(ctx, client, tx, budget, timing.query_timeout).await {
-            // 单次查询超时不清掉上一次已确认的 CFUN=1 状态。
-            back = state == 1;
+            // 单次查询超时不清掉上一次已确认的 CFUN 状态；首次即失败保持 None（未确认）。
+            cfun_back = Some(state == 1);
         }
-        if back && !reg_unsupported {
-            for cmd in ["AT+CEREG?", "AT+C5GREG?"] {
+        if cfun_back == Some(true) && !reg_unsupported {
+            let mut unsupported = 0usize;
+            // 5G 模组优先查 C5GREG?（parse_reg_state 同时识别 +C5GREG: / +CEREG:），再回退 CEREG?。
+            for cmd in ["AT+C5GREG?", "AT+CEREG?"] {
                 let Some(t) = budget.timeout(timing.query_timeout) else { break; };
-                if let Ok(resp) = client.run_in_transaction(ctx, tx, cmd, t).await {
-                    match parse_reg_state(&resp.text()) {
-                        Some(ok) => {
-                            reg = Some(ok);
-                            if ok {
-                                return (true, reg);
-                            }
-                            break;
+                let Ok(Ok(resp)) = tokio::time::timeout(t, client.run_in_transaction(ctx, tx, cmd, t)).await else {
+                    continue;
+                };
+                match parse_reg_state(&resp.text()) {
+                    Some(ok) => {
+                        reg = Some(ok);
+                        if ok {
+                            return (cfun_back, reg);
                         }
-                        // 模组答 OK 但不含 +CxREG 行：视为不支持注册查询，不再空等预算。
-                        None if resp.ok() && !resp.has_error() => {
-                            reg_unsupported = true;
-                            break;
-                        }
-                        _ => {}
+                        // 明确答出了注册状态（未注册）：模组支持注册查询，本轮不再换命令。
+                        break;
                     }
+                    // 回 OK 但无对应 +CxREG 行：再试下一条，两条都形态不符才判不支持。
+                    None if resp.ok() && !resp.has_error() => {
+                        unsupported += 1;
+                    }
+                    // ERROR / 超时：本条不可用，继续尝试回退命令，不直接终止整个注册观察。
+                    None => {}
                 }
+            }
+            if unsupported == 2 {
+                reg_unsupported = true;
             }
         }
         if reg_unsupported || !gap_budget(ctx, timing.recover_poll_step, deadline).await {
             break;
         }
     }
-    (back, reg)
+    (cfun_back, reg)
 }
 
 /// 强制恢复射频：在独立的恢复保留预算内补发 `AT+CFUN=1`（最多两次）并回读确认。
@@ -535,8 +648,12 @@ async fn restore_radio(
             break;
         }
         let budget = Budget { deadline, reserve: readback_reserve, min_slice: timing.min_step_slice };
-        let Some(t) = budget.timeout(timing.restore_cfun_timeout) else { break; };
-        let (ok, detail) = step(&recover_ctx, client, tx, "AT+CFUN=1", t).await;
+        let Some(reply_t) = budget.timeout(timing.restore_cfun_timeout) else { break; };
+        // Codex P2：恢复补发的应答窗口不按固定前导预算扣减（无失步时前导常仅百毫秒级，
+        // 固定扣 2.2s 会把 5s 窗口压成 2.8s，慢模组回 OK 被误判超时）。外层总墙钟单独
+        // 用 `reply_t + STEP_PRELUDE_BUDGET` 兜底并受剩余恢复保留预算封顶。
+        let wall_t = reply_t.saturating_add(STEP_PRELUDE_BUDGET).min(remaining_until(deadline));
+        let (ok, detail) = step(&recover_ctx, client, tx, "AT+CFUN=1", reply_t, wall_t).await;
         if ok {
             let rb_budget = Budget { deadline, reserve: Duration::ZERO, min_slice: timing.min_step_slice };
             if query_cfun_state(&recover_ctx, client, tx, rb_budget, timing.query_timeout).await == Some(1) {
@@ -553,16 +670,19 @@ async fn restore_radio(
     let left = remaining_until(deadline);
     let t = left.min(timing.query_timeout);
     if !t.is_zero() {
-        match client.run_in_transaction(&recover_ctx, tx, "AT+CFUN?", t).await {
-            Ok(resp) if parse_cfun_state(&resp.text()) == Some(1) => {
+        match tokio::time::timeout(t, client.run_in_transaction(&recover_ctx, tx, "AT+CFUN?", t)).await {
+            Ok(Ok(resp)) if parse_cfun_state(&resp.text()) == Some(1) => {
                 out.radio_recovered = true;
                 return;
             }
-            Ok(resp) => {
+            Ok(Ok(resp)) => {
                 log_warn!("锁频事务补发 CFUN=1 后回读仍非 1：{}", compact_detail(&resp.text()));
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 log_warn!("锁频事务补发 CFUN=1 后无法回读：{}", e);
+            }
+            Err(_) => {
+                log_warn!("锁频事务补发 CFUN=1 后收尾回读超时（{}ms）", t.as_millis());
             }
         }
     }
@@ -622,7 +742,11 @@ async fn apply_lock_transaction_with_timing(
     let ctx_owned = ctx.clone();
     let client_arc = Arc::clone(client);
     let steps_owned = steps.to_vec();
+    // 在 spawn 前登记活动计数并移入任务：外层 JoinHandle 被 detach 或正常 await，
+    // guard 都只在事务真正跑完（含回滚与回读确认）后才 Drop。
+    let active_guard = ActiveTxGuard::new();
     let handle = tokio::spawn(async move {
+        let _active_guard = active_guard;
         run_lock_transaction(&ctx_owned, &client_arc, &label_owned, &steps_owned, toggle_airplane, &timing).await
     });
     match handle.await {
@@ -748,21 +872,39 @@ async fn run_lock_transaction(
         }
     }
 
-    // 射频确认与注册观察：受 normal_deadline 约束，不挪用尾部恢复保留预算。
-    let (back, reg) = wait_for_rf(ctx, client, &tx, normal_deadline, timing).await;
-    out.registered = reg;
-    if toggle_airplane {
-        out.radio_recovered = back;
-        if !back && !failed {
-            out.fail("确认射频状态", "回读 AT+CFUN? 不是 1，射频未恢复");
-            failed = true;
-        }
-    } else {
-        out.radio_recovered = back;
-        if !back && !failed {
-            // 未切飞行模式却读到 CFUN=0：说明模组此前就在飞行模式，锁频不会生效。
-            out.fail("确认射频状态", "当前 AT+CFUN? 为 0，锁频无法生效");
-            failed = true;
+    // 射频确认与注册观察只在尚未失败时做：若锁频步骤已失败（failed=true），
+    // 模组很可能还在 CFUN=0，绝不能先空轮询把正常窗口耗尽才回滚，必须立即进 restore_radio。
+    if !failed {
+        let (cfun_back, reg) = wait_for_rf(ctx, client, &tx, normal_deadline, timing).await;
+        out.registered = reg;
+        match cfun_back {
+            Some(true) => {
+                out.radio_recovered = true;
+            }
+            Some(false) => {
+                // 明确读到非 1：toggle=false 时表示模组原本就在飞行模式，同样进入恢复。
+                out.radio_recovered = false;
+                if toggle_airplane {
+                    out.fail("确认射频状态", "回读 AT+CFUN? 不是 1，射频未恢复");
+                } else {
+                    out.fail("确认射频状态", "当前 AT+CFUN? 为 0，锁频无法生效，将尝试恢复射频");
+                }
+                failed = true;
+            }
+            None => {
+                // 读不到（None）不等于读到 0：区分「未确认」与「明确关闭」。
+                if toggle_airplane {
+                    // 本次事务关过射频却没确认到恢复：必须交给 restore_radio 兜底确认。
+                    out.radio_recovered = false;
+                    out.fail("确认射频状态", "未能读取 AT+CFUN? 确认射频已恢复，转入射频恢复确认");
+                } else {
+                    // toggle=false 未动过射频开关：不盲目强发 CFUN=1、不弹「手动补 CFUN=1」警告，
+                    // 只如实报告本次状态未核验成功。
+                    out.radio_recovered = true;
+                    out.fail("确认射频状态", "未能读取 AT+CFUN?（超时/无有效应答），未改动射频开关，锁频结果未核验");
+                }
+                failed = true;
+            }
         }
     }
 
@@ -779,16 +921,21 @@ async fn run_lock_transaction(
                 failed = true;
                 break;
             };
-            match client.run_in_transaction(ctx, &tx, query, t).await {
-                Ok(resp) => {
+            match tokio::time::timeout(t, client.run_in_transaction(ctx, &tx, query, t)).await {
+                Ok(Ok(resp)) => {
                     if query_lock_type(&resp.text()) != Some(expected) {
                         out.fail("回读锁频状态", format!("{query} 回读与期望类型 {expected} 不一致"));
                         failed = true;
                         break;
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     out.fail("回读锁频状态", compact_detail(&e));
+                    failed = true;
+                    break;
+                }
+                Err(_) => {
+                    out.fail("回读锁频状态", format!("{query} 回读超时（{}ms 预算耗尽）", t.as_millis()));
                     failed = true;
                     break;
                 }
@@ -821,6 +968,7 @@ async fn run_lock_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
     #[test]
     fn band_lock_always_allows_mobility_regardless_of_forbid_flag() {
@@ -993,5 +1141,227 @@ mod tests {
         // 事务结束后独占通道必须已释放（不会被卡死的事务永久占住）。
         let permit = client.open_sms_transaction(&ctx_rx, "test.after_rollback", Duration::from_millis(500)).await;
         assert!(permit.is_ok(), "回滚完成后必须释放 AT 通道独占许可");
+    }
+
+    #[test]
+    fn build_command_rejects_non_digit_injection_in_all_lists() {
+        // type=3 bands 含 CR/引号注入：必须回落为纯解锁常量，绝不拼接原串
+        let evil_band = "8\rAT+CFUN=1,\"x";
+        let b3 = build_command("lte", 3, 0, evil_band, "", "", "").unwrap();
+        assert_eq!(b3.0, "AT^LTEFREQLOCK=0");
+        let b3n = build_command("nr", 3, 1, "78\nAT^RESET", "", "", "").unwrap();
+        assert_eq!(b3n.0, "AT^NRFREQLOCK=0");
+        // type=1/2 bands / arfcns 非纯数字（含 +、-、内部 CR）一律拒绝；
+        // 首尾 CR 会被 split_list 的 trim() 剥离，生成结果同样不含 CR。
+        assert_eq!(build_command("lte", 1, 0, "-8", "3450", "", "").unwrap().0, "AT^LTEFREQLOCK=0");
+        assert_eq!(build_command("lte", 1, 0, "8", "34\r50", "", "").unwrap().0, "AT^LTEFREQLOCK=0");
+        let trimmed = build_command("lte", 1, 0, "8", "3450\r", "", "").unwrap();
+        assert_eq!(trimmed.0, "AT^LTEFREQLOCK=1,0,1,\"8\",\"3450\"");
+        assert!(!trimmed.0.contains(['\r', '\n']));
+        // type=2 pcis / NR scs 非纯数字一律拒绝
+        let pcr = build_command("lte", 2, 0, "8", "3450", "", "256\rAT+CFUN=0").unwrap();
+        assert_eq!(pcr.0, "AT^LTEFREQLOCK=0");
+        assert_eq!(build_command("nr", 2, 0, "78", "630000", "1\"x", "256").unwrap().0, "AT^NRFREQLOCK=0");
+        assert_eq!(build_command("nr", 1, 0, "78", "630000", "1\r2", "").unwrap().0, "AT^NRFREQLOCK=0");
+        assert_eq!(build_command("nr", 1, 0, "78", "630000", "1\"x", "").unwrap().0, "AT^NRFREQLOCK=0");
+    }
+
+    #[test]
+    fn parse_reg_state_supports_c5greg_and_creg() {
+        assert_eq!(parse_reg_state("+C5GREG: 0,5\r\nOK"), Some(true));
+        assert_eq!(parse_reg_state("+C5GREG: 1,2\r\nOK"), Some(false));
+        assert_eq!(parse_reg_state("+CREG: 0,1\r\nOK"), Some(true));
+        assert_eq!(parse_reg_state("+CEREG: 0,1\r\nOK"), Some(true));
+    }
+
+    fn scaled_timing(normal_ms: u64, recover_ms: u64) -> LockTiming {
+        LockTiming {
+            total_budget: Duration::from_millis(normal_ms + recover_ms),
+            recover_reserve: Duration::from_millis(recover_ms),
+            tx_wait: Duration::from_millis(150),
+            cfun_set_timeout: Duration::from_millis(400),
+            lock_cmd_timeout: Duration::from_millis(200),
+            switch_gap: Duration::from_millis(30),
+            restore_cfun_timeout: Duration::from_millis(200),
+            query_timeout: Duration::from_millis(220),
+            recover_poll_step: Duration::from_millis(40),
+            min_step_slice: Duration::from_millis(30),
+        }
+    }
+
+    /// P1-2 回归：锁频写命令被拒后必须立即回滚，不得先跑 wait_for_rf 空耗正常窗口。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_lock_step_rolls_back_immediately_without_polling() {
+        use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let cfun_state = Arc::new(AtomicU8::new(1));
+        let reg_queries = Arc::new(AtomicUsize::new(0));
+
+        let _mock = attach_mock_modem(client.clone(), ctx_rx.clone(), {
+            let cfun_state = Arc::clone(&cfun_state);
+            let reg_queries = Arc::clone(&reg_queries);
+            move |cmd| match cmd {
+                "AT+CFUN?" => Reply::Lines(vec![format!("+CFUN: {}", cfun_state.load(Ordering::SeqCst)), "OK".into()]),
+                "AT+CFUN=0" => {
+                    cfun_state.store(0, Ordering::SeqCst);
+                    Reply::ok(&[])
+                }
+                "AT+CFUN=1" => {
+                    cfun_state.store(1, Ordering::SeqCst);
+                    Reply::ok(&[])
+                }
+                "AT+CEREG?" | "AT+C5GREG?" => {
+                    reg_queries.fetch_add(1, Ordering::SeqCst);
+                    Reply::Lines(vec!["+CEREG: 0,2".into(), "OK".into()])
+                }
+                _ if cmd.starts_with("AT^LTEFREQLOCK=") => {
+                    Reply::Lines(vec!["+CME ERROR: 3".into(), "ERROR".into()])
+                }
+                _ => Reply::ok(&[]),
+            }
+        }).await;
+
+        let steps = vec![LockStep { command: "AT^LTEFREQLOCK=3,1,1,\"8\"".into(), action: "LTE锁频段(类型3)".into() }];
+        let out = apply_lock_transaction_with_timing(&ctx_rx, &client, "test.fast_rollback", &steps, true, scaled_timing(1500, 800)).await;
+        assert!(!out.success);
+        assert_eq!(out.failed_at.as_deref(), Some("LTE锁频段(类型3)"));
+        assert!(out.radio_recovered, "失败后必须立即回滚恢复射频");
+        assert_eq!(cfun_state.load(Ordering::SeqCst), 1);
+        assert_eq!(reg_queries.load(Ordering::SeqCst), 0, "failed=true 时不得再执行注册轮询空耗预算");
+    }
+
+    /// P2-5 回归：toggle_airplane=false 时 AT+CFUN? 读不到（None）不得当成 CFUN=0 强发 CFUN=1。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_airplane_toggle_unreadable_cfun_does_not_force_cfun1() {
+        use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let cfun1_calls = Arc::new(AtomicUsize::new(0));
+
+        let _mock = attach_mock_modem(client.clone(), ctx_rx.clone(), {
+            let cfun1_calls = Arc::clone(&cfun1_calls);
+            move |cmd| match cmd {
+                "AT+CFUN?" => Reply::Silent,
+                "AT+CFUN=1" => {
+                    cfun1_calls.fetch_add(1, Ordering::SeqCst);
+                    Reply::ok(&[])
+                }
+                _ if cmd.starts_with("AT^LTEFREQLOCK?") => {
+                    Reply::Lines(vec!["^LTEFREQLOCK: 3,1,1,\"8\"".into(), "OK".into()])
+                }
+                _ => Reply::ok(&[]),
+            }
+        }).await;
+
+        let steps = vec![LockStep { command: "AT^LTEFREQLOCK=3,1,1,\"8\"".into(), action: "LTE锁频段(类型3)".into() }];
+        let out = apply_lock_transaction_with_timing(&ctx_rx, &client, "test.unreadable_cfun", &steps, false, scaled_timing(300, 300)).await;
+        assert!(!out.success, "未核验到射频状态不算成功");
+        assert_eq!(out.failed_at.as_deref(), Some("确认射频状态"));
+        assert!(out.radio_recovered, "未切飞行模式且只是读不到 CFUN 时不应误报射频未恢复");
+        assert_eq!(cfun1_calls.load(Ordering::SeqCst), 0, "读不到 CFUN 不得盲目强发 AT+CFUN=1");
+        assert!(!out.steps_done.iter().any(|s| s.contains("回滚")), "不应进入回滚恢复射频");
+    }
+
+    /// Codex P2 回归：restore_radio 的 AT+CFUN=1 必须保留完整 restore_cfun_timeout（5s）
+    /// 应答窗口，不能被 STEP_PRELUDE_BUDGET（2.2s）压成 2.8s 而漏掉 3.2s 才回的慢模组 OK。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_cfun_reply_window_survives_slow_delayed_ok() {
+        use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let cfun_state = Arc::new(AtomicU8::new(0));
+        let cfun1_calls = Arc::new(AtomicUsize::new(0));
+
+        let _mock = attach_mock_modem(client.clone(), ctx_rx.clone(), {
+            let cfun_state = Arc::clone(&cfun_state);
+            let cfun1_calls = Arc::clone(&cfun1_calls);
+            move |cmd| match cmd {
+                "AT+CFUN?" => Reply::Lines(vec![
+                    format!("+CFUN: {}", cfun_state.load(Ordering::SeqCst)),
+                    "OK".into(),
+                ]),
+                "AT+CFUN=1" => {
+                    if cfun1_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // 模组在 3.15s 完成射频恢复、3.2s 才回 OK：旧 2.8s 应答窗口会漏掉这次 OK。
+                        let state = Arc::clone(&cfun_state);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(3150)).await;
+                            state.store(1, Ordering::SeqCst);
+                        });
+                        Reply::Delayed(Duration::from_millis(3200), vec!["OK".into()])
+                    } else {
+                        cfun_state.store(1, Ordering::SeqCst);
+                        Reply::ok(&[])
+                    }
+                }
+                _ => Reply::ok(&[]),
+            }
+        }).await;
+
+        let tx = client.open_sms_transaction(&ctx_rx, "test.restore_window", Duration::from_secs(1)).await.unwrap();
+        let mut out = LockApplyResult { radio_recovered: false, ..Default::default() };
+        restore_radio(&client, &tx, &mut out, &LockTiming::default()).await;
+        assert!(out.radio_recovered, "3.2s 延迟 OK 必须被完整 5s 恢复窗口等到并确认 CFUN=1");
+        assert_eq!(cfun1_calls.load(Ordering::SeqCst), 1, "首次恢复 CFUN=1 即应等到慢应答，不得因 2.8s 截断而重发");
+        assert!(out.steps_done.iter().any(|s| s == "回滚恢复射频"));
+    }
+
+    /// P1-1 回归：退出屏障 wait_active_transactions 必须等到后台事务（含回滚）完成才返回，
+    /// 无活动事务时立即返回。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quiesce_barrier_waits_for_detached_rf_rollback() {
+        use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let cfun_state = Arc::new(AtomicU8::new(1));
+
+        let _mock = attach_mock_modem(client.clone(), ctx_rx.clone(), {
+            let cfun_state = Arc::clone(&cfun_state);
+            move |cmd| match cmd {
+                "AT+CFUN?" => Reply::Lines(vec![format!("+CFUN: {}", cfun_state.load(Ordering::SeqCst)), "OK".into()]),
+                "AT+CFUN=0" => {
+                    cfun_state.store(0, Ordering::SeqCst);
+                    Reply::ok(&[])
+                }
+                "AT+CFUN=1" => {
+                    cfun_state.store(1, Ordering::SeqCst);
+                    Reply::ok(&[])
+                }
+                "AT+C5GREG?" => Reply::Lines(vec!["+C5GREG: 0,5".into(), "OK".into()]),
+                "AT+CEREG?" => Reply::Lines(vec!["+CEREG: 0,1".into(), "OK".into()]),
+                _ if cmd.starts_with("AT^LTEFREQLOCK?") => {
+                    Reply::Lines(vec!["^LTEFREQLOCK: 3,1,1,\"8\"".into(), "OK".into()])
+                }
+                _ => Reply::ok(&[]),
+            }
+        }).await;
+
+        // 注：活动计数是进程级共享状态，单测可能与其它 rf 测试并发运行，
+        // 因此只断言屏障能等到本事务把模组从 CFUN=0 恢复回 1（不假设全局此刻无其它事务）。
+        let steps = vec![LockStep { command: "AT^LTEFREQLOCK=3,1,1,\"8\"".into(), action: "LTE锁频段(类型3)".into() }];
+        // 后台 detach 跑事务（模拟调用方已离开）；在模组处于 CFUN=0 窗口时等屏障。
+        let client_c = client.clone();
+        let ctx_c = ctx_rx.clone();
+        let task = tokio::spawn(async move {
+            apply_lock_transaction_with_timing(&ctx_c, &client_c, "test.quiesce", &steps, true, scaled_timing(700, 900)).await
+        });
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while cfun_state.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(cfun_state.load(Ordering::SeqCst), 0, "测试前提是模组已进入 CFUN=0");
+        wait_active_transactions(Duration::from_secs(3)).await;
+        assert_eq!(cfun_state.load(Ordering::SeqCst), 1, "屏障返回时模组必须已恢复 CFUN=1");
+        let out = task.await.unwrap();
+        assert!(out.success && out.radio_recovered);
     }
 }

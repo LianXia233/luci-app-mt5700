@@ -88,6 +88,10 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_set_param pidfile /var/run/mt5700d.pid
+	# procd 默认 term_timeout 只有 5s：若停止/升级 restart 恰好落在锁频 CFUN=0 窗口，
+	# 进程退出前需完成射频回滚（常规收尾 5s + 恢复保留 ~15s 预算）。放宽到 25s，
+	# 避免 procd 在补发 AT+CFUN=1 途中提前 SIGKILL 进程导致模组停在飞行模式。
+	procd_set_param term_timeout 25000
 	# TZ：必须显式传，否则后端拿不到时区。
 	# OpenWrt 把时区设置写成 UCI system.@system[0].timezone，并派生出 /etc/TZ；
 	# 而 TZ 环境变量只由 /etc/profile 为登录 shell 导出，procd 拉起守护进程时

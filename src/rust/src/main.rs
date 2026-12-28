@@ -509,6 +509,11 @@ async fn run(verbose: bool) -> Result<(), String> {
     })
     .await;
 
+    // 射频事务最终退出屏障：锁频事务本体在独立 tokio::spawn 中运行、不在上面的收尾列表里；
+    // 若 SIGTERM / 升级 restart 恰好落在 CFUN=0 窗口，这里等它跑完补发 CFUN=1 与回读再退出进程，
+    // 避免 runtime 关闭直接中断回滚把模组留在飞行模式（无活动事务时立即返回，0ms 开销）。
+    rf::wait_active_transactions(rf::RADIO_QUIESCE_WAIT).await;
+
     crate::logger::set_level(crate::logger::Level::Info);
     log_info!("服务已停止");
     Ok(())

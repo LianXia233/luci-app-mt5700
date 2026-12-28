@@ -52,7 +52,7 @@ const state = {
 	 * AT+TESTCFUN1DELAY / AT+TESTCFUN1SILENCE / AT+TESTFREQLOCKFAIL）；Issue #68 锁频事务回归用 */
 	faultCeus: false,
 	faultCfun1: false,
-	faultCfun1Silence: false,
+	faultCfun1Silence: 0,
 	faultCpms: false,
 	faultIms: false,
 	faultFreqLock: false,
@@ -249,8 +249,11 @@ function replyFor(cmd) {
 	if (c === 'AT+TESTCEUSFAIL=0') { state.faultCeus = false; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=1') { state.faultCfun1 = true; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=0') { state.faultCfun1 = false; return 'OK'; }
-	if (c === 'AT+TESTCFUN1SILENCE=1') { state.faultCfun1Silence = true; return 'OK'; }
-	if (c === 'AT+TESTCFUN1SILENCE=0') { state.faultCfun1Silence = false; return 'OK'; }
+	if (c.startsWith('AT+TESTCFUN1SILENCE=')) {
+		const n = parseInt(c.slice('AT+TESTCFUN1SILENCE='.length), 10);
+		state.faultCfun1Silence = Number.isFinite(n) && n > 0 ? Math.min(n, 10) : 0;
+		return 'OK';
+	}
 	if (c === 'AT+TESTCPMSFAIL=1') { state.faultCpms = true; return 'OK'; }
 	if (c === 'AT+TESTCPMSFAIL=0') { state.faultCpms = false; return 'OK'; }
 	if (c === 'AT+TESTIMSFALSE=1') { state.faultIms = true; return 'OK'; }
@@ -701,21 +704,21 @@ const server = net.createServer(function (socket) {
 			 * 用来验证锁频事务的 10s 应答预算不会误判超时。 */
 			/* Issue #68 / Codex P1：吞掉下一次 AT+CFUN=1 的全部应答且保持 CFUN=0，
 		 * 模拟「射频拉起卡死不回话」，验证后端进入恢复保留预算后补发并回读确认。 */
-		if (cmd === 'AT+CFUN=1' && state.faultCfun1Silence) {
-			state.faultCfun1Silence = false;
-			console.log('[mock] #' + id + ' < ' + cmd + '  > (注入静默：不回 OK，保持 CFUN=0)');
+		if (cmd === 'AT+CFUN=1' && state.faultCfun1Silence > 0) {
+			state.faultCfun1Silence -= 1;
+			console.log('[mock] #' + id + ' < ' + cmd + '  > (注入静默：不回 OK，保持 CFUN=0，剩余 ' + state.faultCfun1Silence + ' 次)');
 			continue;
 		}
 		if (cmd === 'AT+CFUN=1' && state.cfun1DelayMs > 0) {
-				const wait = state.cfun1DelayMs;
-				console.log('[mock] #' + id + ' < ' + cmd + '  > (延迟 ' + wait + 'ms 应答)');
-				setTimeout(function () {
-					const delayed = replyFor(cmd);
-					console.log('[mock] #' + id + ' > ' + delayed.replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
-					push(delayed + '\r\n');
-				}, wait);
-				continue;
-			}
+			const wait = state.cfun1DelayMs;
+			console.log('[mock] #' + id + ' < ' + cmd + '  > (延迟 ' + wait + 'ms 应答)');
+			setTimeout(function () {
+				const delayed = replyFor(cmd);
+				console.log('[mock] #' + id + ' > ' + delayed.replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
+				push(delayed + '\r\n');
+			}, wait);
+			continue;
+		}
 			const resp = replyFor(cmd);
 			console.log('[mock] #' + id + ' > ' + resp.replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
 			push(resp + '\r\n');

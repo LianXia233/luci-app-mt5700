@@ -875,7 +875,6 @@ impl RpcServer {
         serde_json::json!({ "success": false, "error": "未检测到 USB 模组设备" })
     }
 
-    /// 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。
     /// 手动锁频/解锁：一次 RPC 交一个语义化动作，由 [`crate::rf`] 在独占事务里跑完。
     ///
     /// 参数均为数据而非命令片段，不存在 AT 注入面；`type=3` 的 `<forbidFlag>`
@@ -929,6 +928,7 @@ impl RpcServer {
         serde_json::json!({ "id": id, "result": res })
     }
 
+    /// 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。
     async fn handle_sms(
         &self,
         id: &serde_json::Value,

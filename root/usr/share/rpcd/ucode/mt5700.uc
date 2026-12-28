@@ -1026,7 +1026,8 @@ return {
 		 * 10s CFUN 预算 + 回读确认 + 失败强制回滚，且对 type=3 强制 forbidFlag=1。
 		 * 事务预算刻意压在 ucode 默认 ubus 连接超时（30s）之内（内部目标 26s /
 		 * 外层 28s），避免被 ubus 连接超时先掐断并误开 15s 熔断。
-		 * 参数均为数据而非命令片段，杜绝 AT 注入。
+		 * 参数由后端 rf::build_command 做纯数字白名单校验（is_digits，含 \r/引号一律拒绝），
+		 * 参数只是数据而非命令片段，杜绝 AT 注入。
 		 */
 		lock_freq: {
 			args: { kind: '', type: 0, mobility: 1, bands: '', arfcns: '', scs_types: '', pcis: '', toggle_airplane: true, _rid: '' },

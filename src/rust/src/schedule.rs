@@ -201,7 +201,13 @@ impl Scheduler {
             return;
         }
         s.connect_epoch = epoch;
-        if s.applied {
+        if s.manual_lock {
+            // 模组重连/复位会清空 NV 锁频（含用户手动锁的频）：手动抑制必须一并解除。
+            // 否则模组侧已无锁频，tick 又被 manual_lock 静默跳过，形成「谁都不下发」。
+            s.manual_lock = false;
+            s.applied = false;
+            log_info!("模组重连，手动锁频已随复位失效，解除手动抑制并按当前时段重新下发锁频");
+        } else if s.applied {
             log_info!("模组重连，按当前时段重新下发锁频");
             s.applied = false;
         }
