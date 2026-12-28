@@ -42,13 +42,18 @@ const MAX_INFLIGHT: usize = 32;
 /// 与 ucode `mt5700.uc` 的调用预算对齐：普通 15s / 批量 18s / 短信 72s。
 /// 后端单条普通 AT 外层预算 13s、语义短信 send/purge/power 外层 70s，
 /// 通道必须比后端大，让后端先出权威结论（旧值 12s/50s 会提前掐断）。
+/// 注意 ucode `conn.call` 的底层超时来自 `ubus.connect()` 连接参数（默认 30s），
+/// 因此手动锁频不能照搬短信的 72s：它必须把内部事务预算压进 30s 窗口。
 /// 长耗时操作（如扫频）应走 `task_*` 异步接口，不能让 ubus 调用无限挂起。
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const BATCH_TIMEOUT: Duration = Duration::from_secs(18);
 const SMS_TIMEOUT: Duration = Duration::from_secs(72);
-/// 手动锁频原子事务：最坏约 62s（CFUN 10s×2 + 锁频 5s + 恢复轮询 15s + 回读），
-/// 通道给 72s 让后端先出权威结论，与短信 power 动作同档。
-const LOCK_TIMEOUT: Duration = Duration::from_secs(72);
+/// 手动锁频原子事务外层预算 28s：略大于内部目标总预算 [`crate::rf::LOCK_TOTAL_BUDGET`]
+/// （26s = 正常 13s + 恢复保留 13s），让后端先出权威结论；同时小于 ucode
+/// `ubus.connect()` 默认 30s 超时与 uhttpd 默认 60s `script_timeout`。
+/// 即使极端异常导致本外层 28s 超时先触发，`rf::apply_lock_transaction` 内部
+/// 托管任务也只会 detach 而不会被中止，`restore_radio` 仍会跑完把模组恢复回 CFUN=1。
+const LOCK_TIMEOUT: Duration = Duration::from_secs(28);
 
 fn call_timeout(method: &str) -> Duration {
     match method {
@@ -428,7 +433,11 @@ mod tests {
         assert_eq!(call_timeout("at"), Duration::from_secs(15));
         assert_eq!(call_timeout("batch"), Duration::from_secs(18));
         assert_eq!(call_timeout("sms"), Duration::from_secs(72));
-        assert_eq!(call_timeout("lock_freq"), Duration::from_secs(72));
+        assert_eq!(call_timeout("lock_freq"), LOCK_TIMEOUT);
+        assert!(call_timeout("lock_freq") > crate::rf::LOCK_TOTAL_BUDGET,
+            "ubus 外层预算必须大于内部目标预算，让后端先出权威结论");
+        assert!(call_timeout("lock_freq") < Duration::from_secs(30),
+            "必须小于 ucode ubus.connect() 默认 30s 超时（也远小于 uhttpd 60s script_timeout）");
         assert_eq!(call_timeout("task_status"), Duration::from_secs(15));
     }
 

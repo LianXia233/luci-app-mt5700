@@ -415,6 +415,7 @@ async function main() {
 		const hook = function (s) { return at('AT+' + s); };
 		const clean = async function () {
 			await hook('TESTCFUN1FAIL=0');
+			await hook('TESTCFUN1SILENCE=0');
 			await hook('TESTCFUN1DELAY=0');
 			await hook('TESTFREQLOCKFAIL=0');
 		};
@@ -477,6 +478,25 @@ async function main() {
 		check('锁频失败后强制回滚且回读 +CFUN: 1',
 			!!l4 && l4.radioRecovered === true && (await cfun()) === 1,
 			l4 ? 'radioRecovered=' + l4.radioRecovered + ' CFUN=' + (await cfun()) : '无结果');
+		await clean();
+
+		/* 13d-2. AT+CFUN=1 首次静默超时（不返回 OK 且模组保持 CFUN=0）：
+		 * 正常阶段预算耗尽后必须进入独享恢复保留预算，补发 CFUN=1 并回读 +CFUN: 1，
+		 * 且整段耗时必须压进 ucode 默认 ubus 30s 连接超时以内。 */
+		await hook('TESTCFUN1SILENCE=1');
+		const silenceT0 = Date.now();
+		const lSil = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}, 29000));
+		const silenceElapsed = Date.now() - silenceT0;
+		check('CFUN=1 首次静默超时如实报失败且失败步骤为退出飞行模式',
+			!!lSil && lSil.success === false && String(lSil.failedAt || '') === '退出飞行模式'
+				&& String(lSil.failedDetail || '').indexOf('超时') >= 0,
+			lSil ? 'success=' + lSil.success + ' failedAt=' + lSil.failedAt + ' detail=' + String(lSil.failedDetail || '') + ' elapsed=' + silenceElapsed + 'ms' : '无结果');
+		check('CFUN=1 首次静默超时后恢复预算补发生效、回读 CFUN=1 且在 26s 内完成',
+			!!lSil && lSil.radioRecovered === true && (await cfun()) === 1 && silenceElapsed < 26000,
+			'radioRecovered=' + (lSil && lSil.radioRecovered) + ' CFUN=' + (await cfun()) + ' elapsed=' + silenceElapsed + 'ms');
 		await clean();
 
 		/* 13e. 并发后台 AT 不插进 CFUN=0 窗口 */

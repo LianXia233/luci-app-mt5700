@@ -888,7 +888,7 @@ impl RpcServer {
                 "failedAt": "校验参数",
                 "failedDetail": "kind 只能是 lte 或 nr",
                 "stepsDone": [],
-                "radioRecovered": false,
+                "radioRecovered": true,
                 "registered": null,
                 "commands": []
             }});
@@ -907,7 +907,10 @@ impl RpcServer {
         ) {
             Some((command, action)) => crate::rf::LockStep { command, action },
             None => {
-                let mut res = crate::rf::LockApplyResult::default();
+                let mut res = crate::rf::LockApplyResult {
+                    radio_recovered: true, // 参数阶段直接返回，尚未下发任何射频开关命令
+                    ..Default::default()
+                };
                 res.fail("生成锁频命令", "频段为空或参数不合法，未下发任何 AT 命令");
                 return serde_json::json!({ "id": id, "result": res });
             }

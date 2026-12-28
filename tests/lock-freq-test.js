@@ -6,7 +6,9 @@
  *   1) 锁 Band(type=3) 强制 forbidFlag=1，不允许重选和切换的硬锁 0 不得下发；
  *   2) 锁频点/锁小区(type=1/2) 仍尊重 mobility 0/1；
  *   3) rpc.js / mt5700.uc 的 lock_freq 参数声明顺序一致（防止按位置绑定错位）；
- *   4) 前端锁频视图不再分步发 CFUN，且默认软锁、锁 Band 隐藏移动性下拉。
+ *   4) 前端锁频视图不再分步发 CFUN，且默认软锁、锁 Band 隐藏移动性下拉；
+ *   5) Codex P1 回滚预算契约：正常阶段受截止时间约束、恢复独享保留预算，
+ *      内部总预算 < ubus_rpc 外层 < 前端 < ucode 默认 ubus 30s < uhttpd 60s。
  *
  * 运行：node tests/lock-freq-test.js
  */
@@ -91,6 +93,32 @@ try {
 	check('网络设置不再前端分步发 CFUN', view.indexOf('Ui.setFlightMode(') < 0);
 	check('扫频页不再前端分步发 CFUN', scan.indexOf('Ui.setFlightMode(') < 0);
 	check('两个视图都改用后端原子事务', view.indexOf('.lockFreq(') >= 0 && scan.indexOf('.lockFreq(') >= 0);
+
+	/* Codex P1：回滚预算与取消安全契约 */
+	const rfRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'rf.rs'), 'utf8');
+	const ubusRpcRs = fs.readFileSync(path.join(root, 'src', 'rust', 'src', 'ubus_rpc.rs'), 'utf8');
+	const secs = function (src, name) {
+		const m = new RegExp('const ' + name + ':\\s*Duration\\s*=\\s*Duration::from_secs\\((\\d+)\\)').exec(src);
+		return m ? parseInt(m[1], 10) : -1;
+	};
+	const totalBudget = secs(rfRs, 'LOCK_TOTAL_BUDGET');
+	const recoverReserve = secs(rfRs, 'LOCK_RECOVER_RESERVE');
+	const ubusLockTimeout = secs(ubusRpcRs, 'LOCK_TIMEOUT');
+	const frontLockTimeout = parseInt((rpcJs.match(/var LOCK_FREQ_TIMEOUT_MS\s*=\s*(\d+)/) || [])[1] || '-1', 10);
+	const ucodeLockTimeout = parseInt((ucode.match(/const LOCK_FREQ_RPC_TIMEOUT_SEC\s*=\s*(\d+)/) || [])[1] || '-1', 10);
+	check('恢复保留预算内嵌于内部总预算且为正',
+		recoverReserve > 0 && totalBudget > recoverReserve, 'total=' + totalBudget + 's reserve=' + recoverReserve + 's');
+	check('预算顺序：内部总预算 < ubus_rpc 外层 < 前端 < ucode 默认 ubus 30s < uhttpd 60s',
+		ubusLockTimeout > totalBudget && ubusLockTimeout * 1000 < frontLockTimeout && frontLockTimeout < 30000,
+		JSON.stringify({ total: totalBudget, ubus: ubusLockTimeout, frontMs: frontLockTimeout }));
+	check('mt5700.uc 锁频说明预算与 ubus_rpc 外层预算一致',
+		ucodeLockTimeout === ubusLockTimeout, 'ucode=' + ucodeLockTimeout + ' ubus=' + ubusLockTimeout);
+	check('锁频事务在独立 tokio::spawn 任务执行且 await JoinHandle（外层 drop 仅 detach）',
+		/let handle = tokio::spawn\(async move \{[\s\S]*?run_lock_transaction[\s\S]*?\}\);\s*match handle\.await/.test(rfRs));
+	check('restore_radio 使用不可被服务关闭信号取消的回滚 watch 并受保留预算约束',
+		/let \(_recover_tx, recover_ctx\) = tokio::sync::watch::channel\(false\);[\s\S]*?timing\.restore_cfun_timeout/.test(rfRs));
+	check('锁频未确认恢复时强制进入 restore_radio，而非只看 failed 标志',
+		/if !out\.radio_recovered \{\s*restore_radio\(client, &tx, &mut out, timing\)\.await;\s*\}/.test(rfRs));
 } catch (e) {
 	failed++;
 	console.log('FAIL  加载/断言异常: ' + (e && e.stack ? e.stack : e));

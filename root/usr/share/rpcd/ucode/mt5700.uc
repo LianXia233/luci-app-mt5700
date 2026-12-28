@@ -250,6 +250,18 @@ function jsonParse(s) {
 const SMS_RPC_TIMEOUT_SEC = 52;
 
 /*
+ * 手动锁频原子事务说明预算：28s（仅作后端预算说明，ubus 调用由连接超时控制）。
+ *
+ * ucode `ubus.connect()` 默认连接超时为 30s（conn.call 第 4 参数是返回模式，
+ * 不是超时；这里复用默认 ubus.connect() 连接），uhttpd 默认 script_timeout 为 60s。
+ * 后端 rf.rs 把锁频事务压进「正常 13s + 恢复保留 13s = 26s」目标预算，ubus_rpc
+ * 外层给 28s；因此绝不能把 lock_freq 放到 70s 档位（会被 30s ubus 超时提前掐断，
+ * 并误报「后端无应答」触发 15s 熔断）。若极端异常导致外层超时，后端独立任务
+ * 仍会继续跑完射频回滚，前端只需稍后回读 AT+CFUN? 确认。
+ */
+const LOCK_FREQ_RPC_TIMEOUT_SEC = 28;
+
+/*
  * 语义化短信接口（method=sms）的历史超时档位，按动作分档。
  *
  * ubus 传输本身不再接受超时；这些值只作为后端预算的说明保留。
@@ -1012,6 +1024,8 @@ return {
 		 * 前端不再逐条发 AT+CFUN=0 / AT^xxFREQLOCK / AT+CFUN=1：
 		 * 一次 RPC 交结构化参数，由后端在独占事务里跑完整序列，
 		 * 10s CFUN 预算 + 回读确认 + 失败强制回滚，且对 type=3 强制 forbidFlag=1。
+		 * 事务预算刻意压在 ucode 默认 ubus 连接超时（30s）之内（内部目标 26s /
+		 * 外层 28s），避免被 ubus 连接超时先掐断并误开 15s 熔断。
 		 * 参数均为数据而非命令片段，杜绝 AT 注入。
 		 */
 		lock_freq: {
@@ -1038,7 +1052,7 @@ return {
 				if (getStr(a, 'toggle_airplane') != null) {
 					params.toggle_airplane = getBool(a, 'toggle_airplane');
 				}
-				return rpcCall('lock_freq', params);
+				return rpcCall('lock_freq', params, LOCK_FREQ_RPC_TIMEOUT_SEC);
 			}
 		},
 		/*

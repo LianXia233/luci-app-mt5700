@@ -49,9 +49,10 @@ const state = {
 	 * 要能真实回读，并用 AT+TESTCEUS=0/1 造出两种设备。 */
 	ceus: 1,
 	/* 故障注入钩子（AT+TESTCEUSFAIL / AT+TESTCFUN1FAIL / AT+TESTCPMSFAIL / AT+TESTIMSFALSE /
-	 * AT+TESTCFUN1DELAY / AT+TESTFREQLOCKFAIL）；Issue #68 锁频事务回归用 */
+	 * AT+TESTCFUN1DELAY / AT+TESTCFUN1SILENCE / AT+TESTFREQLOCKFAIL）；Issue #68 锁频事务回归用 */
 	faultCeus: false,
 	faultCfun1: false,
+	faultCfun1Silence: false,
 	faultCpms: false,
 	faultIms: false,
 	faultFreqLock: false,
@@ -248,6 +249,8 @@ function replyFor(cmd) {
 	if (c === 'AT+TESTCEUSFAIL=0') { state.faultCeus = false; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=1') { state.faultCfun1 = true; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=0') { state.faultCfun1 = false; return 'OK'; }
+	if (c === 'AT+TESTCFUN1SILENCE=1') { state.faultCfun1Silence = true; return 'OK'; }
+	if (c === 'AT+TESTCFUN1SILENCE=0') { state.faultCfun1Silence = false; return 'OK'; }
 	if (c === 'AT+TESTCPMSFAIL=1') { state.faultCpms = true; return 'OK'; }
 	if (c === 'AT+TESTCPMSFAIL=0') { state.faultCpms = false; return 'OK'; }
 	if (c === 'AT+TESTIMSFALSE=1') { state.faultIms = true; return 'OK'; }
@@ -696,7 +699,14 @@ const server = net.createServer(function (socket) {
 			/* Issue #68：AT+CFUN=1 应答延迟注入（默认 0）。
 			 * 复现「模组拉起射频、重新附着时回话慢于 2s」的真实场景，
 			 * 用来验证锁频事务的 10s 应答预算不会误判超时。 */
-			if (cmd === 'AT+CFUN=1' && state.cfun1DelayMs > 0) {
+			/* Issue #68 / Codex P1：吞掉下一次 AT+CFUN=1 的全部应答且保持 CFUN=0，
+		 * 模拟「射频拉起卡死不回话」，验证后端进入恢复保留预算后补发并回读确认。 */
+		if (cmd === 'AT+CFUN=1' && state.faultCfun1Silence) {
+			state.faultCfun1Silence = false;
+			console.log('[mock] #' + id + ' < ' + cmd + '  > (注入静默：不回 OK，保持 CFUN=0)');
+			continue;
+		}
+		if (cmd === 'AT+CFUN=1' && state.cfun1DelayMs > 0) {
 				const wait = state.cfun1DelayMs;
 				console.log('[mock] #' + id + ' < ' + cmd + '  > (延迟 ' + wait + 'ms 应答)');
 				setTimeout(function () {

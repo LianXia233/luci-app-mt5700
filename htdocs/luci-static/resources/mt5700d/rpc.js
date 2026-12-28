@@ -690,10 +690,16 @@ var SMS_ACTION_TIMEOUT_MS = {
  * 但会尊重 AT 通道的整体不可用/熔断状态，后端挂掉时不会白白等满预算。
  */
 /*
- * 锁频事务预算：后端最坏 ~62s（CFUN 10s×2 + 锁频 5s + 回读轮询 15s），
- * ubus 通道 72s，前端给 75s 让后端先出权威结论（与短信 power 同档）。
+ * 锁频事务预算（严格递增且全部低于传输层天花板）：
+ *   后端内部目标总预算 26s（正常窗口 13s + 恢复独享保留窗口 13s）
+ *   < ubus_rpc 外层超时 28s
+ *   < 前端 28.5s
+ *   < ucode `ubus.connect()` 默认 30s 连接超时（conn.call 不接受超时参数）
+ *   < uhttpd 默认 script_timeout 60s。
+ * 因此不能像短信那样给 72s/75s —— 超过 30s 会先被 ucode 报成「后端无应答」并误开 15s 熔断。
+ * 即便前端 28.5s 兜底超时先触发，后端托管事务也会继续跑完射频回滚，不会把模组留在 CFUN=0。
  */
-var LOCK_FREQ_TIMEOUT_MS = 75000;
+var LOCK_FREQ_TIMEOUT_MS = 28500;
 
 /* 调用后端锁频原子事务，原样透出 stepsDone / failedAt / failedDetail / radioRecovered。 */
 ATClient.prototype.lockFreq = function (params) {
@@ -728,7 +734,7 @@ ATClient.prototype.lockFreq = function (params) {
 		params.pcis,
 		params.toggle_airplane
 	);
-	return withTimeout(req, LOCK_FREQ_TIMEOUT_MS, '锁频事务超时（模组可能正忙，请检查 AT+CFUN?）')
+	return withTimeout(req, LOCK_FREQ_TIMEOUT_MS, '锁频事务等待超时（后端回滚可能仍在执行，请稍后检查 AT+CFUN?）')
 		.then(function (resp) {
 			resp = resp || {};
 			if (resp.cause === 'circuit-open') {
