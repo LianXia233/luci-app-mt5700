@@ -58,7 +58,7 @@
 
 | 文档 / 资源 | 说明 |
 |:---|:---|
-| [在线交互预览站（GitHub Pages）](https://lianxia233.github.io/luci-app-mt5700/) | 仓库 `docs/index.html` 文档门户，支持在线查看功能演示与版本发布包下载入口 |
+| [在线交互预览站（GitHub Pages）](https://lianxia233.github.io/luci-app-mt5700/) | 仓库 `docs/index.html` 文档门户，支持日间/夜间双主题与三种背景模式切换（渐变网格 + 原壁纸 A/B，偏好本地持久化）、6 个在线交互演示视图（支持键盘方向键）、实机图赏筛选与灯箱（支持键盘与触屏滑动）、安装方式切换与命令复制，以及版本发布包下载入口（静态保留当前正式版主包链接，运行时自动补充对应中文语言包与 `SHA256SUMS` 链接并支持 ACG2 加速源切换） |
 | [短信功能使用手册](docs/sms-usage.md) | 短信界面操作指南、关闭短信副作用设置、常见提示处置与实机验收清单 |
 | [短信链路与 AT 协议参考](docs/sms-at-protocol.md) | 3GPP PDU 编解码细节、三条短信链路的 AT 序列、超时预算与真实报文核对 |
 | [外部 WebSocket RPC API](docs/ws-rpc-api.md) | 独立 `axum` WebSocket 服务配置、二进制状态同步帧（`Snapshot`/`Delta`/`rev`）与客户端接入示例 |

@@ -71,6 +71,17 @@
 
 ---
 
+<a id="pages-portal-refresh"></a>
+## [未发布] 文档站门户视觉与移动端重构（不涉及安装包版本）
+
+- **作用范围**：仅修改 GitHub Pages 文档站静态资源（`docs/index.html`、`docs/assets/style.css`、`docs/assets/app.js`，新增 `docs/.nojekyll`）及 `README.md` 门户说明，不修改 LuCI 视图、`Makefile`、Rust 后端或打包产物，安装包版本号保持 `2.4.2` 不变。
+- **视觉与主题**：重构浅色毛玻璃与深色夜间双主题样式系统，吸顶导航、阅读进度条、章节高亮与平滑返回顶部；页面内新增图标统一改用内联 SVG，替换原有 Emoji 图标与 favicon。
+- **壁纸与外观完整保留**：保留默认 CSS 渐变网格（`data-wp="0"`）与两张原远程壁纸（`data-wp="1"` / `"2"`），URL 未更换；保留卡片不透明度（45%–96%，默认 86%）与背景微虚化（0–12px）滑块、`localStorage` 外观偏好记忆与纯享壁纸模式（进入时若为渐变背景则自动切到壁纸 A，单击任意处或 ESC 退出）。
+- **移动端修复**：修复旧版窄屏 CSS 直接隐藏 `#wpToggleBtn` 与 `#zenBtn` 导致手机无法切换壁纸和纯享模式的问题，改为保留紧凑图标按钮；演示标签栏在小屏改为横向可滚动 flex 并补齐 `ArrowLeft` / `ArrowRight` / `Home` / `End` 键盘操作与 ARIA 角色；确保 360px / 390px 视口无横向溢出。
+- **交互与可访问性**：去除内联 `onclick`，改用显式事件绑定与 `data-close-modal`；图赏灯箱支持键盘左右切换与触屏滑动，卡片支持 Enter / 空格打开；安装命令复制增加非 HTTPS 环境的 `execCommand` 回退；GitHub Stars 拉取增加 `response.ok` 校验。
+- **下载矩阵增强与版本一致性**：静态 HTML 中 `#navVersionBadge`、`#latestReleaseTag` 及全部 12 个 `releases/download/v2.4.2/...` 主包链接与 2 个 `debian-v1.32.13` 链接原样保留；运行时按当前静态版本号请求 GitHub Release 资产列表，按精确前缀补齐各架构标准/Deck 中文语言包（`ipk`/`apk`）及 `SHA256SUMS`、`ARCH-GUIDE.txt` 链接（带会话缓存），并提供 GitHub 直连 / ACG2 加速源切换；接口失败时静态链接照常可用。
+- **合规与署名**：页脚完整保留 `© 2026 LianXia233 · 开发与维护`（含指向主仓库链接）、纯文本 `GPL-3.0-only` 与原封不动的「角色素材声明」段落；`README.md` 许可证标题与许可证段落未作改动。
+
 <a id="v2-4-2"></a>
 ## 🐛 v2.4.2 · 锁频与射频事务稳定性（正式版）
 
