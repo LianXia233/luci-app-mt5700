@@ -7284,3 +7284,112 @@ html.at-dark .mt5700-sms-shell .mt5700-sms-conv-preview.mt5700-is-error {
     border-right: 0;
   }
 }
+
+/* ==========================================================================
+   2026-12-29 实机 PC / 移动端 UI 审查收口（普通毛玻璃与极简模式互不串扰）
+   - 12 个自定义视图不再挂 LuCI 默认 CBI 页脚（见各视图 handleSave* = null）；
+   - 模式入口在移动端进入页签行右侧，且整体降到弹窗遮罩之下，绝不压住按钮；
+   - 移动页签气泡改两列，12 项一屏展示；立绘保留但降低与卡片字面的竞争。
+   ========================================================================== */
+html:not([data-ui-mode="minimal"]) {
+  --mt5700-card-bg: rgba(255, 255, 255, 0.82) !important;
+  --mt5700-card-bg-hover: rgba(255, 255, 255, 0.90) !important;
+  --mt5700-float-bg: rgba(255, 255, 255, 0.96) !important;
+}
+html.at-dark:not([data-ui-mode="minimal"]) {
+  --mt5700-card-bg: rgba(19, 35, 55, 0.84) !important;
+  --mt5700-card-bg-hover: rgba(26, 53, 77, 0.90) !important;
+  --mt5700-float-bg: rgba(22, 40, 60, 0.97) !important;
+}
+html:not([data-ui-mode="minimal"]) #mt5700-global-bg .mt-bg-pc { opacity: 0.58 !important; }
+html:not([data-ui-mode="minimal"]) #mt5700-global-bg .mt-bg-mobile { opacity: 0.42 !important; }
+
+/* 模式设置入口：降低层级到模态遮罩之下（SMS 撰写弹窗层级亦统一抬到 9400） */
+#mt-uimode-settings { z-index: 45; }
+body .at-modal-mask.mt5700-sms-prompt,
+body .mt5700-sms-modal-mask { z-index: 9400 !important; }
+
+/* 开关关闭态轨道：避免主题变量为白色/半透明时只剩白圆钮、看不出是开关 */
+.mt5700-switch input[type="checkbox"]:not(:checked) {
+  background: rgba(148, 163, 184, 0.38) !important;
+  box-shadow: inset 0 0 0 1px rgba(100, 116, 139, 0.22) !important;
+}
+.mt5700-switch input[type="checkbox"]:checked { box-shadow: none !important; }
+.mt5700-switch input[type="checkbox"]:hover:not(:disabled):not(:checked) {
+  background: rgba(148, 163, 184, 0.52) !important;
+}
+html.at-dark .mt5700-switch input[type="checkbox"]:not(:checked) {
+  background: rgba(148, 163, 184, 0.30) !important;
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.26) !important;
+}
+
+@media (max-width: 768px) {
+  /* 移动页签两列面板：12 项在常规手机竖屏内一次展示完，不藏最后一项 */
+  body.at-tabmenu-mobile .at-tabmenu-panel {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    width: min(368px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+    max-height: min(68vh, 440px);
+    max-height: min(68dvh, 440px);
+    padding: 8px;
+  }
+  body.at-tabmenu-mobile .at-tabmenu-panel[hidden] { display: none !important; }
+  body.at-tabmenu-mobile .at-tabmenu-panel-item {
+    min-width: 0;
+    min-height: 40px;
+    padding: 8px;
+    gap: 6px;
+    box-sizing: border-box;
+    font-size: 12.5px;
+  }
+  body.at-tabmenu-mobile .at-tabmenu-trigger { min-height: 40px; }
+
+  /* 齿轮移到页签触发器右侧同一行；面板向下展开，不再压 Dock / 短信弹窗 */
+  body #mt-uimode-settings,
+  html[data-ui-mode="minimal"] body #mt-uimode-settings {
+    top: 64px !important;
+    right: 16px !important;
+    bottom: auto !important;
+    left: auto !important;
+    z-index: 45 !important;
+  }
+  body #mt-uimode-settings .mt-uimode-fab,
+  html[data-ui-mode="minimal"] body #mt-uimode-settings .mt-uimode-fab {
+    width: 40px !important;
+    height: 40px !important;
+    background: var(--mt5700-float-bg, rgba(255, 255, 255, 0.94)) !important;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.10) !important;
+  }
+  body #mt-uimode-settings .mt-uimode-panel,
+  html[data-ui-mode="minimal"] body #mt-uimode-settings .mt-uimode-panel {
+    position: fixed !important;
+    top: 112px !important;
+    right: 16px !important;
+    bottom: auto !important;
+    left: auto !important;
+    width: min(320px, calc(100vw - 32px)) !important;
+    max-width: calc(100vw - 32px) !important;
+    max-height: calc(100dvh - 124px) !important;
+    margin: 0 !important;
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+
+  /* 移动端控件 16px 字号，避免 iOS Safari 聚焦输入时整页自动缩放错位 */
+  body .mt5700-page input[type="text"],
+  body .mt5700-page input[type="password"],
+  body .mt5700-page input[type="number"],
+  body .mt5700-page input[type="search"],
+  body .mt5700-page input[type="time"],
+  body .mt5700-page textarea,
+  body .mt5700-page select,
+  body .mt5700-drawer-body input[type="text"],
+  body .mt5700-drawer-body input[type="password"],
+  body .mt5700-drawer-body input[type="number"],
+  body .mt5700-drawer-body textarea,
+  body .mt5700-drawer-body select {
+    font-size: 16px !important;
+  }
+}

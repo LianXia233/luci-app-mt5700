@@ -189,3 +189,45 @@ html.at-dark .mt5700-float-notice > strong { color: #fbbf24; }
 @media (prefers-reduced-motion: reduce) {
 	.mt5700-float-notice { animation: none; }
 }
+
+/* 2026-12-29 UI 审查收口：紧凑靠右卡片式通知，避开左侧页签、右侧操作和窄屏触发器。
+ * top 由 ui.js placeNotice() 按「吸顶 header + 页签条共同下沿」实时计算。
+ * 原动画 keyframe 自带 translateX(-50%)，覆盖位置时必须关闭它，避免左偏移把卡片推出屏幕。 */
+html body .mt5700-float-notice {
+	left: auto !important;
+	right: 20px !important;
+	width: min(420px, calc(100vw - 40px)) !important;
+	max-width: calc(100vw - 40px) !important;
+	box-sizing: border-box !important;
+	padding: 11px 42px 11px 14px !important;
+	border-radius: 12px !important;
+	transform: none !important;
+	animation: none !important;
+	white-space: normal !important;
+	overflow-wrap: anywhere;
+	box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16) !important;
+}
+html body .mt5700-float-notice > span { word-break: break-word; }
+html body .mt5700-float-notice-x {
+	top: 7px !important;
+	right: 8px !important;
+	width: 28px !important;
+	height: 28px !important;
+	line-height: 28px !important;
+	border-radius: 8px !important;
+	opacity: 0.68;
+}
+html body .mt5700-float-notice-x:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; opacity: 1; }
+
+@media (max-width: 768px) {
+	html body .mt5700-float-notice {
+		left: 16px !important;
+		right: 16px !important;
+		width: auto !important;
+		max-width: none !important;
+		padding: 10px 40px 10px 12px !important;
+		font-size: 12.5px !important;
+		line-height: 1.45 !important;
+		border-radius: 12px !important;
+	}
+}

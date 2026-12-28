@@ -155,33 +155,49 @@ var Ui = (function () {
 	/* ---------- 后端降级提示（统一入口） ---------- */
 
 	/**
-	 * 把悬浮提示条挪到「吸顶头部」下方。
+	 * 把悬浮提示条放到头部与页面页签栏共同下沿之下。
 	 *
-	 * 提示条挂在 #maincontent 里，而 #maincontent 只有 z-index:1；Argon 一类主题
-	 * 把头部做成 position:fixed 且层级更高，提示条自己的 z-index 再大也压不过
-	 * 头部，会被整个盖在下面（用户看到的就是「提示条没出现」）。
-	 * 所以这里实测一次头部高度，把结果写进 style.top；窗口变化时再量。
-	 *
-	 * 只认「贴顶 + 够宽 + 不占半屏」的头部：侧边栏（#mainmenu）同样是 fixed，
-	 * 但它贴左不满宽，三条里「够宽」这条会把它筛掉。
+	 * 不能只量吸顶 header：Vantage / Argon 的页签条在 header 下方再占一行，
+	 * 只量 header 会把 fixed 提示条压在 Tab 条上；窄屏下还会盖住移动页签触发器。
+	 * 这里同时遍历可见页签条，取「可见吸顶头部 / 页签条」的最大 bottom + 10px。
+	 * 另外兼容轻量 DOM mock（没有 document.querySelectorAll 或元素无 getBoundingClientRect 时跳过）。
 	 */
 	function placeNotice(el) {
 		if (!el) return;
 		var top = 12;
 		var vw = window.innerWidth || 0;
 		var vh = window.innerHeight || 0;
-		var heads = document.querySelectorAll('header, .main-header, .main-header-inner, #topbar, .navbar');
+		var candidates = [];
 
-		for (var i = 0; i < heads.length; i++) {
-			var cs = window.getComputedStyle(heads[i]);
-			if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
-			var r = heads[i].getBoundingClientRect();
-			if (r.top > 4 || r.height < 16 || r.height > vh * 0.4) continue;
-			if (r.width < vw * 0.55) continue;
-			top = Math.max(top, Math.round(r.bottom) + 12);
-			break;
+		if (typeof document.querySelectorAll === 'function') {
+			var heads = document.querySelectorAll('header, .main-header, .main-header-inner, #topbar, .navbar');
+			for (var i = 0; i < heads.length; i++) {
+				var hcs = window.getComputedStyle(heads[i]);
+				if (hcs.position !== 'fixed' && hcs.position !== 'sticky') continue;
+				if (typeof heads[i].getBoundingClientRect !== 'function') continue;
+				var hr = heads[i].getBoundingClientRect();
+				if (hr.top <= 4 && hr.height >= 16 && hr.height <= vh * 0.4 && hr.width >= vw * 0.55) {
+					candidates.push(Math.round(hr.bottom));
+				}
+			}
+
+			var strips = document.querySelectorAll('#tabmenu, nav#vt-tabs, .vt-tabs, ul.tabs, ul.cbi-tabmenu, .at-tabmenu-float');
+			for (var j = 0; j < strips.length; j++) {
+				var scs = window.getComputedStyle(strips[j]);
+				if (scs.display === 'none' || scs.visibility === 'hidden') continue;
+				if (typeof strips[j].getBoundingClientRect !== 'function') continue;
+				var sr = strips[j].getBoundingClientRect();
+				if (sr.width > 0 && sr.height > 0 && sr.bottom > 0) {
+					candidates.push(Math.round(sr.bottom));
+				}
+			}
 		}
 
+		for (var k = 0; k < candidates.length; k++) {
+			top = Math.max(top, candidates[k] + 10);
+		}
+		/* 横屏等极矮视口下给关闭按钮留出可见空间，不推出屏幕底部 */
+		if (vh > 0 && top > vh - 96) top = Math.max(8, vh - 96);
 		el.style.top = top + 'px';
 	}
 
