@@ -141,6 +141,8 @@ try {
 	check('P2-3：step 与 query_cfun_state 使用外层硬墙钟 timeout 防前导开销顶穿预算',
 		rfRs.indexOf('tokio::time::timeout(timeout, client.run_in_transaction(ctx, tx, command, reply_budget))') >= 0
 			&& rfRs.indexOf('tokio::time::timeout(t, client.run_in_transaction(ctx, tx, "AT+CFUN?", t))') >= 0);
+	check('Codex P2：restore_radio 的 CFUN=1 保留完整 restore_cfun_timeout 应答窗口，外层墙钟另受保留预算约束',
+		/let Some\(reply_t\) = budget\.timeout\(timing\.restore_cfun_timeout\)[\s\S]*?reply_t\.saturating_add\(STEP_PRELUDE_BUDGET\)\.min\(remaining_until\(deadline\)\)[\s\S]*?step\(&recover_ctx, client, tx, "AT\+CFUN=1", reply_t, wall_t\)/.test(rfRs));
 	check('P2-4：bands/arfcns/pcis/scs 均经 is_digits 纯数字校验',
 		rfRs.indexOf('fn is_digits(') >= 0
 			&& rfRs.indexOf('!band_list.iter().all(|b| is_digits(b))') >= 0

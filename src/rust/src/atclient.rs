@@ -1956,6 +1956,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod testutil {
     use super::AtClient;
+    use std::time::Duration;
     use std::sync::Arc;
     use std::sync::Mutex as StdMutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1968,6 +1969,8 @@ pub(crate) mod testutil {
         Prompt,
         /// 什么都不回（模拟模组无响应，用于验证超时不被当成失败）。
         Silent,
+        /// 延迟指定时长后再回若干行（模拟慢模组迟到的 OK 应答）。
+        Delayed(Duration, Vec<String>),
     }
 
     impl Reply {
@@ -2092,6 +2095,15 @@ pub(crate) mod testutil {
                                 // 模组彻底不回话：连随后的 PDU 也不应答
                                 silence = true;
                                 String::new()
+                            }
+                            Reply::Delayed(delay, lines) => {
+                                tokio::time::sleep(delay).await;
+                                let mut s = String::new();
+                                for l in lines {
+                                    s.push_str(&l);
+                                    s.push_str("\r\n");
+                                }
+                                s
                             }
                         }
                     };

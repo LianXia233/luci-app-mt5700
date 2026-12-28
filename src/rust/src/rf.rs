@@ -425,19 +425,18 @@ fn query_lock_type(text: &str) -> Option<i64> {
 
 /// 在事务内执行一条命令，返回 `(是否成功, 简明失败原因)`。
 ///
-/// `timeout` 是**本步总墙钟片**（含 `COMMAND_GAP`、`resync_if_suspect` 与写入开销），
-/// 外层再套 `tokio::time::timeout` 硬约束：即使前导同步/写入停滞，本步也绝不越过
-/// 单调截止时间；硬 drop `run_in_transaction` 由 `PendingGuard` 负责清理并标记失步。
+/// `reply_budget` 是传给 AT 执行器的**应答窗口**；`timeout` 是包含 `COMMAND_GAP`、
+/// `resync_if_suspect` 与写入开销的**本步外层总墙钟**，再套 `tokio::time::timeout`
+/// 硬约束：即使前导同步/写入停滞，本步也绝不越过单调截止时间；硬 drop
+/// `run_in_transaction` 由 `PendingGuard` 负责清理并标记失步。
 async fn step(
     ctx: &tokio::sync::watch::Receiver<bool>,
     client: &Arc<AtClient>,
     tx: &SmsTransaction,
     command: &str,
+    reply_budget: Duration,
     timeout: Duration,
 ) -> (bool, String) {
-    let reply_budget = timeout
-        .saturating_sub(STEP_PRELUDE_BUDGET)
-        .max(Duration::from_millis(500).min(timeout));
     match tokio::time::timeout(timeout, client.run_in_transaction(ctx, tx, command, reply_budget)).await {
         Ok(Ok(resp)) if resp.ok() && !resp.has_error() => (true, String::new()),
         // exec_locked 在超时窗口内收到过 URC 等零散行时会返回不带 OK/ERROR 的 Ok(AtResponse)，
@@ -539,7 +538,10 @@ async fn step_bounded(
     budget: Budget,
 ) -> Option<(bool, String)> {
     let t = budget.timeout(max_timeout)?;
-    Some(step(ctx, client, tx, command, t).await)
+    let reply_budget = t
+        .saturating_sub(STEP_PRELUDE_BUDGET)
+        .max(Duration::from_millis(500).min(t));
+    Some(step(ctx, client, tx, command, reply_budget, t).await)
 }
 
 /// 睡眠至多 `d`，但不越过 `deadline`；返回 `false` 表示截止或收到关闭信号。
@@ -646,8 +648,12 @@ async fn restore_radio(
             break;
         }
         let budget = Budget { deadline, reserve: readback_reserve, min_slice: timing.min_step_slice };
-        let Some(t) = budget.timeout(timing.restore_cfun_timeout) else { break; };
-        let (ok, detail) = step(&recover_ctx, client, tx, "AT+CFUN=1", t).await;
+        let Some(reply_t) = budget.timeout(timing.restore_cfun_timeout) else { break; };
+        // Codex P2：恢复补发的应答窗口不按固定前导预算扣减（无失步时前导常仅百毫秒级，
+        // 固定扣 2.2s 会把 5s 窗口压成 2.8s，慢模组回 OK 被误判超时）。外层总墙钟单独
+        // 用 `reply_t + STEP_PRELUDE_BUDGET` 兜底并受剩余恢复保留预算封顶。
+        let wall_t = reply_t.saturating_add(STEP_PRELUDE_BUDGET).min(remaining_until(deadline));
+        let (ok, detail) = step(&recover_ctx, client, tx, "AT+CFUN=1", reply_t, wall_t).await;
         if ok {
             let rb_budget = Budget { deadline, reserve: Duration::ZERO, min_slice: timing.min_step_slice };
             if query_cfun_state(&recover_ctx, client, tx, rb_budget, timing.query_timeout).await == Some(1) {
@@ -1259,6 +1265,52 @@ mod tests {
         assert!(out.radio_recovered, "未切飞行模式且只是读不到 CFUN 时不应误报射频未恢复");
         assert_eq!(cfun1_calls.load(Ordering::SeqCst), 0, "读不到 CFUN 不得盲目强发 AT+CFUN=1");
         assert!(!out.steps_done.iter().any(|s| s.contains("回滚")), "不应进入回滚恢复射频");
+    }
+
+    /// Codex P2 回归：restore_radio 的 AT+CFUN=1 必须保留完整 restore_cfun_timeout（5s）
+    /// 应答窗口，不能被 STEP_PRELUDE_BUDGET（2.2s）压成 2.8s 而漏掉 3.2s 才回的慢模组 OK。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_cfun_reply_window_survives_slow_delayed_ok() {
+        use crate::atclient::testutil::{attach_mock_modem, Reply};
+
+        let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
+        let client = AtClient::new(crate::config::default_config().at, urc_tx);
+        let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
+        let cfun_state = Arc::new(AtomicU8::new(0));
+        let cfun1_calls = Arc::new(AtomicUsize::new(0));
+
+        let _mock = attach_mock_modem(client.clone(), ctx_rx.clone(), {
+            let cfun_state = Arc::clone(&cfun_state);
+            let cfun1_calls = Arc::clone(&cfun1_calls);
+            move |cmd| match cmd {
+                "AT+CFUN?" => Reply::Lines(vec![
+                    format!("+CFUN: {}", cfun_state.load(Ordering::SeqCst)),
+                    "OK".into(),
+                ]),
+                "AT+CFUN=1" => {
+                    if cfun1_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // 模组在 3.15s 完成射频恢复、3.2s 才回 OK：旧 2.8s 应答窗口会漏掉这次 OK。
+                        let state = Arc::clone(&cfun_state);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(3150)).await;
+                            state.store(1, Ordering::SeqCst);
+                        });
+                        Reply::Delayed(Duration::from_millis(3200), vec!["OK".into()])
+                    } else {
+                        cfun_state.store(1, Ordering::SeqCst);
+                        Reply::ok(&[])
+                    }
+                }
+                _ => Reply::ok(&[]),
+            }
+        }).await;
+
+        let tx = client.open_sms_transaction(&ctx_rx, "test.restore_window", Duration::from_secs(1)).await.unwrap();
+        let mut out = LockApplyResult { radio_recovered: false, ..Default::default() };
+        restore_radio(&client, &tx, &mut out, &LockTiming::default()).await;
+        assert!(out.radio_recovered, "3.2s 延迟 OK 必须被完整 5s 恢复窗口等到并确认 CFUN=1");
+        assert_eq!(cfun1_calls.load(Ordering::SeqCst), 1, "首次恢复 CFUN=1 即应等到慢应答，不得因 2.8s 截断而重发");
+        assert!(out.steps_done.iter().any(|s| s == "回滚恢复射频"));
     }
 
     /// P1-1 回归：退出屏障 wait_active_transactions 必须等到后台事务（含回滚）完成才返回，
