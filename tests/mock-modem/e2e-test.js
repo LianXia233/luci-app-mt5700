@@ -468,22 +468,38 @@ async function main() {
 
 		/* 13d. 锁频写命令被拒：强制回滚射频，如实报告失败步骤 */
 		await hook('TESTFREQLOCKFAIL=1');
+		const l4T0 = Date.now();
 		const l4 = res(await lockRpc({
 			kind: 'lte', type: 3, mobility: 0, bands: '8',
 			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
 		}));
+		const l4Elapsed = Date.now() - l4T0;
 		check('锁频写命令被拒时如实报 failedAt',
 			!!l4 && l4.success === false && String(l4.failedAt || '').indexOf('LTE锁频段') >= 0,
 			l4 ? 'failedAt=' + String(l4.failedAt) + ' detail=' + String(l4.failedDetail || '') : '无结果');
 		check('锁频失败后强制回滚且回读 +CFUN: 1',
 			!!l4 && l4.radioRecovered === true && (await cfun()) === 1,
 			l4 ? 'radioRecovered=' + l4.radioRecovered + ' CFUN=' + (await cfun()) : '无结果');
+		check('锁频失败后立即回滚，不空轮询耗尽正常窗口（<8s）',
+			l4Elapsed < 8000, 'elapsed=' + l4Elapsed + 'ms');
+
+		/* 13d-1. AT 注入防护：bands 携带 \r 拼新命令，后端必须回落纯解锁常量 */
+		const lInj = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8\rAT^LTEFREQLOCK=0',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('bands 含 CR/额外 AT 命令时后端拒绝拼接并回落解锁',
+			!!lInj && Array.isArray(lInj.commands) && lInj.commands.length === 1
+				&& lInj.commands[0] === 'AT^LTEFREQLOCK=0',
+			lInj ? 'cmds=' + JSON.stringify(lInj.commands) : '无结果');
 		await clean();
 
-		/* 13d-2. AT+CFUN=1 首次静默超时（不返回 OK 且模组保持 CFUN=0）：
+		/* 13d-2. AT+CFUN=1 常规尝试全部静默超时（不返回 OK 且模组保持 CFUN=0）：
 		 * 正常阶段预算耗尽后必须进入独享恢复保留预算，补发 CFUN=1 并回读 +CFUN: 1，
-		 * 且整段耗时必须压进 ucode 默认 ubus 30s 连接超时以内。 */
-		await hook('TESTCFUN1SILENCE=1');
+		 * 且整段耗时必须压进 ucode 默认 ubus 30s 连接超时以内。
+		 * 注：应答预算扣除前导后单次约 7.8s，正常窗口 13s 内第二次只剩 <2s 片，
+		 * 故注入 2 次静默覆盖正常窗口内全部常规 CFUN=1，第 3 次（恢复窗口补发）放行。 */
+		await hook('TESTCFUN1SILENCE=2');
 		const silenceT0 = Date.now();
 		const lSil = res(await lockRpc({
 			kind: 'lte', type: 3, mobility: 0, bands: '8',
