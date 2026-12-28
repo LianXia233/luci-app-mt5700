@@ -124,6 +124,10 @@ function resolveStatus(state) {
 }
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	load: function () {
 		var listSerial = L.rpc.declare({
 			object: 'file', method: 'list', params: ['path'], expect: { entries: [] }

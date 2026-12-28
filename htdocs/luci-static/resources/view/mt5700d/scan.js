@@ -21,6 +21,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('全网扫频', '基站探测、频段/频点/PCI 扫描与一键锁定，支持无卡探测', 'scan', '基站探测 · 载波扫描');

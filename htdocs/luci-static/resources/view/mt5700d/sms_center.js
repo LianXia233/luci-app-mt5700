@@ -129,6 +129,10 @@ function smsEmpty(kind, icon, title, desc, actionLabel, onAction) {
 /* 字节数人话化统一走 Mt5700d.formatFlow（rpc.js 单一来源），本页不再自留一份 */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('短信中心', '即时短信收发、会话列表、长短信拼接与本地归档', 'sms_center', '即时消息 · 会话管理');

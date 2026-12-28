@@ -16,6 +16,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('网络设置', '锁频策略、邻区探测与 5G 独立组网参数', 'network_settings', '射频频段 · 锁频策略');
