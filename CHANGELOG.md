@@ -6,8 +6,8 @@
 *12 个原生 LuCI 高性能视图 + Rust / Tokio 常驻高并发后端 · 单包融合交付*
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.4.1-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-95%20Releases-16a34a?style=flat-square" alt="Total Versions" />
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases"><img src="https://img.shields.io/badge/Release-v2.4.2-2563eb?style=flat-square&logo=github" alt="Latest Version" /></a>
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC%E6%80%BB%E6%95%B0-96%20Releases-16a34a?style=flat-square" alt="Total Versions" />
   <img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E5%91%A8%E6%9C%9F-70%20Days-0891b2?style=flat-square" alt="Timespan" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
 </p>
@@ -17,14 +17,15 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.1](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.1)（2026-12-24）**
+> **最新正式版：[v2.4.2](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.2)（2026-12-28）**
 >
-> **安全加固与稳定性补丁定版**：外部 WS 握手新增 `Origin` 可信来源白名单（同源端口或命中 `uhttpd` 监听端口，防 CSWSH 与 DNS 重绑定）、共享双栈接口 DNS 下发修复与单次原子提交、短信库容器解码溢出防护，以及配置抽屉标题与报错排版修复；协议版本 `protocol` 保持 `1`，向后兼容 v2.4.0 客户端。
+> **锁频无法注网修复与射频事务稳定性定版**：锁 Band 强制软锁（允许重选/切换）消除 Issue #68 无法恢复驻网根因，锁频/解锁/定时锁频收口为后端原子射频事务并支持失败强制回滚、退出窗口恢复与完整 5s 恢复应答窗口；协议版本 `protocol` 保持 `1`。
 
 ### 🧭 阶段速览与导航
 
 <div align="center">
 
+[🐛 v2.4.2 锁频与射频恢复](#-v242--锁频与射频事务稳定性正式版) &nbsp;•&nbsp;
 [🛡️ v2.4.1 安全与稳定性补丁](#-v241--安全加固与稳定性补丁正式版) &nbsp;•&nbsp;
 [✨ v2.4.0 外部 WS 增强](#-v240--外部-websocket-健康摘要与连接治理) &nbsp;•&nbsp;
 [🌡️ v2.3.0 温度环形缓存共享](#-v230--芯片温度内存环形缓存共享) &nbsp;•&nbsp;
@@ -55,15 +56,17 @@
 
 ---
 
-## 🚧 未发版（Unreleased，下一版本定版候选）
+## 🐛 v2.4.2 · 锁频与射频事务稳定性（正式版）
 
 > [!NOTE]
-> 本小节收录 v2.4.1 正式版发布后合入 `main`、尚未定版发布的补丁。发版时按 AGENTS.md 版本一致性清单统一升版（如 `v2.4.2`），再把本节标题改为对应版本小节并补齐 `docs/release-notes/`。
+> v2.4.2 为正式版：收口 Issue #68 锁 Band 无法恢复注网、PR #69 原子射频事务与 #69/#70 复审加固，以及恢复阶段完整 `AT+CFUN=1` 应答窗口修复；WS 协议版本 `protocol` 保持 `1`。手写发版说明见 `docs/release-notes/v2.4.2.md`。
 
 | 版本 | 发布日期 | 分类 | 主要改进与变更摘要 |
 | :--- | :---: | :--- | :--- |
-| v2.4.1 | 2026-12-28 | `🐛 修复` `♻️ 重构` | **锁频无法注网修复（Issue #68）**：① 锁 Band（`operatetype=3`）在前端 `Parse.buildLockCommand`、后端 `rf::build_command` 与定时锁频三处统一强制 `<forbidFlag>=1`（允许频段内小区重选/切换），消除 `3,0,...` 硬锁把模组钉死在单一小区、射频重启后无法重新驻留的首要根因；锁频表单默认软锁 `1`，`type=3` 隐藏移动性下拉并给出说明，解锁回读不再刷回硬锁；② 新增后端统一射频与锁频原子事务模块 `rf.rs`，复用短信链路已验证的 `CFUN_SET_TIMEOUT=10s`、`CFUN_SWITCH_GAP=1.1s`、`RF_RECOVER_BUDGET=15s` 与 `AT+CFUN?` / `AT+CEREG?` / `AT+C5GREG?` 回读，在单一 `GatePermit` 独占事务（`atomic_section`）里跑完 `CFUN=0 → 锁频 → CFUN=1 → 回读核验`，失败强制补发 `AT+CFUN=1` 并回读确认；`AT+CFUN=1` 直发命令同步用 10s 预算；③ 新增 `lock_freq` RPC 全链路（`rpc.js` / `mt5700.uc` / ACL / ubus 签名 / Rust handler），手动锁频、解锁与扫频一键锁小区不再由前端分步发 CFUN；成功才提示，失败如实展示 `failedAt` / `failedDetail` / `radioRecovered`；手动锁频成功后抑制当前时段定时覆盖；定时锁频复用同一事务且失败不再假成功、无服务自救失败不再重置退避；④ 同步 `sms.rs` 复用公共常量与解析函数，新增 `tests/lock-freq-test.js` 与 mock-modem 端到端故障注入（3s CFUN 延迟、首次 `+CME ERROR: 50`、锁频被拒强制回滚、事务期间并发 AT 不插队）；⑤ 按 Codex P1 收口回滚预算与取消安全：修复原先正常两次 `CFUN=1` 失败后仍轮询 `wait_for_rf` 再叠加回滚补发导致最坏耗时可达 80s+、被 `ubus_rpc` 72s 外层 `timeout` 直接 drop 掉 future 而中断 `restore_radio` 的风险；改为正常阶段受单调截止时间约束（13s 窗口）+ 恢复阶段独享不可挪用的 13s 保留预算，事务本体放入独立 `tokio::spawn` 任务（外层 RPC 超时 drop 仅 detach、不 abort 回滚），回滚与回读改用不可被关闭信号取消的独立 `watch`；预算链严格对齐为 `内部目标 26s < ubus_rpc 28s < 前端 28.5s < ucode ubus.connect() 默认 30s < uhttpd script_timeout 60s`（避免超过 30s 被 ucode 报成「后端无应答」并误开 15s 熔断），未触碰射频的早期失败 `radioRecovered` 如实为 `true`；新增外层 drop future 后仍完成回滚并释放通道的 Rust 单测、`CFUN=1` 首次静默超时 e2e 与预算顺序门禁 |
-| v2.4.2（未发版） | 2026-12-28 | `🐛 修复` `🛡️ 安全` | **锁频原子事务审查后续加固（PR #69 复审 9 项收口）**：① P1 退出与升级安全：`read_loop` 改用每连接独立取消信号（不再直接吃全局 `ctx`，避免 SIGTERM 后读回路先停导致模组应答无人读取）并在真正 teardown 前才关闭，`AtClient::run` 在 teardown 前、`main.rs` 在 5s 后台收尾后分别等待活动射频事务完成（`rf::wait_active_transactions`），`init.d` 显式配置 `procd_set_param term_timeout 25000` 防 procd 默认 5s SIGKILL，确保 SIGTERM/restart/升级落在 `CFUN=0` 窗口也能补发 `AT+CFUN=1` 并回读确认；② P1 快速回滚：`failed=true` 时跳过 `wait_for_rf` 直接进 `restore_radio`，不再把正常窗口剩余时间耗在 CFUN=0 空轮询上（连带避免占满通道 >8s `QUEUE_WAIT_TIMEOUT` 触发前端 `failThreshold=3` 误熔断）；③ P2 严格预算切片：`step` / `query_cfun_state` / 回读全部套外层硬墙钟 `tokio::time::timeout`，把 `COMMAND_GAP` 与 `resync_if_suspect` 前导开销纳入片内，单调截止时间不再被前导叠加顶穿；恢复阶段 `AT+CFUN=1` 的应答窗口与外层墙钟解耦，保留完整 `restore_cfun_timeout`（5s）不被固定前导扣减压成 2.8s（Codex P2 复审修复），外层墙钟仍按 `reply_t + STEP_PRELUDE_BUDGET` 且受剩余恢复保留预算封顶，并补 3.2s 慢回包回归单测；④ P2 参数防注入：`build_command` 对 `bands`/`arfcns`/`pcis`/`scs` 统一 `is_digits` 纯数字白名单，非数字（含 `\r`、引号）一律回落纯解锁常量，兑现「无 AT 注入面」；⑤ P2/P3 状态与调度细节：`wait_for_rf` 返回 `Option<bool>` 区分「读不到(None)」与「读到非 1」，`toggle=false` 读不到 CFUN 时不强发 `CFUN=1` 只如实报未核验；`parse_reg_state` 支持 `+C5GREG:` 且优先查 `C5GREG?` 回退 `CEREG?`，不再单条失败即终止注册观察；模组重连 `note_reconnect` 同步清除 `manual_lock`（NV 锁频已被清空时恢复按当前时段下发）；修正 `handle_sms` 文档注释错位；CHANGELOG 未发版补丁从已发布的 v2.4.1 移入本节；新增 5 项 Rust 回归单测与进程级 SIGTERM 退出恢复 e2e（`shutdown-rf-test.js`）、锁频失败快速回滚与 AT 注入 e2e，Node 门禁同步钉住全部 9 项契约 |
+| v2.4.2 | 2026-12-28 | `🐛 修复` `♻️ 重构` | **锁频无法注网修复（Issue #68）**：① 锁 Band（`operatetype=3`）在前端 `Parse.buildLockCommand`、后端 `rf::build_command` 与定时锁频三处统一强制 `<forbidFlag>=1`（允许频段内小区重选/切换），消除 `3,0,...` 硬锁把模组钉死在单一小区、射频重启后无法重新驻留的首要根因；锁频表单默认软锁 `1`，`type=3` 隐藏移动性下拉并给出说明，解锁回读不再刷回硬锁；② 新增后端统一射频与锁频原子事务模块 `rf.rs`，复用短信链路已验证的 `CFUN_SET_TIMEOUT=10s`、`CFUN_SWITCH_GAP=1.1s`、`RF_RECOVER_BUDGET=15s` 与 `AT+CFUN?` / `AT+CEREG?` / `AT+C5GREG?` 回读，在单一 `GatePermit` 独占事务（`atomic_section`）里跑完 `CFUN=0 → 锁频 → CFUN=1 → 回读核验`，失败强制补发 `AT+CFUN=1` 并回读确认；`AT+CFUN=1` 直发命令同步用 10s 预算；③ 新增 `lock_freq` RPC 全链路（`rpc.js` / `mt5700.uc` / ACL / ubus 签名 / Rust handler），手动锁频、解锁与扫频一键锁小区不再由前端分步发 CFUN；成功才提示，失败如实展示 `failedAt` / `failedDetail` / `radioRecovered`；手动锁频成功后抑制当前时段定时覆盖；定时锁频复用同一事务且失败不再假成功、无服务自救失败不再重置退避；④ 同步 `sms.rs` 复用公共常量与解析函数，新增 `tests/lock-freq-test.js` 与 mock-modem 端到端故障注入（3s CFUN 延迟、首次 `+CME ERROR: 50`、锁频被拒强制回滚、事务期间并发 AT 不插队）；⑤ 按 Codex P1 收口回滚预算与取消安全：修复原先正常两次 `CFUN=1` 失败后仍轮询 `wait_for_rf` 再叠加回滚补发导致最坏耗时可达 80s+、被 `ubus_rpc` 72s 外层 `timeout` 直接 drop 掉 future 而中断 `restore_radio` 的风险；改为正常阶段受单调截止时间约束（13s 窗口）+ 恢复阶段独享不可挪用的 13s 保留预算，事务本体放入独立 `tokio::spawn` 任务（外层 RPC 超时 drop 仅 detach、不 abort 回滚），回滚与回读改用不可被关闭信号取消的独立 `watch`；预算链严格对齐为 `内部目标 26s < ubus_rpc 28s < 前端 28.5s < ucode ubus.connect() 默认 30s < uhttpd script_timeout 60s`（避免超过 30s 被 ucode 报成「后端无应答」并误开 15s 熔断），未触碰射频的早期失败 `radioRecovered` 如实为 `true`；新增外层 drop future 后仍完成回滚并释放通道的 Rust 单测、`CFUN=1` 首次静默超时 e2e 与预算顺序门禁 |
+| v2.4.2 | 2026-12-28 | `🐛 修复` `🛡️ 安全` | **锁频原子事务审查后续加固（PR #69 复审 9 项收口）**：① P1 退出与升级安全：`read_loop` 改用每连接独立取消信号（不再直接吃全局 `ctx`，避免 SIGTERM 后读回路先停导致模组应答无人读取）并在真正 teardown 前才关闭，`AtClient::run` 在 teardown 前、`main.rs` 在 5s 后台收尾后分别等待活动射频事务完成（`rf::wait_active_transactions`），`init.d` 显式配置 `procd_set_param term_timeout 25000` 防 procd 默认 5s SIGKILL，确保 SIGTERM/restart/升级落在 `CFUN=0` 窗口也能补发 `AT+CFUN=1` 并回读确认；② P1 快速回滚：`failed=true` 时跳过 `wait_for_rf` 直接进 `restore_radio`，不再把正常窗口剩余时间耗在 CFUN=0 空轮询上（连带避免占满通道 >8s `QUEUE_WAIT_TIMEOUT` 触发前端 `failThreshold=3` 误熔断）；③ P2 严格预算切片：`step` / `query_cfun_state` / 回读全部套外层硬墙钟 `tokio::time::timeout`，把 `COMMAND_GAP` 与 `resync_if_suspect` 前导开销纳入片内，单调截止时间不再被前导叠加顶穿；恢复阶段 `AT+CFUN=1` 的应答窗口与外层墙钟解耦，保留完整 `restore_cfun_timeout`（5s）不被固定前导扣减压成 2.8s（Codex P2 复审修复），外层墙钟仍按 `reply_t + STEP_PRELUDE_BUDGET` 且受剩余恢复保留预算封顶，并补 3.2s 慢回包回归单测；④ P2 参数防注入：`build_command` 对 `bands`/`arfcns`/`pcis`/`scs` 统一 `is_digits` 纯数字白名单，非数字（含 `\r`、引号）一律回落纯解锁常量，兑现「无 AT 注入面」；⑤ P2/P3 状态与调度细节：`wait_for_rf` 返回 `Option<bool>` 区分「读不到(None)」与「读到非 1」，`toggle=false` 读不到 CFUN 时不强发 `CFUN=1` 只如实报未核验；`parse_reg_state` 支持 `+C5GREG:` 且优先查 `C5GREG?` 回退 `CEREG?`，不再单条失败即终止注册观察；模组重连 `note_reconnect` 同步清除 `manual_lock`（NV 锁频已被清空时恢复按当前时段下发）；修正 `handle_sms` 文档注释错位；CHANGELOG 未发版补丁从已发布的 v2.4.1 移入本节；新增 6 项 Rust 回归单测与进程级 SIGTERM 退出恢复 e2e（`shutdown-rf-test.js`）、锁频失败快速回滚与 AT 注入 e2e，Node 门禁同步钉住全部契约 |
+| v2.4.2 | 2026-12-28 | `🐛 修复` | **恢复补发 CFUN=1 保留完整应答窗口**：`step` 拆分为应答窗口 `reply_budget` 与外层总墙钟 `timeout`——常规阶段仍从预算片内扣 `STEP_PRELUDE_BUDGET`，恢复阶段 `AT+CFUN=1` 不再扣除固定 2.2s 前导（避免 5s 窗口被压成 2.8s 漏掉慢模组 3.2s 延迟 OK），外层墙钟单独按 `min(reply_t + STEP_PRELUDE_BUDGET, 剩余恢复保留预算)` 封顶；mock 新增 `Reply::Delayed` 延迟回包并补 3.2s 慢回包回归单测与 Node 契约断言 |
+| v2.4.2 | 2026-12-28 | `🔧 工程` | **正式发版 `v2.4.2`**：`Makefile` 的 `PKG_VERSION`、`MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.2`，新增 `docs/release-notes/v2.4.2.md`、CHANGELOG 正式版提示与 Release 徽标、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播文案；推送 `v2.4.2` 附注标签触发 `build-openwrt.yml` stable 云编译 |
 
 ## 🛡️ v2.4.1 · 安全加固与稳定性补丁（正式版）
 

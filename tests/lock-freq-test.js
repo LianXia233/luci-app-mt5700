@@ -155,13 +155,14 @@ try {
 	check('P3：handle_sms 紧邻自身文档注释（短信业务入口），不挂到 handle_lock_freq',
 		/\/\/\/ 短信业务入口。所有动作都实时下发 AT，不含任何缓存分支。\s*async fn handle_sms\(/.test(rpcServerRs)
 			&& !/\/\/\/ 短信业务入口[\s\S]{0,300}async fn handle_lock_freq/.test(rpcServerRs));
-	check('P3：CHANGELOG 设未发版小节，2026-12-28 锁频条目不再挂在已发布 v2.4.1 小节下',
+	check('v2.4.2 正式版小节位于 v2.4.1 之上且完整收录 2026-12-28 锁频修复，不回写到已发布小节',
 		(function () {
-			const unreleasedIdx = changelog.indexOf('## 🚧 未发版');
+			const v242Idx = changelog.indexOf('## 🐛 v2.4.2');
 			const v241Idx = changelog.indexOf('## 🛡️ v2.4.1');
-			return unreleasedIdx >= 0 && v241Idx > unreleasedIdx
-				&& changelog.slice(unreleasedIdx, v241Idx).indexOf('锁频无法注网修复（Issue #68') >= 0
-				&& changelog.slice(v241Idx).indexOf('2026-12-28') < 0;
+			if (!(v242Idx >= 0 && v241Idx > v242Idx) || changelog.slice(v241Idx).indexOf('2026-12-28') >= 0) return false;
+			const sec = changelog.slice(v242Idx, v241Idx);
+			return sec.indexOf('锁频无法注网修复（Issue #68') >= 0
+				&& sec.indexOf('恢复补发 CFUN=1 保留完整应答窗口') >= 0;
 		})());
 } catch (e) {
 	failed++;
