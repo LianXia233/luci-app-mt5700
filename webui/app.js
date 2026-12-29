@@ -57,7 +57,7 @@
 	];
 
 	/* 静态资源版本戳：独立版没有 rpcd 的 resource_version，手动跟随 main 发布版本。 */
-	var RESOURCE_VERSION = '2.2.1';
+	var RESOURCE_VERSION = '2.4.5';
 
 	/* LuCI 内置模块 → 垫片导出。main 的模块用 'require baseclass'/'rpc'/
 	 * 'uci'/'fs' 引用内置能力；'poll'/'ui' 等本项目未用到的内置暂不提供，

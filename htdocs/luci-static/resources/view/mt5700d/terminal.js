@@ -131,6 +131,10 @@ function cmdIcon(name, cls) {
 }
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var page = Mt5700.page('AT 调试终端', '底层 AT 指令交互控制台、命令审计与快捷指令预设', 'terminal', 'AT 控制台 · 交互调试');
 		var body = page._body;

@@ -9,7 +9,8 @@ use crate::{log_info, log_warn};
 use crate::atclient::AtClient;
 use crate::config::{BandLock, ScheduleConfig};
 use crate::notify::{Notification, NotifyKind, Notifier, SENDER_SIGNAL};
-use crate::schedconfig::{SchedStatusDto, next_switch_at, next_switch_time, parse_hhmm, seconds_to_next_switch, split_list};
+use crate::rf::{self, LockStep};
+use crate::schedconfig::{SchedStatusDto, next_switch_at, next_switch_time, parse_hhmm, seconds_to_next_switch};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -28,11 +29,6 @@ const FAIL_BACKOFF_MAX: Duration = Duration::from_secs(1800);
 /// 但链路抖动会让 connected 反复跳变，每次跳变都补一次 `CFUN=0/1` + 锁频
 /// 会把模组拖进复位循环，所以刚下发过（默认 2 分钟内）就不再重复。
 const REAPPLY_AFTER_RECONNECT_QUIET: Duration = Duration::from_secs(120);
-
-/// SSB 默认按 30kHz 子载波间隔的频段（sub-6 的 TDD 中高频段）。
-const NR_30KHZ_BANDS: &[i64] = &[41, 48, 77, 78, 79];
-/// 走 120kHz 的毫米波频段，其余（FDD 与低频段）按 15kHz。
-const NR_MMWAVE_BANDS: &[i64] = &[257, 258, 260, 261];
 
 #[derive(Clone, PartialEq)]
 pub struct LockPair {
@@ -64,6 +60,9 @@ pub struct SchedState {
     pub fail_count: u32,
     /// 退避窗口：此刻之前不再重试下发（时段切换不受限）。
     pub retry_not_before: Option<Instant>,
+    /// 用户刚在「网络设置」手动应用过锁频：跳过当前时段的自动下发，
+    /// 避免后台下一轮 tick 立刻把手动设置覆盖回去。时段切换或配置变更时清除。
+    pub manual_lock: bool,
 }
 
 impl Scheduler {
@@ -89,6 +88,7 @@ impl Scheduler {
                 connect_epoch: 0,
                 fail_count: 0,
                 retry_not_before: None,
+                manual_lock: false,
             })),
         })
     }
@@ -105,6 +105,15 @@ impl Scheduler {
         // 新配置（可能已修好频段）值得立即重试，不继承旧配置的退避窗口。
         s.fail_count = 0;
         s.retry_not_before = None;
+        // 用户改了定时配置即恢复自动调度，不再让手动锁频抑制。
+        s.manual_lock = false;
+    }
+
+    /// 手动锁频成功后调用：当前时段不再自动覆盖，直到时段切换或配置变更。
+    pub async fn note_manual_lock(&self) {
+        let mut s = self.state.write().await;
+        s.manual_lock = true;
+        log_info!("已记录手动锁频，当前时段定时锁频不再自动覆盖");
     }
 
     pub async fn status(&self) -> SchedStatusDto {
@@ -192,7 +201,13 @@ impl Scheduler {
             return;
         }
         s.connect_epoch = epoch;
-        if s.applied {
+        if s.manual_lock {
+            // 模组重连/复位会清空 NV 锁频（含用户手动锁的频）：手动抑制必须一并解除。
+            // 否则模组侧已无锁频，tick 又被 manual_lock 静默跳过，形成「谁都不下发」。
+            s.manual_lock = false;
+            s.applied = false;
+            log_info!("模组重连，手动锁频已随复位失效，解除手动抑制并按当前时段重新下发锁频");
+        } else if s.applied {
             log_info!("模组重连，按当前时段重新下发锁频");
             s.applied = false;
         }
@@ -227,31 +242,39 @@ impl Scheduler {
         let target = self.target_mode(now).await;
         let want = self.lock_for(&target).await;
 
-        let (mode, applied, last) = {
+        let (mode, applied, last, manual_lock) = {
             let s = self.state.read().await;
-            (s.current_mode.clone(), s.applied, s.last_applied.clone())
+            (s.current_mode.clone(), s.applied, s.last_applied.clone(), s.manual_lock)
         };
 
         if target != mode || !applied || want != last {
-            // 退避窗口：连续失败后不再每个周期都重试（坏配置否则会周期性
-            // 复位射频并刷推送）。时段切换（target != mode）是新意图，不受退避限制。
-            let in_backoff = {
-                let s = self.state.read().await;
-                target == mode
-                    && s.retry_not_before.is_some_and(|t| Instant::now() < t)
-            };
-            if in_backoff {
-                // 静默跳过：失败时已记过 warn，这里再记就是每周期一条噪声。
+            // 手动锁频刚应用过且仍在当前时段：不自动覆盖用户设置。
+            if manual_lock && target == mode {
+                // 静默跳过自动下发，无服务兜底仍继续生效。
             } else {
-                let ok = if !target.is_empty() {
-                    log_info!("时段切换: {} -> {}", or_none(&mode), target);
-                    self.apply_lock(&want, &target).await
-                } else if applied {
-                    log_info!("当前时段无需锁频，解锁所有频段");
-                    self.apply_lock(&unlock_config(), "解锁").await
-                } else {
-                    true
+                // 时段切换或配置变更，恢复定时调度意图。
+                if manual_lock {
+                    self.state.write().await.manual_lock = false;
+                }
+                // 退避窗口：连续失败后不再每个周期都重试（坏配置否则会周期性
+                // 复位射频并刷推送）。时段切换（target != mode）是新意图，不受退避限制。
+                let in_backoff = {
+                    let s = self.state.read().await;
+                    target == mode
+                        && s.retry_not_before.is_some_and(|t| Instant::now() < t)
                 };
+                if in_backoff {
+                    // 静默跳过：失败时已记过 warn，这里再记就是每周期一条噪声。
+                } else {
+                    let ok = if !target.is_empty() {
+                        log_info!("时段切换: {} -> {}", or_none(&mode), target);
+                        self.apply_lock(&want, &target).await
+                    } else if applied {
+                        log_info!("当前时段无需锁频，解锁所有频段");
+                        self.apply_lock(&unlock_config(), "解锁").await
+                    } else {
+                        true
+                    };
                 let mut s = self.state.write().await;
                 if ok {
                     s.current_mode = target.clone();
@@ -269,6 +292,7 @@ impl Scheduler {
                         s.fail_count,
                         delay.as_secs()
                     );
+                }
                 }
             }
         }
@@ -298,8 +322,12 @@ impl Scheduler {
 
         // 锁频锁到了没有覆盖的小区会一直无服务，这时解锁比守着配置更重要。
         log_warn!("网络无服务已持续 {}s，解锁频段恢复", down.as_secs());
-        self.apply_lock(&unlock_config(), "恢复").await;
-        self.state.write().await.last_service_at = Instant::now();
+        let recovered = self.apply_lock(&unlock_config(), "恢复").await;
+        // 只有确认射频恢复且解锁命令成功才重置计时器；否则保持原起点，
+        // 让下一轮 tick 继续自救，而不是把失联状态静默推迟一个超时周期。
+        if recovered {
+            self.state.write().await.last_service_at = Instant::now();
+        }
     }
 
     fn modem_busy_recently(&self) -> bool {
@@ -336,7 +364,7 @@ impl Scheduler {
     async fn has_service(&self) -> bool {
         for cmd in ["AT+C5GREG?", "AT+CEREG?", "AT+CREG?"] {
             if let Ok(resp) = self.client.send_command(&self.ctx, cmd, crate::atclient::COMMAND_TIMEOUT, None).await {
-                if registered(&resp.text()) {
+                if rf::registered(&resp.text()) {
                     return true;
                 }
             }
@@ -344,16 +372,18 @@ impl Scheduler {
         false
     }
 
-    /// 下发一次完整的锁频切换。
-    /// 返回是否成功：至少下发一条锁频命令且均 OK；一条锁频命令都未下发时视为失败。
+    /// 下发一次完整的锁频切换（复用 [`rf::apply_lock_transaction`] 原子事务）。
+    /// 返回是否成功：命令回读核验通过且射频确认恢复；任何失败都触发射频回滚。
     async fn apply_lock(&self, cfg: &LockPair, mode: &str) -> bool {
         // 先生成命令再决定动不动射频：LTE/NR 都生成不出命令（如出厂配置
         // type=3 但 bands 为空、解锁开关全关）时，CFUN=0/1 白打一轮会把 WAN
         // 断一次，叠加失败重试就成了周期性复位循环。此时直接跳过，不碰射频、
         // 不推通知，由 tick 的退避窗口拉长重试间隔。
-        let lte = self.lte_command(&cfg.lte).await;
-        let nr = self.nr_command(&cfg.nr).await;
-        if lte.is_none() && nr.is_none() {
+        let steps: Vec<LockStep> = self.lte_command(&cfg.lte).await.into_iter()
+            .chain(self.nr_command(&cfg.nr).await)
+            .map(|(command, action)| LockStep { command, action })
+            .collect();
+        if steps.is_empty() {
             log_warn!("{mode}：生成不出任何锁频/解锁命令（频段为空或解锁开关关闭），跳过本轮，不切换飞行模式");
             return false;
         }
@@ -366,66 +396,18 @@ impl Scheduler {
         let sched = self.state.read().await.cfg.clone();
         log_info!("开始切换到{mode}锁频设置 (第 {switch_count} 次)");
 
-        let mut done: Vec<String> = Vec::new();
-        let mut lock_ok = true;
-        let mut lock_attempts = 0usize;
-
-        if sched.toggle_airplane {
-            match self.client.send_command(&self.ctx, "AT+CFUN=0", crate::atclient::COMMAND_TIMEOUT, None).await {
-                Ok(r) if r.ok() => {
-                    log_info!("已进入飞行模式");
-                    if !sleep_ctx(&self.ctx, Duration::from_secs(2)).await {
-                        return false;
-                    }
-                }
-                _ => log_warn!("进入飞行模式失败"),
-            }
+        let res = rf::apply_lock_transaction(
+            &self.ctx,
+            &self.client,
+            &format!("schedule.{mode}"),
+            &steps,
+            sched.toggle_airplane,
+        ).await;
+        if let Some(detail) = &res.failed_detail {
+            log_warn!("定时锁频切换失败于 {}：{}", res.failed_at.as_deref().unwrap_or("未知"), detail);
         }
 
-        if let Some((cmd, action)) = lte {
-            lock_attempts += 1;
-            if self.run_lock_command(&cmd, &action).await {
-                done.push(action);
-            } else {
-                lock_ok = false;
-            }
-            if !sleep_ctx(&self.ctx, Duration::from_secs(1)).await {
-                return false;
-            }
-        }
-
-        if let Some((cmd, action)) = nr {
-            lock_attempts += 1;
-            if self.run_lock_command(&cmd, &action).await {
-                done.push(action);
-            } else {
-                lock_ok = false;
-            }
-            if !sleep_ctx(&self.ctx, Duration::from_secs(1)).await {
-                return false;
-            }
-        }
-
-        if sched.toggle_airplane {
-            match self.client.send_command(&self.ctx, "AT+CFUN=1", crate::atclient::COMMAND_TIMEOUT, None).await {
-                Ok(r) if r.ok() => {
-                    log_info!("已退出飞行模式");
-                    done.push("切飞行模式".into());
-                }
-                _ => log_warn!("退出飞行模式失败"),
-            }
-            if !sleep_ctx(&self.ctx, Duration::from_secs(3)).await {
-                return false;
-            }
-        }
-
-        // 一条锁频命令都未下发（如 type=3 且 bands 为空）视为失败，避免空操作被标成 applied
-        if lock_attempts == 0 {
-            log_warn!("未生成任何锁频命令（配置可能为空），视为下发失败");
-            lock_ok = false;
-        }
-
-        let actions = if done.is_empty() { "未执行任何操作".to_string() } else { done.join("、") };
+        let actions = if res.steps_done.is_empty() { "未执行任何操作".to_string() } else { res.steps_done.join("、") };
         let notifier = self.notifier.clone();
         /*
          * 正文里的时刻和 Notification.time 取同一次 now：原来各取一次，相差可达数秒，
@@ -440,40 +422,18 @@ impl Scheduler {
             lock_summary("NR", &cfg.nr),
             actions,
             switch_count,
-            if lock_ok { "成功" } else { "失败" }
+            if res.success { "成功" } else { "失败" }
         );
         tokio::spawn(async move {
             notifier
                 .notify(Notification { sender: SENDER_SIGNAL.into(), content, kind: NotifyKind::Signal, memory_full: false, time: now_text, qq_card: None })
                 .await;
         });
-        log_info!("定时锁频切换完成: {}（{}）", actions, if lock_ok { "成功" } else { "失败" });
-        lock_ok
+        log_info!("定时锁频切换完成: {}（{}）", actions, if res.success { "成功" } else { "失败" });
+        res.success
     }
 
-    async fn run_lock_command(&self, cmd: &str, action: &str) -> bool {
-        log_info!("下发 {}: {}", action, cmd);
-        match self.client.send_command(&self.ctx, cmd, crate::atclient::COMMAND_TIMEOUT, None).await {
-            Ok(r) if r.ok() => {
-                log_info!("{} 成功", action);
-                true
-            }
-            Ok(r) => {
-                log_warn!("{} 失败: {}", action, r.text());
-                false
-            }
-            Err(e) => {
-                log_warn!("{} 失败: {}", action, e);
-                false
-            }
-        }
-    }
-
-    /// 组装 `AT^LTEFREQLOCK=<operatetype>,<forbidFlag>,<num>,...`（手册 13.12）。
-    ///
-    /// `<forbidFlag>` 固定写 0：手册 13.12.3 定义 0=不允许重选和切换、1=允许，
-    /// 定时锁频的语义就是「到这个时间点必须驻留在指定频点/小区」，
-    /// 允许重选会让锁定形同虚设。
+    /// 组装定时锁频的 LTE 命令（经 [`rf::build_command`] 统一兜底锁 Band 的移动性标志）。
     async fn lte_command(&self, l: &BandLock) -> Option<(String, String)> {
         let sched = self.state.read().await.cfg.clone();
         if l.type_ <= 0 {
@@ -482,46 +442,11 @@ impl Scheduler {
             }
             return Some(("AT^LTEFREQLOCK=0".into(), "LTE解锁".into()));
         }
-
-        let bands = split_list(&l.bands);
-        if bands.is_empty() {
-            return None;
-        }
-
-        match l.type_ {
-            3 => Some((
-                format!("AT^LTEFREQLOCK=3,0,{},\"{}\"", bands.len(), bands.join(",")),
-                format!("LTE锁频(类型{})", l.type_),
-            )),
-            1 | 2 => {
-                let arfcns = split_list(&l.arfcns);
-                if arfcns.len() != bands.len() {
-                    log_warn!("LTE 锁频：频段与频点数量不一致({}/{})，改为解锁", bands.len(), arfcns.len());
-                    return Some(("AT^LTEFREQLOCK=0".into(), "LTE解锁".into()));
-                }
-                if !validate_pairs(&bands, &arfcns, crate::schedconfig::lte_band_arfcn(), "LTE") {
-                    return Some(("AT^LTEFREQLOCK=0".into(), "LTE解锁".into()));
-                }
-                if l.type_ == 1 {
-                    return Some((
-                        format!("AT^LTEFREQLOCK=1,0,{},\"{}\",\"{}\"", bands.len(), bands.join(","), arfcns.join(",")),
-                        "LTE锁频(类型1)".into(),
-                    ));
-                }
-                let pcis = split_list(&l.pcis);
-                if pcis.len() != bands.len() {
-                    log_warn!("LTE 小区锁定：PCI 数量与频段不一致({}/{})，改为解锁", bands.len(), pcis.len());
-                    return Some(("AT^LTEFREQLOCK=0".into(), "LTE解锁".into()));
-                }
-                Some((
-                    format!("AT^LTEFREQLOCK=2,0,{},\"{}\",\"{}\",\"{}\"", bands.len(), bands.join(","), arfcns.join(","), pcis.join(",")),
-                    "LTE锁频(类型2)".into(),
-                ))
-            }
-            _ => Some(("AT^LTEFREQLOCK=0".into(), "LTE解锁".into())),
-        }
+        // 锁频点/锁小区保留硬锁 0；锁 Band 由 rf::build_command 强制 1。
+        rf::build_command("lte", l.type_, 0, &l.bands, &l.arfcns, "", &l.pcis)
     }
 
+    /// 组装定时锁频的 NR 命令（经 [`rf::build_command`] 统一兜底锁 Band 的移动性标志）。
     async fn nr_command(&self, l: &BandLock) -> Option<(String, String)> {
         let sched = self.state.read().await.cfg.clone();
         if l.type_ <= 0 {
@@ -530,59 +455,8 @@ impl Scheduler {
             }
             return Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into()));
         }
-
-        let bands = split_list(&l.bands);
-        if bands.is_empty() {
-            return None;
-        }
-
-        match l.type_ {
-            3 => Some((
-                format!("AT^NRFREQLOCK=3,0,{},\"{}\"", bands.len(), bands.join(",")),
-                format!("NR锁频(类型{})", l.type_),
-            )),
-            1 | 2 => {
-                let arfcns = split_list(&l.arfcns);
-                if arfcns.len() != bands.len() {
-                    log_warn!("NR 锁频：频段与频点数量不一致({}/{})，改为解锁", bands.len(), arfcns.len());
-                    return Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into()));
-                }
-                let mut scs = split_list(&l.scs_types);
-                if scs.is_empty() {
-                    scs = auto_detect_scs(&bands);
-                }
-                if scs.len() != bands.len() {
-                    log_warn!("NR 锁频：SCS 数量与频段不一致({}/{})，改为解锁", bands.len(), scs.len());
-                    return Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into()));
-                }
-                if !validate_pairs(&bands, &arfcns, crate::schedconfig::nr_band_arfcn(), "NR") {
-                    return Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into()));
-                }
-                if l.type_ == 1 {
-                    return Some((
-                        format!("AT^NRFREQLOCK=1,0,{},\"{}\",\"{}\",\"{}\"", bands.len(), bands.join(","), arfcns.join(","), scs.join(",")),
-                        "NR锁频(类型1)".into(),
-                    ));
-                }
-                let pcis = split_list(&l.pcis);
-                if pcis.len() != bands.len() {
-                    log_warn!("NR 小区锁定：PCI 数量与频段不一致({}/{})，改为解锁", bands.len(), pcis.len());
-                    return Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into()));
-                }
-                Some((
-                    format!(
-                        "AT^NRFREQLOCK=2,0,{},\"{}\",\"{}\",\"{}\",\"{}\"",
-                        bands.len(),
-                        bands.join(","),
-                        arfcns.join(","),
-                        scs.join(","),
-                        pcis.join(",")
-                    ),
-                    "NR锁频(类型2)".into(),
-                ))
-            }
-            _ => Some(("AT^NRFREQLOCK=0".into(), "NR解锁".into())),
-        }
+        // 锁频点/锁小区保留硬锁 0；锁 Band 由 rf::build_command 强制 1。
+        rf::build_command("nr", l.type_, 0, &l.bands, &l.arfcns, &l.scs_types, &l.pcis)
     }
 }
 
@@ -633,75 +507,6 @@ fn is_night(cfg: &ScheduleConfig, now: chrono::DateTime<crate::localtime::Tz>) -
     } else {
         cur >= start && cur < end
     }
-}
-
-/// 匹配含 +CxREG 的查询应答（实际下发 C5GREG / CEREG / CREG）。
-/// 按 3GPP 27.007，查询应答是 "+CxREG: <n>,<stat>[,...]"，<stat> 为 1=已注册本地网络，5=已注册漫游网络。
-fn registered(text: &str) -> bool {
-    let mut rest = text;
-    while let Some(rel) = rest.find("REG:") {
-        let after = &rest[rel + 4..];
-        // 跳过空白后读第一个整数 <n>
-        let after = after.trim_start();
-        let n_len = after.chars().take_while(|c| c.is_ascii_digit()).count();
-        if n_len == 0 {
-            rest = after;
-            continue;
-        }
-        let after_n = &after[n_len..];
-        if let Some(comma) = after_n.find(',') {
-            let stat_part = after_n[comma + 1..].trim_start();
-            let stat_digits: String = stat_part.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(v) = stat_digits.parse::<u32>() {
-                if v == 1 || v == 5 {
-                    return true;
-                }
-            }
-        }
-        rest = after;
-    }
-    false
-}
-
-fn validate_pairs(bands: &[String], arfcns: &[String], table: &std::collections::HashMap<i64, (i64, i64)>, kind: &str) -> bool {
-    for (i, band_s) in bands.iter().enumerate() {
-        let band: i64 = match band_s.parse() {
-            Ok(b) => b,
-            Err(_) => {
-                log_warn!("{} 锁频参数不是数字: 频段 {:?}", kind, band_s);
-                return false;
-            }
-        };
-        // ARFCN 按 64 位解析：配置校验允许到 4294967295。
-        let arfcn: i64 = match arfcns[i].parse() {
-            Ok(a) => a,
-            Err(_) => {
-                log_warn!("{} 锁频参数不是数字: 频点 {:?}", kind, arfcns[i]);
-                return false;
-            }
-        };
-        if let Some((lo, hi)) = table.get(&band) {
-            if arfcn < *lo || arfcn > *hi {
-                log_warn!("{} 频段 {} 与频点 {} 不匹配(应在 {}-{})", kind, band, arfcn, lo, hi);
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// 未显式配置时按频段推断 SSB 的子载波间隔类型。
-/// 取值含义：0=15kHz 1=30kHz 3=120kHz。
-fn auto_detect_scs(bands: &[String]) -> Vec<String> {
-    bands
-        .iter()
-        .map(|b| match b.parse::<i64>() {
-            Err(_) => "1".to_string(),
-            Ok(band) if NR_MMWAVE_BANDS.contains(&band) => "3".to_string(),
-            Ok(band) if NR_30KHZ_BANDS.contains(&band) => "1".to_string(),
-            Ok(_) => "0".to_string(),
-        })
-        .collect()
 }
 
 fn lock_summary(kind: &str, l: &BandLock) -> String {
@@ -764,13 +569,21 @@ mod tests {
         assert!(nrx.try_recv().is_err(), "空转失败不该推通知");
     }
 
-    /// 有效配置照常下发锁频命令（回归：先算命令再动射频的重排不改变正常路径）。
+    /// 有效配置照常下发锁频命令，且锁 Band（type=3）必须带 forbidFlag=1。
     #[tokio::test]
-    async fn valid_lock_still_sends_lock_commands() {
+    async fn valid_lock_sends_band_lock_with_mobility_allowed() {
         let (urc_tx, _urc_rx) = tokio::sync::mpsc::channel(8);
         let client = AtClient::new(crate::config::default_config().at, urc_tx);
         let (_ctx_tx, ctx_rx) = tokio::sync::watch::channel(false);
-        let modem = attach_mock_modem(client.clone(), ctx_rx.clone(), |_| Reply::ok(&[])).await;
+        let modem = attach_mock_modem(client.clone(), ctx_rx.clone(), |cmd| {
+            match cmd {
+                "AT+CFUN?" => Reply::ok(&["+CFUN: 1"]),
+                "AT+CEREG?" => Reply::ok(&["+CEREG: 0,1"]),
+                "AT^LTEFREQLOCK?" => Reply::Lines(vec!["^LTEFREQLOCK: 3".into(), "1,1".into(), "\"8\"".into(), "OK".into()]),
+                "AT^NRFREQLOCK?" => Reply::Lines(vec!["^NRFREQLOCK: 0,0,0,\"\"".into(), "OK".into()]),
+                _ => Reply::ok(&[]),
+            }
+        }).await;
         let (notifier, _nrx) = Notifier::new(crate::config::default_config().notification);
         let mut cfg = crate::config::default_config().schedule;
         cfg.toggle_airplane = false; // 测试不真的等飞行模式睡眠
@@ -781,7 +594,8 @@ mod tests {
         let ok = sched.apply_lock(&sched.lock_for("日间").await, "日间").await;
         assert!(ok, "有效配置应成功");
         let cmds = modem.cmds();
-        assert!(cmds.iter().any(|c| c.starts_with("AT^LTEFREQLOCK=3")), "应下发 LTE 锁频：{cmds:?}");
+        assert!(cmds.iter().any(|c| c == "AT^LTEFREQLOCK=3,1,1,\"8\""), "锁 Band 必须使用 forbidFlag=1：{cmds:?}");
+        assert!(!cmds.iter().any(|c| c.starts_with("AT^LTEFREQLOCK=3,0,")), "不得下发锁 Band 硬锁：{cmds:?}");
     }
 
     #[tokio::test]

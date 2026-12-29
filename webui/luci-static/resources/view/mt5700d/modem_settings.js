@@ -20,6 +20,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var page = Mt5700.page('模组设置', '硬件信息遥测、SIM/USIM 状态、射频模式与系统重置控制', 'modem_settings', '模组核心 · 硬件控制');
 		var body = page._body;

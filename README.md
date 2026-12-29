@@ -25,7 +25,7 @@
 <p align="center">
   <b>🐧 脱离 OpenWrt 专有组件</b>：将 12 个现代化管理视图、Rust/Tokio 原生后端与外部 WebSocket RPC 完整迁移至通用 Linux<br>
   无缝替代 LuCI / ubus / UCI · 纯 Rust 异步并发后端 · systemd 原生守护 · 串口独占优先级调度 · 官方 amd64/arm64 deb 云编译<br>
-  <b>v2.2.1</b>：同步 main v2.2.1（Rust 原生后端、外部 WebSocket RPC、QQ 扫码绑定、AT 权威时刻 <code>at_ms</code>、短信中心移动端排版优化）
+  <b>v2.4.5</b>：同步 main v2.4.5（锁频原子事务、芯片温度环形缓存、/healthz 健康摘要、PC / 移动端 LuCI 响应式与极简模式视觉精修）
 </p>
 
 <p align="center">
@@ -151,10 +151,10 @@ Debian 分支采用高内聚、低耦合的松散分层架构设计，实现了�
 
 ```bash
 # 适用于树莓派 4/5、ARM 工业网关 (aarch64 / arm64)
-sudo apt install ./at-webserver_2.2.1-1_arm64.deb
+sudo apt install ./at-webserver_2.4.5-1_arm64.deb
 
 # 适用于 PC、x86 软路由、云服务器、虚拟机 (x86_64 / amd64)
-sudo apt install ./at-webserver_2.2.1-1_amd64.deb
+sudo apt install ./at-webserver_2.4.5-1_amd64.deb
 ```
 
 > [!TIP]
@@ -368,7 +368,7 @@ Debian 分支提供了标准的 RESTful 与全双工通信接口，支持自动�
 | **编译机制** | 依赖对应架构的 OpenWrt SDK | 原生 `cargo build` 或一键 `build-deb.sh` |
 | **前端资源** | 可在构建期执行压缩（`LUCI_MINIFY_JS`） | **保持源码直出不压缩**，极其利于排查与二开 |
 | **CI 云编译** | GitHub Actions 矩阵构建 ipk/apk | GitHub 官方原生 x86_64 与 arm64 双 runner 构建 deb |
-| **发布标签** | `v*`（如 `v2.2.1`） | 空间完全隔离的 `debian-v*`（如 `debian-v2.2.1`） |
+| **发布标签** | `v*`（如 `v2.4.5`） | 空间完全隔离的 `debian-v*`（如 `debian-v2.4.5`） |
 
 ---
 

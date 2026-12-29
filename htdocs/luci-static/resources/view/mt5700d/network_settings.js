@@ -11,10 +11,15 @@
 /**
  * 网络设置页面：LTE/NR 锁频、邻区扫描（MONNC）、
  * 5G 选项（C5GOPTION）、网络拒绝原因（^REJINFO 主动上报）。
- * 锁频应用流程：飞行模式 → 下发锁频命令 → 关闭飞行模式 → 重新查询。
+ * 锁频应用流程：一次后端原子事务（CFUN=0 → 锁频 → CFUN=1 → 回读核验 +
+ * 失败强制回滚射频），前端不再逐条发 CFUN，避免 2s 超时与后台命令插队。
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('网络设置', '锁频策略、邻区探测与 5G 独立组网参数', 'network_settings', '射频频段 · 锁频策略');
@@ -22,9 +27,11 @@ return L.view.extend({
 
 
 		/* ---------- 锁频编辑器状态 ---------- */
+		/* 移动性默认软锁 1：锁 Band(type=3) 强制 1；锁频点/锁小区默认也允许重选，
+		 * 需要钉死小区时再手动选 0，避免默认就锁死导致无法注网（Issue #68）。 */
 		var lockState = {
-			lteType: 0, lteMobility: 0, lteItems: [{}],
-			nrType: 0, nrMobility: 0, nrItems: [{}]
+			lteType: 0, lteMobility: 1, lteItems: [{}],
+			nrType: 0, nrMobility: 1, nrItems: [{}]
 		};
 
 		/* LTE 锁频 + NR 锁频：表单相近且各自不高，双列并排省掉两整行占位 */
@@ -174,14 +181,21 @@ return L.view.extend({
 				var type = lockState[kind + 'Type'];
 				var items = lockState[kind + 'Items'];
 				mobWrap.innerHTML = '';
-				if (type !== 0) {
+				if (type === 3) {
+					/* 锁 Band 不能用硬锁：forbidFlag=0 会把模组钉死在单一小区，
+					 * CFUN 软重启后无法重新驻留，表现为无法注网（Issue #68）。
+					 * 这里固定 1，并隐藏下拉，避免用户误选导致掉网。 */
+					lockState[kind + 'Mobility'] = 1;
+					mobWrap.appendChild(E('div', { 'class': 'mt5700-hint' },
+						'锁 Band 自动允许频段内小区重选与切换（forbidFlag=1），避免锁死小区后无法注网'));
+				} else if (type === 1 || type === 2) {
 					/* 手册 13.12.3 / 13.13.3：第二个参数是 <forbidFlag>「禁止移动性 flag」，
 					 * 只有两个合法值 —— 0 = 不允许重选和切换（锁死），1 = 允许重选和切换。
 					 * 早先这里做成「低/中/高移动性」三档：2 是手册外的取值（模组会报错），
 					 * 名称也把语义讲偏了。 */
 					var mobSel = Mt5700.select([
-						{ label: '不允许重选和切换（硬锁）', value: '0' },
-						{ label: '允许重选和切换（软锁）', value: '1' }
+						{ label: '允许重选和切换（软锁）', value: '1' },
+						{ label: '不允许重选和切换（硬锁）', value: '0' }
 					], String(lockState[kind + 'Mobility']));
 					mobSel.addEventListener('change', function () { lockState[kind + 'Mobility'] = parseInt(mobSel.value, 10); });
 					mobWrap.appendChild(Mt5700.formGroup('移动性限制', mobSel));
@@ -236,7 +250,8 @@ return L.view.extend({
 			var typeMatch = lines[head].match(new RegExp(prefix.replace('^', '\\^') + ':\\s*(\\d+)'));
 			if (!typeMatch) return null;
 			var lockType = Number(typeMatch[1]);
-			if (lockType === 0) return { lockType: 0, mobility: 0, items: [{}] };
+			/* 未锁频时不要把表单刷回硬锁 0：默认保持软锁 1，避免下次锁 Band 误用硬锁。 */
+			if (lockType === 0) return { lockType: 0, mobility: 1, items: [{}] };
 			var nm = (lines[head + 1] || '0,0').split(',').map(Number);
 			var mobility = nm[0], num = nm[1];
 			var items = [];
@@ -251,50 +266,55 @@ return L.view.extend({
 			return { lockType: lockType, mobility: mobility, items: items.length ? items : [{}] };
 		}
 
-		/* ---------- 应用锁频 ---------- */
+		/* ---------- 应用锁频（后端原子事务） ---------- */
+
+		function lockParams(kind, type, mobility, items) {
+			var l = Parse.toLockLists(kind, type, items);
+			return {
+				kind: kind,
+				type: type,
+				/* type=3 强制软锁：前端与后端双重兜底 */
+				mobility: type === 3 ? 1 : mobility,
+				bands: l.bands,
+				arfcns: l.arfcns,
+				scs_types: l.scs_types,
+				pcis: l.pcis,
+				toggle_airplane: true
+			};
+		}
+
+		function reportLockFailure(label, res) {
+			var detail = (res && (res.failedDetail || res.error)) || '锁频设置失败';
+			var at = res && res.failedAt ? '（失败步骤：' + res.failedAt + '）' : '';
+			var radio = res && res.radioRecovered === false
+				? '；射频未确认恢复，请检查 AT+CFUN? 或手动执行 AT+CFUN=1'
+				: '';
+			Mt5700.error(label + '锁频失败：' + detail + at + radio);
+		}
 
 		var busy = false;
 		function applyLock(kind) {
 			if (busy) return;
 			busy = true;
 			var label = kind.toUpperCase();
-			var cmd;
+			var params;
 			try {
-				var items = lockState[kind + 'Items'];
-				var type = lockState[kind + 'Type'];
-				var mobility = lockState[kind + 'Mobility'];
-				if (type === 0) {
-					cmd = (kind === 'lte' ? 'AT^LTEFREQLOCK=0' : 'AT^NRFREQLOCK=0');
-				} else {
-					cmd = Parse.buildLockCommand(kind, type, mobility, items);
-				}
+				params = lockParams(kind, lockState[kind + 'Type'], lockState[kind + 'Mobility'], lockState[kind + 'Items']);
 			} catch (err) {
 				Mt5700.error(err.message || '锁频参数错误');
 				busy = false;
 				return;
 			}
-			Mt5700.info('正在应用 ' + label + ' 锁频（先切飞行模式）…');
-			var radioOff = false;
-			Ui.setFlightMode(true).then(function (ok) {
-				if (!ok) throw new Error('开启飞行模式失败');
-				radioOff = true;
-				return Ui.sleep(1000);
-			}).then(function () {
-				return Mt5700d.client.sendCommand(cmd);
-			}).then(function (res) {
-				if (!res.success) throw new Error(Ui.atErrorText(res, label + '锁频设置失败'));
-				Mt5700.success(label + '锁频设置成功');
-				return Ui.sleep(2000);
-			}).then(function () {
-				return Ui.setFlightMode(false);
-			}).then(function (off) {
-				if (!off) throw new Error('关闭飞行模式失败');
-				return Ui.sleep(2000);
-			}).then(function () {
+			Mt5700.info('正在应用 ' + label + ' 锁频（后端原子事务：切换射频并核验状态）…');
+			Mt5700d.client.lockFreq(params).then(function (res) {
+				if (!res || !res.success) {
+					reportLockFailure(label, res);
+				} else {
+					Mt5700.success(label + '锁频设置成功（射频与锁频状态已核验）');
+				}
 				return fetchCurrent();
 			}).catch(function (err) {
 				Mt5700.error(err.message || '锁频设置失败');
-				if (radioOff) Ui.setFlightMode(false).catch(function () {});
 			}).then(function () { busy = false; });
 		}
 
@@ -493,7 +513,7 @@ return L.view.extend({
 			if (busy) return;
 			busy = true;
 			var kind = cell.type === 'LTE' ? 'lte' : 'nr';
-			var cmd;
+			var params;
 			try {
 				if (cell.band == null) throw new Error('无法由频点 ' + cell.arfcn + ' 判断频段，请在上方锁频表单中手动选择');
 				var arfcn = String(cell.arfcn).trim();
@@ -501,31 +521,33 @@ return L.view.extend({
 				var pci = String(cell.pci).trim();
 				if (!/^\d+$/.test(pci)) throw new Error(cell.type + ' PCI 必须为整数');
 				var scs = cell.scs != null ? cell.scs : Parse.getDefaultScsType(cell.band);
-				cmd = kind === 'lte'
-					? 'AT^LTEFREQLOCK=2,0,1,"' + cell.band + '","' + arfcn + '","' + pci + '"'
-					: 'AT^NRFREQLOCK=2,0,1,"' + cell.band + '","' + arfcn + '","' + scs + '","' + pci + '"';
+				/* 锁小区(type=2)保留 forbidFlag=0 钉住指定 PCI，但同样走后端原子事务：
+				 * 保证 CFUN=0/1 间隔 >1s、10s 预算、回读确认与失败回滚。 */
+				params = {
+					kind: kind,
+					type: 2,
+					mobility: 0,
+					bands: String(cell.band),
+					arfcns: arfcn,
+					scs_types: kind === 'nr' ? String(scs) : '',
+					pcis: pci,
+					toggle_airplane: true
+				};
 			} catch (err) {
 				Mt5700.error(err.message);
 				busy = false;
 				return;
 			}
-			var radioOff = false;
-			Ui.setFlightMode(true).then(function (ok) {
-				if (!ok) throw new Error('开启飞行模式失败');
-				radioOff = true;
-				return Ui.sleep(1000);
-			}).then(function () {
-				return Mt5700d.client.sendCommand(cmd);
-			}).then(function (res) {
-				if (!res.success) throw new Error(Ui.atErrorText(res, '锁定失败'));
-				return Ui.setFlightMode(false);
-			}).then(function (off) {
-				if (!off) throw new Error('关闭飞行模式失败');
-				Mt5700.success('已锁定 ' + cell.type + ' PCI ' + cell.pci);
+			Mt5700.info('正在锁定 ' + cell.type + ' PCI ' + cell.pci + '（后端原子事务）…');
+			Mt5700d.client.lockFreq(params).then(function (res) {
+				if (!res || !res.success) {
+					reportLockFailure('', res);
+				} else {
+					Mt5700.success('已锁定 ' + cell.type + ' PCI ' + cell.pci);
+				}
 				return fetchCurrent();
 			}).catch(function (err) {
 				Mt5700.error(err.message || '锁定失败');
-				if (radioOff) Ui.setFlightMode(false).catch(function () {});
 			}).then(function () { busy = false; });
 		}
 

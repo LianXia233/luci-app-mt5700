@@ -401,6 +401,10 @@ function dedupKey(e) {
 }
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	load: function () {
 		return L.uci.load('mt5700d').then(function () {
 			var logFile = L.uci.get('mt5700d', 'config', 'log_file') || '';

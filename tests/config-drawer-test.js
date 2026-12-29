@@ -90,6 +90,13 @@ check('抽屉背景使用 --mt5700-float-bg 兜底并显式适配 html.at-dark�
 	&& /html\.at-dark \.mt5700-drawer\{/.test(drawerJs)
 	&& /\.mt5700-drawer-close\{[^}]*color:inherit;/.test(drawerJs),
 	'暗色背景与文字可读性');
+check('标题预留关闭键空间，错误条独占整行且空态不撑高底部按钮区',
+	/\.mt5700-drawer-head h3\{[^}]*padding-right:46px/.test(drawerJs)
+	&& /\.mt5700-drawer-head p\{[^}]*padding-right:46px/.test(drawerJs)
+	&& /display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end/.test(drawerJs)
+	&& /\.mt5700-drawer-err\{[^}]*flex:0 0 100%/.test(drawerJs)
+	&& /\.mt5700-drawer-err:empty\{display:none;\}/.test(drawerJs),
+	'标题避让 × 与错误条整行排版');
 
 const fails = results.filter(function (r) { return !r.ok; });
 console.log('\n===== 结果: ' + (results.length - fails.length) + '/' + results.length + ' 通过 =====');

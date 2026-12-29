@@ -14,8 +14,10 @@ RestartSec=3
 SupplementaryGroups=dialout
 
 # 优雅退出：WebUI 重启按钮 / systemctl restart 均走 SIGTERM
+# 与 main 的 procd term_timeout=20000 对齐：退出屏障 rf::wait_active_transactions
+# 最多等待 15s 让锁频事务补发 CFUN=1 并回读，留出余量避免 systemd SIGKILL 打断回滚。
 KillSignal=SIGTERM
-TimeoutStopSec=10
+TimeoutStopSec=25
 
 # 资源与安全基线（不干扰 USB 设备访问所需的最小权限集）
 NoNewPrivileges=true

@@ -21,6 +21,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('全网扫频', '基站探测、频段/频点/PCI 扫描与一键锁定，支持无卡探测', 'scan', '基站探测 · 载波扫描');
@@ -221,27 +225,34 @@ return L.view.extend({
 		function lockCell(cell) {
 			var kind = cell.ratName === 'LTE' ? 'lte' : 'nr';
 			var scs = cell.scs != null ? cell.scs : Parse.getDefaultScsType(cell.band);
-			var cmd = Parse.buildLockCommand(kind, 2, 0, [{
-				band: cell.band, arfcn: String(cell.freq), pci: String(cell.pci), scs: scs
-			}]);
+			/* 锁小区(type=2)保留硬锁 0，但统一走后端原子事务：
+			 * 10s CFUN 预算 + 1.1s 间隔 + 回读确认 + 失败强制回滚射频。 */
+			var params = {
+				kind: kind,
+				type: 2,
+				mobility: 0,
+				bands: String(cell.band),
+				arfcns: String(cell.freq),
+				scs_types: kind === 'nr' ? String(scs) : '',
+				pcis: String(cell.pci),
+				toggle_airplane: true
+			};
 			Mt5700.confirm('确定锁定 ' + cell.ratName + ' Band ' + cell.band
 				+ '（频点 ' + cell.freq + '，PCI ' + cell.pci + '）？', function () {
-				var radioOff = false;
-				Ui.setFlightMode(true).then(function (ok) {
-					if (!ok) throw new Error('开启飞行模式失败');
-					radioOff = true;
-					return Ui.sleep(1000);
-				}).then(function () {
-					return Mt5700d.client.sendCommand(cmd);
-				}).then(function (res) {
-					if (!res.success) throw new Error(Ui.atErrorText(res, '锁定失败'));
-					return Ui.setFlightMode(false);
-				}).then(function (off) {
-					if (!off) throw new Error('关闭飞行模式失败');
-					Mt5700.success('已锁定 ' + cell.ratName + ' PCI ' + cell.pci);
+				Mt5700.info('正在锁定 ' + cell.ratName + ' PCI ' + cell.pci + '（后端原子事务）…');
+				Mt5700d.client.lockFreq(params).then(function (res) {
+					if (!res || !res.success) {
+						var detail = (res && (res.failedDetail || res.error)) || '锁定失败';
+						var at = res && res.failedAt ? '（失败步骤：' + res.failedAt + '）' : '';
+						var radio = res && res.radioRecovered === false
+							? '；射频未确认恢复，请检查 AT+CFUN? 或手动执行 AT+CFUN=1'
+							: '';
+						Mt5700.error('锁定失败：' + detail + at + radio);
+					} else {
+						Mt5700.success('已锁定 ' + cell.ratName + ' PCI ' + cell.pci);
+					}
 				}).catch(function (err) {
 					Mt5700.error((err && err.message) || '锁定失败');
-					if (radioOff) Ui.setFlightMode(false).catch(function () {});
 				});
 			}, '确认锁定');
 		}

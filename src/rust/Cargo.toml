@@ -1,6 +1,6 @@
 [package]
 name = "at-webserver"
-version = "2.2.1"
+version = "2.4.5"
 edition = "2021"
 description = "MT5700M 5G module management backend (Debian standalone edition): HTTP API/WebUI, AT command, URC/event bus, schedule and cellscan"
 license = "GPL-3.0-only"

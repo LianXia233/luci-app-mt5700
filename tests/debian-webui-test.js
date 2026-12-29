@@ -37,9 +37,9 @@ const app = fs.readFileSync(path.join(webui, 'app.js'), 'utf8');
 for (const m of ['config-common','config-drawer','config-connection','config-network','config-notify','config-templates','qqqbind']) {
 	assert.ok(app.includes("'mt5700d/" + m + "'"), '加载顺序缺少 ' + m);
 }
-assert.match(app, /RESOURCE_VERSION = '2\.2\.1'/, '资源版本戳需同步 2.2.1');
+assert.match(app, /RESOURCE_VERSION = '2\.4\.5'/, '资源版本戳需同步 2.4.5');
 assert.match(app, /replace\(\/\[\^A-Za-z0-9_\$\]\/g, '_'\)/, '模块别名校验必须清洗连字符');
 const idx = fs.readFileSync(path.join(webui, 'index.html'), 'utf8');
-assert.match(idx, /mt5700\.css\?v=2\.2\.1/, 'index.html 需带 CSS 版本戳');
+assert.match(idx, /mt5700\.css\?v=2\.4\.5/, 'index.html 需带 CSS 版本戳');
 assert.ok(idx.includes('/luci-static/resources/mt5700d/at.css'), 'index.html 资源目录应为 mt5700d');
 console.log('Debian WebUI 同步检查通过：资源与 htdocs 一致，独立外壳能力齐备。');

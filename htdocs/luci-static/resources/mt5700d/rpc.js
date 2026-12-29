@@ -82,6 +82,18 @@ var rpcSms = L.rpc.declare({
  * 全程不下发任何 AT 命令，不占用 AT 通道、不干扰模组。
  * 返回 {success, device, rx_bytes, tx_bytes}，速率由调用方按采样差计算。
  */
+/*
+ * 手动锁频原子事务：形参顺序必须与 mt5700.uc 的 lock_freq.args 严格一致。
+ * 一个动作 = 后端单次独占事务（CFUN=0 → 锁频 → CFUN=1 → 回读核验 + 失败回滚），
+ * 前端不再逐条发 CFUN，避免 2s 超时、后台插队与吞掉回滚结果。
+ */
+var rpcLockFreq = L.rpc.declare({
+	object: 'mt5700',
+	method: 'lock_freq',
+	params: ['kind', 'type', 'mobility', 'bands', 'arfcns', 'scs_types', 'pcis', 'toggle_airplane'],
+	expect: {}
+});
+
 var rpcNetRate = L.rpc.declare({
 	object: 'mt5700',
 	method: 'netrate',
@@ -677,6 +689,85 @@ var SMS_ACTION_TIMEOUT_MS = {
  * 后端的事务锁负责，前端再排一次只会让「后端已经在跑」的请求被额外拖延。
  * 但会尊重 AT 通道的整体不可用/熔断状态，后端挂掉时不会白白等满预算。
  */
+/*
+ * 锁频事务预算（严格递增且全部低于传输层天花板）：
+ *   后端内部目标总预算 26s（正常窗口 13s + 恢复独享保留窗口 13s）
+ *   < ubus_rpc 外层超时 28s
+ *   < 前端 28.5s
+ *   < ucode `ubus.connect()` 默认 30s 连接超时（conn.call 不接受超时参数）
+ *   < uhttpd 默认 script_timeout 60s。
+ * 因此不能像短信那样给 72s/75s —— 超过 30s 会先被 ucode 报成「后端无应答」并误开 15s 熔断。
+ * 即便前端 28.5s 兜底超时先触发，后端托管事务也会继续跑完射频回滚，不会把模组留在 CFUN=0。
+ */
+var LOCK_FREQ_TIMEOUT_MS = 28500;
+
+/* 调用后端锁频原子事务，原样透出 stepsDone / failedAt / failedDetail / radioRecovered。 */
+ATClient.prototype.lockFreq = function (params) {
+	var self = this;
+	params = params || {};
+	if (self.state === 'degraded' || self.state === 'error' || self.state === 'disconnected') {
+		return Promise.resolve({
+			success: false, error: self.error || '未连接到调制解调器',
+			cause: 'not-connected', radioRecovered: false
+		});
+	}
+	if (self.circuitOpenUntil > Date.now()) {
+		return Promise.resolve({
+			success: false, error: 'AT 通道连续失败，已暂停请求，请稍后重试',
+			cause: 'circuit-open', radioRecovered: false
+		});
+	}
+	if (self.backendKnownDown) {
+		return Promise.resolve({
+			success: false, error: self.backendDownError || 'Rust 后端无应答，请稍后重试',
+			cause: 'circuit-open', radioRecovered: false
+		});
+	}
+	/* 形参顺序必须与 rpcLockFreq / mt5700.uc 的 args 声明严格一致。 */
+	var req = rpcLockFreq(
+		params.kind,
+		params.type,
+		params.mobility,
+		params.bands,
+		params.arfcns,
+		params.scs_types,
+		params.pcis,
+		params.toggle_airplane
+	);
+	return withTimeout(req, LOCK_FREQ_TIMEOUT_MS, '锁频事务等待超时（后端回滚可能仍在执行，请稍后检查 AT+CFUN?）')
+		.then(function (resp) {
+			resp = resp || {};
+			if (resp.cause === 'circuit-open') {
+				self.markBackendDown('circuit-open', resp.error);
+			}
+			if (resp.success === true) {
+				self.noteCommandSuccess();
+				self.markBackendUp();
+				return resp;
+			}
+			self.noteCommandFailure(resp.cause);
+			return {
+				success: false,
+				error: resp.error || resp.failedDetail || '锁频应用失败',
+				failedAt: resp.failedAt,
+				failedDetail: resp.failedDetail,
+				radioRecovered: !!resp.radioRecovered,
+				registered: resp.registered == null ? null : resp.registered,
+				stepsDone: resp.stepsDone || [],
+				commands: resp.commands || []
+			};
+		})
+		.catch(function (err) {
+			self.noteCommandFailure('timeout');
+			return {
+				success: false,
+				error: (err && err.message) || '锁频事务失败',
+				cause: 'timeout',
+				radioRecovered: false
+			};
+		});
+};
+
 ATClient.prototype.sms = function (action, params, retried) {
 	var self = this;
 	params = params || {};

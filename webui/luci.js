@@ -317,7 +317,7 @@
 		rpc: rpc,
 		uci: uci,
 		fs: fsApi,
-		env: { resource_version: 'debian-2.2.1' },
+		env: { resource_version: 'debian-2.4.5' },
 		url: function (path) { return path; },
 		resolveDefault: function (v, def) { return (v == null) ? def : v; },
 		bind: function (fn, ctx) {

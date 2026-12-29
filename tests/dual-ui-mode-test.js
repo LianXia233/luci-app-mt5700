@@ -129,22 +129,54 @@ function makeEnv(opts) {
 		createElementNS: function (ns, tag) { return makeElement(tag, registry); }
 	};
 	const uciCalls = [];
-	let stored = o.initialUci == null ? undefined : o.initialUci;
+	const rpcCalls = [];
+	const sessionDelta = {};
+	const initMode = o.initialUci == null ? 'normal' : o.initialUci;
+	let fileText = "\nconfig mt5700d 'config'\n\toption enabled '1'\n\toption ui_mode '" + initMode + "'\n\toption network_port '20249'\n\nconfig notify 'extra'\n\toption ui_mode 'keep-me'\n";
+	let stored = initMode;
+	function readFirstUiMode() {
+		const m = fileText.split('\n\n')[0].match(/option ui_mode '([^']*)'/);
+		return m ? m[1] : 'normal';
+	}
 	/* deferLoad：把 L.uci.load() 挂起，用于复现「首次读取尚未返回，用户已经点了切换」
 	 * 的启动竞态。测试自己调 releaseLoad() 决定何时让 boot 校准继续。 */
 	let releaseLoad = null;
+	let releaseLoadUsed = false;
 	const L = classExtendStub();
 	L.uci = {
 		load: function (pkg) {
 			uciCalls.push(['load', pkg]);
 			if (o.loadFails) return Promise.reject(new Error('uci 读取失败'));
-			if (o.deferLoad) return new Promise(function (res) { releaseLoad = res; });
+			if (o.deferLoad && !releaseLoadUsed) { releaseLoadUsed = true; return new Promise(function (res) { releaseLoad = function () { stored = readFirstUiMode(); res(); }; }); }
+			stored = readFirstUiMode();
 			return Promise.resolve();
 		},
-		get: function (pkg, sec, opt) { return stored; },
-		set: function (pkg, sec, opt, v) { uciCalls.push(['set', pkg, sec, opt, v]); stored = v; },
-		save: function (pkg) { uciCalls.push(['save', pkg]); return o.saveFails ? Promise.reject(new Error('权限不足')) : Promise.resolve(); },
+		get: function (pkg, sec, opt) { return sessionDelta.ui_mode !== undefined ? sessionDelta.ui_mode : stored; },
+		set: function (pkg, sec, opt, v) { uciCalls.push(['set', pkg, sec, opt, v]); sessionDelta.ui_mode = v; },
+		save: function (pkg) { uciCalls.push(['save', pkg]); return Promise.resolve(); },
+		unload: function (pkg) { uciCalls.push(['unload', pkg]); },
 		apply: function () { uciCalls.push(['apply']); return Promise.resolve(); }
+	};
+	L.rpc = {
+		declare: function (spec) {
+			return function (a, b) {
+				if (spec.object === 'file' && spec.method === 'read') {
+					rpcCalls.push(['file-read', a]);
+					if (o.fileReadFails) return Promise.reject(new Error('read 失败'));
+					return Promise.resolve({ data: fileText });
+				}
+				if (spec.object === 'file' && spec.method === 'write') {
+					rpcCalls.push(['file-write', a, b]);
+					if (o.saveFails || o.writeFails) return Promise.resolve(1);
+					fileText = String(b);
+					stored = readFirstUiMode();
+					return Promise.resolve(0);
+				}
+				/* uci set/commit 等会话 delta 通道不应被本模块调用 */
+				rpcCalls.push(['forbidden-uci-rpc', spec.method]);
+				return Promise.resolve(1);
+			};
+		}
 	};
 	const errors = [];
 	const win = {
@@ -161,8 +193,10 @@ function makeEnv(opts) {
 		setTimeout: setTimeout, clearTimeout: clearTimeout
 	};
 	return {
-		sandbox: sandbox, attrs: attrs, uciCalls: uciCalls, listeners: listeners,
+		sandbox: sandbox, attrs: attrs, uciCalls: uciCalls, rpcCalls: rpcCalls, listeners: listeners,
 		registry: registry, win: win, errors: errors, doc: doc,
+		getSessionDelta: function () { return Object.assign({}, sessionDelta); },
+		getFileText: function () { return fileText; },
 		getStored: function () { return stored; },
 		releaseLoad: function () { if (releaseLoad) { const r = releaseLoad; releaseLoad = null; r(); } }
 	};
@@ -230,15 +264,19 @@ check('任务要求语义全覆盖',
 
 		const r = await M.set('minimal');
 		check('切换到极简模式即时生效', r.ok && r.mode === 'minimal' && env.attrs['data-ui-mode'] === 'minimal');
-		check('持久化写入 mt5700d.config.ui_mode=minimal',
-			env.uciCalls.some(function (c) {
-				return c[0] === 'set' && c[1] === 'mt5700d' && c[2] === 'config'
-					&& c[3] === 'ui_mode' && c[4] === 'minimal';
-			}));
-		check('持久化只 commit（save），绝不调用 apply',
-			env.uciCalls.some(function (c) { return c[0] === 'save'; })
-			&& !env.uciCalls.some(function (c) { return c[0] === 'apply'; }),
-			'出现 L.uci.apply 调用');
+		check('持久化写入 /etc/config/mt5700d 的 ui_mode=minimal（回读与缓存一致）',
+			env.rpcCalls.some(function (c) {
+				return c[0] === 'file-write' && c[1] === '/etc/config/mt5700d';
+			}) && env.getStored() === 'minimal' && env.getFileText().indexOf("option ui_mode 'minimal'") > 0);
+		check('持久化不经 uci set/commit/save/apply，不产生会话 delta',
+			!env.rpcCalls.some(function (c) { return c[0] === 'forbidden-uci-rpc'; })
+			&& !Object.prototype.hasOwnProperty.call(env.getSessionDelta(), 'ui_mode')
+			&& !env.uciCalls.some(function (c) { return c[0] === 'apply' || c[0] === 'save' || c[0] === 'set'; }),
+			'uciCalls=' + JSON.stringify(env.uciCalls));
+		check('文件写入不动第二段同名 ui_mode 与其它配置行',
+			env.getFileText().indexOf("option ui_mode 'keep-me'") > 0
+			&& env.getFileText().indexOf("option network_port '20249'") > 0
+			&& env.getFileText().indexOf("option enabled '1'") > 0);
 		check('sessionStorage 保存已确认模式（刷新恢复）',
 			env.win.sessionStorage.getItem('mt5700d:ui-mode-hint') === 'minimal');
 
@@ -288,8 +326,11 @@ check('任务要求语义全覆盖',
 			&& env.errors[0].indexOf('成功') < 0, env.errors.join('|'));
 		/* 回归：只回滚前端 DOM 不够，L.uci.set() 写入的内存暂存值也要改回设备真实值，
 		 * 否则用户随后在同一页面保存其它配置时会把这条失败的 ui_mode 一并 commit。 */
-		check('保存失败同步回滚 UCI 内存暂存值',
-			env.getStored() === 'normal', 'stored=' + env.getStored());
+		check('保存失败保持磁盘原值且不产生任何会话 delta',
+			env.getStored() === 'normal'
+			&& env.getFileText().indexOf("option ui_mode 'normal'") > 0
+			&& !Object.prototype.hasOwnProperty.call(env.getSessionDelta(), 'ui_mode'),
+			'stored=' + env.getStored());
 		check('回滚过程未调用 L.uci.apply()',
 			env.uciCalls.every(function (c) { return c[0] !== 'apply'; }));
 	}
@@ -316,6 +357,34 @@ check('任务要求语义全覆盖',
 			r.ok === true && r.mode === 'minimal' && M.current() === 'minimal'
 			&& env.attrs['data-ui-mode'] === 'minimal' && env.getStored() === 'minimal',
 			'ok=' + r.ok + ' current=' + M.current() + ' stored=' + env.getStored());
+	}
+
+	/* B4c 快速连点：串行队列保证落盘顺序与点击顺序一致，最终结果以最后一次选择为准 */
+	{
+		const env = makeEnv({ initialUci: 'normal' });
+		const M = loadModule(modeFile, env.sandbox, 'AtUimode');
+		await flush();
+		M.mountSettings();
+		M.openPanel();
+		const p1 = M.set('minimal');
+		const p2 = M.set('normal');
+		const p3 = M.set('minimal');
+		const rs = await Promise.all([p1, p2, p3]);
+		await flush();
+		const setOrder = env.rpcCalls.filter(function (c) { return c[0] === 'file-write'; }).map(function (c) {
+			const m = String(c[2]).split('\n\n')[0].match(/option ui_mode '([^']*)'/);
+			return m ? m[1] : '?';
+		});
+		const commits = setOrder.length;
+		check('快速连点按点击顺序串行写入文件（不乱序）',
+			setOrder.join(',') === 'minimal,normal,minimal' && commits === 3,
+			'setOrder=' + setOrder.join(',') + ' commits=' + commits);
+		check('快速连点最终磁盘值、DOM 与状态栏全部收敛到最后一次选择',
+			rs.every(function (r) { return r.ok; })
+			&& env.getStored() === 'minimal' && M.current() === 'minimal'
+			&& env.attrs['data-ui-mode'] === 'minimal'
+			&& !Object.prototype.hasOwnProperty.call(env.getSessionDelta(), 'ui_mode')
+			&& env.doc.getElementById('mt-uimode-status').textContent === '极简模式已生效，已保存到设备');
 	}
 
 	/* B5 单例 / 去重 / 弹窗 decorate / 切换控件委托 */
@@ -647,13 +716,27 @@ check('任务要求语义全覆盖',
 	const uciCfg = read(path.join(root, 'root', 'etc', 'config', 'mt5700d'));
 	check('UCI 声明 ui_mode 默认 normal', /option ui_mode 'normal'/.test(uciCfg));
 	check('ui_mode 严格校验且只写 mt5700d.config',
-		/UCI_OPTION = 'ui_mode'/.test(uimodeJs)
-		&& /UCI_SECTION = 'config'/.test(uimodeJs)
-		&& /L\.uci\.set\(UCI_PACKAGE, UCI_SECTION, UCI_OPTION, mode\)/.test(uimodeJs));
+		uimodeJs.indexOf("UCI_PACKAGE = 'mt5700d'") > 0 && uimodeJs.indexOf("UCI_OPTION = 'ui_mode'") > 0
+		&& uimodeJs.indexOf("CONFIG_FILE = '/etc/config/mt5700d'") > 0);
 	/* 剥离注释后再查代码，避免「不调用 apply」的说明文字被当成调用 */
 	const uimodeCode = uimodeJs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-	check('UCI 只 save 不 apply', uimodeCode.indexOf('L.uci.save(UCI_PACKAGE)') > 0
+	check('ui_mode 走 file read/write 直写文件并回读校验，不经 uci commit 触发 procd reload',
+		uimodeCode.indexOf("object: 'file'") > 0 && uimodeCode.indexOf("method: 'write'") > 0
+		&& uimodeCode.indexOf('replaceUiModeOption') > 0
+		&& uimodeCode.indexOf("method: 'commit'") < 0
+		&& uimodeCode.indexOf('L.uci.save') < 0
 		&& !/L\.uci\.apply/.test(uimodeCode));
+	check('纯函数 replaceUiModeOption：保留 CRLF / 其它段同名项 / 末尾换行',
+		(function () {
+			const envP = makeEnv({});
+			const MP = loadModule(path.join(libDir, 'uimode.js'), envP.sandbox, 'AtUimode');
+			const src = "config a 'config'\r\n\toption x '1'\r\nconfig b 'other'\r\n\toption ui_mode 'keep'\r\n";
+			const out = MP.replaceUiModeOption(src, 'minimal');
+			return out.indexOf("option ui_mode 'minimal'") > 0
+				&& out.indexOf("option ui_mode 'keep'") > 0
+				&& out.indexOf('\r\n') > 0 && out.replace(/\r\n/g, '').indexOf('\n') === -1
+				&& out.indexOf("option x '1'") > 0;
+		})());
 	const acl = JSON.parse(read(path.join(root, 'root', 'usr', 'share', 'rpcd', 'acl.d', 'luci-app-mt5700.json')));
 	check('ACL 未改动且已具备 mt5700d 读写权限',
 		acl['luci-app-mt5700'].read.uci.indexOf('mt5700d') >= 0

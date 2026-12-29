@@ -23,6 +23,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var page = Mt5700.page('定时锁频编排', '按夜间/日间时段自动切换锁频策略，UCI 驱动后端守护调度', 'schedule', '时段调度 · 智能倒换');
 		var body = page._body;

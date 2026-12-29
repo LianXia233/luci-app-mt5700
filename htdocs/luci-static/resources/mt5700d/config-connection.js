@@ -158,15 +158,67 @@ var MtConfigConnection = (function () {
 				authKey.dispatchEvent(new Event('input', { bubbles: true }));
 			}
 		});
+		function notifyCopy(message, type) {
+			if (Mt5700 && typeof Mt5700.toast === 'function') {
+				Mt5700.toast(message, type || 'info');
+			}
+		}
+		function fallbackCopyToken() {
+			authKey.focus();
+			authKey.select();
+			var copied = false;
+			try {
+				copied = document.execCommand('copy');
+			} catch (e) {
+				copied = false;
+			}
+			notifyCopy(copied ? '已复制 WebSocket 认证密钥' : '已选中密钥文本，请手动复制（Ctrl+C）', copied ? 'success' : 'warning');
+		}
+		var authKeyCopy = E('button', {
+			'type': 'button',
+			'class': 'mt5700-btn mt5700-btn-secondary',
+			'title': '复制当前 WebSocket 认证密钥'
+		}, '复制');
+		authKeyCopy.addEventListener('click', function () {
+			var val = String(authKey.value || '').trim();
+			if (!val) {
+				notifyCopy('认证密钥为空，留空将不校验外部连接；可先点击「随机生成」', 'warning');
+				return;
+			}
+			if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(val).then(function () {
+					notifyCopy('已复制 WebSocket 认证密钥', 'success');
+				}, fallbackCopyToken);
+			} else {
+				fallbackCopyToken();
+			}
+		});
 		var authKeyRow = E('div', { 'class': 'mt5700-cfg-row' });
 		authKeyRow.appendChild(authKey);
 		authKeyRow.appendChild(authKeyGen);
+		authKeyRow.appendChild(authKeyCopy);
 		grid2.appendChild(Mt5700.formGroup('WebSocket 认证密钥', authKeyRow,
-			'仅用于外部 WebSocket RPC 握手（websocket_auth_key，?token= 或 Authorization: Bearer）；默认留空表示不校验外部连接。本机监听建议设置，局域网监听务必设置；可手动输入或点击「随机生成」。'));
+			'仅用于外部 WebSocket RPC 握手（websocket_auth_key，建议用 Authorization: Bearer 或 ?token= 传入）；默认留空表示不校验外部连接。本机监听建议设置，局域网监听务必设置。'));
+
+		var wsEndpointHint = E('div', { 'class': 'mt5700-hint' }, '');
+		rpcPortGroup.appendChild(wsEndpointHint);
+		function updateWsEndpointHint() {
+			var port = parseInt(rpcPort.value, 10) || 6767;
+			var hostHint = '127.0.0.1';
+			if (rpcScope.value === 'lan') {
+				var loc = (typeof window !== 'undefined' && window.location) ? window.location.hostname : '';
+				hostHint = loc && loc !== 'localhost' ? loc : '<路由器局域网IP>';
+			}
+			wsEndpointHint.textContent = '连接示例：ws://' + hostHint + ':' + port + '/ws（推荐 Header 携带 Authorization: Bearer，勿把令牌拼进 URL；纯 RPC 调用可加 ?push=0 关闭状态推送；健康检查 GET http://' + hostHint + ':' + port + '/healthz）。';
+		}
+		rpcScope.addEventListener('change', updateWsEndpointHint);
+		rpcPort.addEventListener('input', updateWsEndpointHint);
+		rpcPort.addEventListener('change', updateWsEndpointHint);
 		function syncRpcVisibility() {
 			var on = rpcEnable.input.checked;
 			rpcScopeGroup.hidden = !on;
 			rpcPortGroup.hidden = !on;
+			updateWsEndpointHint();
 		}
 		rpcEnable.input.addEventListener('change', syncRpcVisibility);
 

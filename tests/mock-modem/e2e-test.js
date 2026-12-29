@@ -398,6 +398,150 @@ async function main() {
 			d.split('\n').filter(Boolean)[0] || '无应答');
 	}
 
+	/* 13. Issue #68：锁频原子事务（lock_freq RPC → rf::apply_lock_transaction）
+	 *
+	 * 覆盖上传报告 4.3 的核心场景：
+	 *   - 锁 Band(type=3) 即使 mobility=0 也强制 forbidFlag=1，并做 NV 回读核验；
+	 *   - AT+CFUN=1 注入 3s 延迟（超过旧的 2s 预算）仍能成功；
+	 *   - 首次 AT+CFUN=1 被拒时补发并恢复射频；
+	 *   - 锁频写命令被拒时强制回滚射频，如实报告 failedAt / radioRecovered；
+	 *   - 事务期间并发后台 AT 不插进 CFUN=0 窗口。
+	 */
+	{
+		function lockRpc(extra, ms) {
+			return rpc('lock_freq', Object.assign({ auth_key: AUTH_KEY }, extra || {}), ms || 30000);
+		}
+		function res(r) { return r.error ? null : (r.result || null); }
+		const hook = function (s) { return at('AT+' + s); };
+		const clean = async function () {
+			await hook('TESTCFUN1FAIL=0');
+			await hook('TESTCFUN1SILENCE=0');
+			await hook('TESTCFUN1DELAY=0');
+			await hook('TESTFREQLOCKFAIL=0');
+		};
+		const cfun = async function () {
+			const d = String((atResult(await at('AT+CFUN?'))).data || '');
+			const m = /\+CFUN:\s*([0-9]+)/.exec(d);
+			return m ? parseInt(m[1], 10) : -1;
+		};
+		const lockState = async function (kind) {
+			const d = String((atResult(await at('AT^' + kind.toUpperCase() + 'FREQLOCK?'))).data || '');
+			const m = new RegExp('\\^' + kind.toUpperCase() + 'FREQLOCK:\\s*([^\\r\\n]+)', 'i').exec(d);
+			return m ? m[1] : '';
+		};
+
+		await clean();
+		await hook('TESTCMDLOG=0');
+
+		/* 13a. 锁 Band 强制 forbidFlag=1（即使请求带 mobility=0） */
+		const l1 = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('锁 Band(mobility=0) 后端强制 forbidFlag=1 并核验成功',
+			!!l1 && l1.success === true && l1.radioRecovered === true
+				&& String((l1.commands || []).join('|')).indexOf('AT^LTEFREQLOCK=3,1,1,"8"') >= 0,
+			l1 ? 'success=' + l1.success + ' failedAt=' + String(l1.failedAt) + ' cmds=' + JSON.stringify(l1.commands) : '无结果');
+		check('锁 Band 后模组 NV 回读为 3,1,1,\"8\"',
+			(await lockState('lte')).indexOf('3,1,1,"8"') >= 0, await lockState('lte'));
+
+		/* 13b. AT+CFUN=1 注入 3s 延迟：10s 预算覆盖，不再 2s 误判 */
+		await hook('TESTCFUN1DELAY=3000');
+		const l2 = res(await lockRpc({
+			kind: 'nr', type: 3, mobility: 0, bands: '78',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('AT+CFUN=1 延迟 3s 时锁频仍成功（不沿用 2s 超时）',
+			!!l2 && l2.success === true && l2.radioRecovered === true,
+			l2 ? 'success=' + l2.success + ' failedAt=' + String(l2.failedAt) + ' detail=' + String(l2.failedDetail || '') : '无结果');
+		await hook('TESTCFUN1DELAY=0');
+
+		/* 13c. 首次 AT+CFUN=1 被拒：事务补发并恢复射频 */
+		await hook('TESTCFUN1FAIL=1');
+		const l3 = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '3,8',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('首次 AT+CFUN=1 被拒后事务补发并成功',
+			!!l3 && l3.success === true && l3.radioRecovered === true && (await cfun()) === 1,
+			l3 ? 'success=' + l3.success + ' failedAt=' + String(l3.failedAt) + ' detail=' + String(l3.failedDetail || '') : '无结果');
+
+		/* 13d. 锁频写命令被拒：强制回滚射频，如实报告失败步骤 */
+		await hook('TESTFREQLOCKFAIL=1');
+		const l4T0 = Date.now();
+		const l4 = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		const l4Elapsed = Date.now() - l4T0;
+		check('锁频写命令被拒时如实报 failedAt',
+			!!l4 && l4.success === false && String(l4.failedAt || '').indexOf('LTE锁频段') >= 0,
+			l4 ? 'failedAt=' + String(l4.failedAt) + ' detail=' + String(l4.failedDetail || '') : '无结果');
+		check('锁频失败后强制回滚且回读 +CFUN: 1',
+			!!l4 && l4.radioRecovered === true && (await cfun()) === 1,
+			l4 ? 'radioRecovered=' + l4.radioRecovered + ' CFUN=' + (await cfun()) : '无结果');
+		check('锁频失败后立即回滚，不空轮询耗尽正常窗口（<8s）',
+			l4Elapsed < 8000, 'elapsed=' + l4Elapsed + 'ms');
+
+		/* 13d-1. AT 注入防护：bands 携带 \r 拼新命令，后端必须回落纯解锁常量 */
+		const lInj = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8\rAT^LTEFREQLOCK=0',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('bands 含 CR/额外 AT 命令时后端拒绝拼接并回落解锁',
+			!!lInj && Array.isArray(lInj.commands) && lInj.commands.length === 1
+				&& lInj.commands[0] === 'AT^LTEFREQLOCK=0',
+			lInj ? 'cmds=' + JSON.stringify(lInj.commands) : '无结果');
+		await clean();
+
+		/* 13d-2. AT+CFUN=1 常规尝试全部静默超时（不返回 OK 且模组保持 CFUN=0）：
+		 * 正常阶段预算耗尽后必须进入独享恢复保留预算，补发 CFUN=1 并回读 +CFUN: 1，
+		 * 且整段耗时必须压进 ucode 默认 ubus 30s 连接超时以内。
+		 * 注：应答预算扣除前导后单次约 7.8s，正常窗口 13s 内第二次只剩 <2s 片，
+		 * 故注入 2 次静默覆盖正常窗口内全部常规 CFUN=1，第 3 次（恢复窗口补发）放行。 */
+		await hook('TESTCFUN1SILENCE=2');
+		const silenceT0 = Date.now();
+		const lSil = res(await lockRpc({
+			kind: 'lte', type: 3, mobility: 0, bands: '8',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}, 29000));
+		const silenceElapsed = Date.now() - silenceT0;
+		check('CFUN=1 首次静默超时如实报失败且失败步骤为退出飞行模式',
+			!!lSil && lSil.success === false && String(lSil.failedAt || '') === '退出飞行模式'
+				&& String(lSil.failedDetail || '').indexOf('超时') >= 0,
+			lSil ? 'success=' + lSil.success + ' failedAt=' + lSil.failedAt + ' detail=' + String(lSil.failedDetail || '') + ' elapsed=' + silenceElapsed + 'ms' : '无结果');
+		check('CFUN=1 首次静默超时后恢复预算补发生效、回读 CFUN=1 且在 26s 内完成',
+			!!lSil && lSil.radioRecovered === true && (await cfun()) === 1 && silenceElapsed < 26000,
+			'radioRecovered=' + (lSil && lSil.radioRecovered) + ' CFUN=' + (await cfun()) + ' elapsed=' + silenceElapsed + 'ms');
+		await clean();
+
+		/* 13e. 并发后台 AT 不插进 CFUN=0 窗口 */
+		await hook('TESTCMDLOG=0');
+		const pair = await Promise.all([
+			lockRpc({ kind: 'lte', type: 3, mobility: 0, bands: '8', toggle_airplane: true }),
+			at('ATI')
+		]);
+		const l5 = res(pair[0]);
+		const log = String((atResult(await hook('TESTCMDLOG?'))).data || '');
+		const offIdx = log.indexOf('AT+CFUN=0');
+		const onIdx = log.indexOf('AT+CFUN=1', Math.max(offIdx, 0));
+		const atiIdx = log.indexOf('ATI');
+		check('事务期间并发 ATI 未插入 CFUN=0 与 CFUN=1 之间',
+			!!l5 && l5.success === true && offIdx >= 0 && onIdx > offIdx
+				&& !(atiIdx > offIdx && atiIdx < onIdx),
+			'off=' + offIdx + ' on=' + onIdx + ' ATI=' + atiIdx + ' log=' + log.slice(0, 120));
+
+		/* 13f. 解锁写回 NV=0，避免后续用例受锁频状态影响 */
+		const l6 = res(await lockRpc({
+			kind: 'lte', type: 0, mobility: 1, bands: '',
+			arfcns: '', scs_types: '', pcis: '', toggle_airplane: true
+		}));
+		check('解锁(type=0) 成功且模组 NV 回读为 0',
+			!!l6 && l6.success === true && (await lockState('lte')).indexOf('0,0,0,""') >= 0,
+			l6 ? 'success=' + l6.success + ' state=' + (await lockState('lte')) : '无结果');
+		await clean();
+	}
+
 	/* 12. 真 CR 拼 PDU 的一次性写法：实机表现为静默（必须排在最后一条）
 	 *
 	 * 手册 9.14.1 把语法写成 `AT+CMGS=<length><CR>PDU is given`，照字面用**真实

@@ -148,7 +148,7 @@ var AtIcons = (function () {
 		'st-sim': '<rect x="5" y="2.5" width="14" height="19" rx="3"/><rect x="8.5" y="7" width="7" height="7" rx="1.5"/><path d="M9 18h6"/>',
 		'st-band': '<path d="M3 18h18M5 13h14M8 8h8M11 3h2"/>',
 		'st-layers': '<rect x="3" y="4" width="18" height="5" rx="2"/><rect x="3" y="10" width="18" height="5" rx="2"/><rect x="3" y="16" width="18" height="5" rx="2"/>',
-		'st-internet': '<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
+		'st-internet': '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4.2" ry="9"/><path d="M4.4 8.3h15.2M4.4 15.7h15.2"/>',
 		'st-ip': '<rect x="2.5" y="7" width="19" height="10" rx="3"/><path d="M7 12h10M7 12l2-2M7 12l2 2M17 12l-2-2M17 12l-2 2"/>',
 		'st-ipv6': '<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6.5 9.5h4M6.5 14.5h7"/><circle cx="17" cy="12" r="1.3" fill="currentColor" stroke="none"/>',
 		'st-beam': '<path d="M12 20 5 5M12 20V4M12 20l7-15"/><circle cx="12" cy="20" r="2" fill="currentColor" stroke="none"/>',

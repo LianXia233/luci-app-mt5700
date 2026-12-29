@@ -6,11 +6,41 @@
 > 变更记录见 `main` 分支的 `CHANGELOG.md`。自 v1.32.13 起，本分支与 `main` 版本号对齐；
 > 历史 v2.x 记录保留在下方。
 >
-> **版本号来源**：后端 `src/rust/Cargo.toml` 的 `version` 即 deb 包版本（当前 `2.2.1`），
+> **版本号来源**：后端 `src/rust/Cargo.toml` 的 `version` 即 deb 包版本（当前 `2.4.5`），
 > 由 `debian/build-deb.sh` 单点读取；Release 标签统一用 `debian-v*` 前缀
-> （当前发布：`debian-v2.2.1`，含 amd64 / arm64 两个 deb）。
+> （当前发布：`debian-v2.4.5`，含 amd64 / arm64 两个 deb）。
 >
 > **详细说明**：逐版本的完整设计说明与实测记录见 `docs/release-notes/`。
+
+## v2.4.5 (2026-12-30)
+
+### 全量同步 main v2.4.5 并重新移植 Debian 独立层
+
+沿用「先取 main 代码树，再重做 Debian 独立层」的做法，把 main v2.2.1 → v2.4.5 的全部更新移植到
+Debian 分支（JSON 配置 / HTTP 服务 / 无 UCI / systemd / deb 打包）。
+
+- **sync** 代码树整体切到 main v2.4.5：`htdocs/`、`webui/luci-static/resources/`、通用 Rust 模块
+  （`atclient.rs` / `config.rs` / `main.rs` / `rpcserver.rs` / `schedule.rs` / `sms.rs` /
+  `sms_store.rs` / `system/ubus.rs` / `ws_rpc.rs`）、`docs/`、`tests/` 与 `THIRD-PARTY-NOTICES.md`
+  同步到主线最新；新增 `src/rust/src/rf.rs`（锁频原子事务）与 `src/rust/src/temp_ring.rs`
+  （芯片温度内存环形缓存）；继续排除 OpenWrt 专属模块（`dns.rs` / `migrate.rs` / `modemif.rs` /
+  `poststart.rs` / `ubus_rpc.rs` / `uplink.rs`）。
+- **port(backend)** Debian 层继续提供 `configstore.rs`（JSON 配置）与 `httpserver.rs`（HTTP API +
+  `/ws` + 静态 WebUI，crate 名 `at-webserver`），`httpserver.rs` 统一转调
+  `RpcServer::dispatch_ws_call`，自动透传新增 `lock_freq` RPC 与全部主线 RPC，与主线上游同名同参。
+  `Makefile` / `Cargo.toml` / `Cargo.lock` / `compat.js` / `MT5700_UI_VERSION` 统一升至 `2.4.5`。
+- **port(service)** `debian/at-webserver.service` 的 `TimeoutStopSec` 由 `10` 提升至 `25`，
+  与 main 的 `procd term_timeout=20000` 对齐：退出屏障 `rf::wait_active_transactions` 最多等待
+  15s 让锁频事务补发 `CFUN=1` 并回读核验，留出余量避免 systemd `SIGKILL` 打断射频回滚。
+- **port(frontend)** `debian/sync-webui.sh` 同步后的独立外壳版本戳升至 `debian-2.4.5`
+  （`webui/luci.js`、`webui/app.js`、`webui/index.html`），`tests/debian-webui-test.js` 同步断言；
+  文档站 `docs/index.html` 的 deb 安装命令与下载入口升级至 `debian-v2.4.5`。
+- **port(tests)** 同步主线新增/更新的回归测试（`lock-freq-test.js` / `ui-review-responsive-test.js` /
+  `dual-ui-mode-test.js` / `ws-rpc-config-test.js` / `mock-modem/*` 等）；`lock-freq-test.js`
+  适配 Debian 无 `mt5700.uc` / `ubus_rpc.rs` / `init.d` 的事实，改为校验 `httpserver.rs` 统一分发、
+  `rf.rs` 预算契约与 systemd `TimeoutStopSec`；`run-e2e.sh` / `shutdown-rf-test.js` 改用
+  `at-webserver` 二进制与 `MT5700_CONFIG` 临时 JSON 夹具，并隔离 HTTP 测试端口。
+- **docs** 新增 `docs/release-notes/debian-v2.4.5.md`，README 版本与安装示例同步 `2.4.5`。
 
 ## v2.2.1 (2026-12-19)
 

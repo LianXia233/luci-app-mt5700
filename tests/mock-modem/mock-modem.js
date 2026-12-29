@@ -48,11 +48,20 @@ const state = {
 	 * 的持久化项，旧版本应用会写成 0 —— 后端必须先读再决定要不要重启射频，所以这里
 	 * 要能真实回读，并用 AT+TESTCEUS=0/1 造出两种设备。 */
 	ceus: 1,
-	/* 故障注入钩子（AT+TESTCEUSFAIL / AT+TESTCFUN1FAIL / AT+TESTCPMSFAIL / AT+TESTIMSFALSE） */
+	/* 故障注入钩子（AT+TESTCEUSFAIL / AT+TESTCFUN1FAIL / AT+TESTCPMSFAIL / AT+TESTIMSFALSE /
+	 * AT+TESTCFUN1DELAY / AT+TESTCFUN1SILENCE / AT+TESTFREQLOCKFAIL）；Issue #68 锁频事务回归用 */
 	faultCeus: false,
 	faultCfun1: false,
+	faultCfun1Silence: 0,
 	faultCpms: false,
 	faultIms: false,
+	faultFreqLock: false,
+	cfun1DelayMs: 0,
+	/* 锁频配置 NV 持久化：写命令更新它，查询命令回读它。
+	 * 锁 Band(type=3) 禁止 forbidFlag=0 —— 复现实机「硬锁钉死单一小区、无法重选注网」。 */
+	lockLte: { type: 0, forbid: 0, num: 0, bands: '' },
+	lockNr: { type: 0, forbid: 0, num: 0, bands: '' },
+	cmdLog: [],
 	smsSeq: 0,
 	// 自动拨号：刻意从「开关已开、但方式为 2（转网口模式）」起步。
 	// 只比开关不比方式的实现会判定已对齐而跳过下发，模组停在转网口模式，
@@ -122,6 +131,10 @@ const FORBIDDEN = [
 /* ---------- 应答表 ---------- */
 function replyFor(cmd) {
 	const c = cmd.replace(/\r/g, '');
+	if (c === 'AT+TESTCMDLOG?') return state.cmdLog.join('|') + '\r\nOK';
+	if (c === 'AT+TESTCMDLOG=0') { state.cmdLog = []; return 'OK'; }
+	state.cmdLog.push(c);
+	if (state.cmdLog.length > 200) state.cmdLog.shift();
 	for (let i = 0; i < FORBIDDEN.length; i++) {
 		if (FORBIDDEN[i].test(c)) {
 			console.log('[mock] 拒绝危险命令（IMEI 写入 / 恢复出厂 / 复位）: ' + c);
@@ -236,14 +249,47 @@ function replyFor(cmd) {
 	if (c === 'AT+TESTCEUSFAIL=0') { state.faultCeus = false; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=1') { state.faultCfun1 = true; return 'OK'; }
 	if (c === 'AT+TESTCFUN1FAIL=0') { state.faultCfun1 = false; return 'OK'; }
+	if (c.startsWith('AT+TESTCFUN1SILENCE=')) {
+		const n = parseInt(c.slice('AT+TESTCFUN1SILENCE='.length), 10);
+		state.faultCfun1Silence = Number.isFinite(n) && n > 0 ? Math.min(n, 10) : 0;
+		return 'OK';
+	}
 	if (c === 'AT+TESTCPMSFAIL=1') { state.faultCpms = true; return 'OK'; }
 	if (c === 'AT+TESTCPMSFAIL=0') { state.faultCpms = false; return 'OK'; }
 	if (c === 'AT+TESTIMSFALSE=1') { state.faultIms = true; return 'OK'; }
 	if (c === 'AT+TESTIMSFALSE=0') { state.faultIms = false; return 'OK'; }
-	if (c === 'AT^LTEFREQLOCK?') return '^LTEFREQLOCK: 0,0,0,""\r\nOK';
-	if (c.startsWith('AT^LTEFREQLOCK=')) return 'OK';
-	if (c === 'AT^NRFREQLOCK?') return '^NRFREQLOCK: 0,0,0,""\r\nOK';
-	if (c.startsWith('AT^NRFREQLOCK=')) return 'OK';
+	if (c === 'AT+TESTFREQLOCKFAIL=1') { state.faultFreqLock = true; return 'OK'; }
+	if (c === 'AT+TESTFREQLOCKFAIL=0') { state.faultFreqLock = false; return 'OK'; }
+	if (c.startsWith('AT+TESTCFUN1DELAY=')) {
+		const ms = parseInt(c.slice('AT+TESTCFUN1DELAY='.length), 10);
+		state.cfun1DelayMs = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 10000) : 0;
+		return 'OK';
+	}
+	if (c === 'AT^LTEFREQLOCK?' || c === 'AT^NRFREQLOCK?') {
+		const isLte = c === 'AT^LTEFREQLOCK?';
+		const s = isLte ? state.lockLte : state.lockNr;
+		return (isLte ? '^LTEFREQLOCK: ' : '^NRFREQLOCK: ')
+			+ s.type + ',' + s.forbid + ',' + s.num + ',"' + s.bands + '"\r\nOK';
+	}
+	if (c.startsWith('AT^LTEFREQLOCK=') || c.startsWith('AT^NRFREQLOCK=')) {
+		if (state.faultFreqLock) { state.faultFreqLock = false; return '+CME ERROR: 50'; }
+		const isLte = c.startsWith('AT^LTEFREQLOCK');
+		const args = c.slice(c.indexOf('=') + 1);
+		const parts = args.split(',');
+		const type = parseInt(parts[0], 10);
+		const slot = isLte ? state.lockLte : state.lockNr;
+		if (type === 0) {
+			slot.type = 0; slot.forbid = 0; slot.num = 0; slot.bands = '';
+			return 'OK';
+		}
+		/* Issue #68：锁 Band 带 forbidFlag=0 会把模组钉死在单一小区、无法重选注网 */
+		if (type === 3 && parts[1] === '0') return '+CME ERROR: 3';
+		slot.type = type;
+		slot.forbid = parseInt(parts[1], 10) || 0;
+		slot.num = parseInt(parts[2], 10) || 0;
+		slot.bands = (parts[3] || '""').replace(/^"|"$/g, '');
+		return 'OK';
+	}
 	/* 手册 13.17：私有前缀是 ^C5GOPTION，且插件只查询、从不写入 —— 早先这里留过
 	 * 一条 `AT+C5GOPTION=0,1,0` 的写入夹具（前缀写错成 +，也没有调用方），删掉。 */
 	if (c === 'AT^C5GOPTION?') return '^C5GOPTION: 0,1,0\r\nOK';
@@ -653,6 +699,26 @@ const server = net.createServer(function (socket) {
 				setTimeout(function () { console.log('[mock] #' + id + ' >push ^REJINFO'); push('^REJINFO:46000,1,40,2,3,40,"0026F8","FF","0A444202"\r\n'); }, 100);
 				continue;
 			}
+			/* Issue #68：AT+CFUN=1 应答延迟注入（默认 0）。
+			 * 复现「模组拉起射频、重新附着时回话慢于 2s」的真实场景，
+			 * 用来验证锁频事务的 10s 应答预算不会误判超时。 */
+			/* Issue #68 / Codex P1：吞掉下一次 AT+CFUN=1 的全部应答且保持 CFUN=0，
+		 * 模拟「射频拉起卡死不回话」，验证后端进入恢复保留预算后补发并回读确认。 */
+		if (cmd === 'AT+CFUN=1' && state.faultCfun1Silence > 0) {
+			state.faultCfun1Silence -= 1;
+			console.log('[mock] #' + id + ' < ' + cmd + '  > (注入静默：不回 OK，保持 CFUN=0，剩余 ' + state.faultCfun1Silence + ' 次)');
+			continue;
+		}
+		if (cmd === 'AT+CFUN=1' && state.cfun1DelayMs > 0) {
+			const wait = state.cfun1DelayMs;
+			console.log('[mock] #' + id + ' < ' + cmd + '  > (延迟 ' + wait + 'ms 应答)');
+			setTimeout(function () {
+				const delayed = replyFor(cmd);
+				console.log('[mock] #' + id + ' > ' + delayed.replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
+				push(delayed + '\r\n');
+			}, wait);
+			continue;
+		}
 			const resp = replyFor(cmd);
 			console.log('[mock] #' + id + ' > ' + resp.replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
 			push(resp + '\r\n');

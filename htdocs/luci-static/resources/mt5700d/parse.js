@@ -956,11 +956,16 @@ var Parse = (function () {
 	 * 手册 13.12.1 / 13.13.1：`AT^xxFREQLOCK=<operatetype>[,<forbidFlag>,<num>[,...]]`
 	 * forbidFlag 只认 0（不允许重选和切换）/ 1（允许重选和切换）；
 	 * 锁频点(1)与锁小区(2)与锁band(3) 携带的参数组不同，num 必须等于组数。
+	 *
+	 * Issue #68：锁 Band(type=3) 只限制频段范围，必须允许频段内小区重选/切换，
+	 * 因此固定 forbidFlag=1；硬锁 0 只适用于锁频点/锁小区。后端 rf::build_command
+	 * 也会强制兜底，防止旧前端缓存或第三方直接调 RPC 绕过。
 	 */
 	api.buildLockCommand = function (kind, type, mobility, items) {
 		var cmd = kind === 'lte' ? 'AT^LTEFREQLOCK' : 'AT^NRFREQLOCK';
 		if (type === 0) return cmd + '=0';
 		if (mobility !== 0 && mobility !== 1) throw new Error('移动性标志只能取 0（不允许重选和切换）或 1（允许）');
+		if (type === 3) mobility = 1;
 		var l = api.toLockLists(kind, type, items);
 		var num = l.bands.split(',').length;
 		var head = cmd + '=' + type + ',' + mobility + ',' + num;

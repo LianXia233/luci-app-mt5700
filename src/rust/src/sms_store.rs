@@ -496,7 +496,11 @@ fn decode_container(raw: &[u8]) -> Result<(Vec<u8>, i64), String> {
 		buf[40], buf[41], buf[42], buf[43], buf[44], buf[45], buf[46], buf[47],
 	]);
 
-	if buf.len() < header_len + plain_len {
+	// 用减法而非 buf.len() < header_len + plain_len：32 位目标上 plain_len 接近
+	// u32::MAX 时加法溢出回绕会绕过长度检查，随后 vec![0; plain_len] 试图分配
+	// 约 4 GiB 内存；发布 profile 为 panic = "abort"，分配失败会直接杀死守护进程。
+	// 前面已保证 buf.len() >= header_len，此处减法不会下溢。
+	if plain_len > buf.len() - header_len {
 		return Err("归档文件正文被截断".into());
 	}
 
@@ -1106,6 +1110,22 @@ mod tests {
 		let (out, ts) = decode_container(&blob).expect("解密");
 		assert_eq!(out, plain.to_vec());
 		assert!(ts > 0);
+	}
+
+	#[test]
+	fn forged_plain_len_is_rejected_without_overflow_or_huge_alloc() {
+		let base = encode_container(b"{\"records\":[]}");
+		let with_len = |n: u32| {
+			let mut blob = base.clone();
+			scramble(&mut blob);
+			blob[36..40].copy_from_slice(&n.to_le_bytes());
+			scramble(&mut blob);
+			blob
+		};
+		assert!(decode_container(&with_len(u32::MAX)).is_err());
+		let body_len = (base.len() - HEADER_LEN) as u32;
+		assert!(decode_container(&with_len(body_len + 1)).is_err());
+		assert!(decode_container(&with_len(body_len)).is_ok());
 	}
 
 	#[test]

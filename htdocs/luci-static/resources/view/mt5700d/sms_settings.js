@@ -29,6 +29,10 @@
  */
 
 return L.view.extend({
+		/* 自定义 DOM 页面（非 CBI Map）：禁用 LuCI 默认底栏，避免遮挡卡片并防止误触全局 UCI 应用 */
+		handleSave: null,
+		handleSaveApply: null,
+		handleReset: null,
 	render: function () {
 		var self = this;
 		var page = Mt5700.page('短信设置', '短信服务开关、服务中心号码 (SMSC)、存储器映射与 USSD 代码查询', 'sms_settings', '短信配置 · 存储/USSD');

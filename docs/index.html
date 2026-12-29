@@ -12,11 +12,39 @@
   <meta property="og:image" content="images/network-status.png">
   <meta property="og:type" content="website">
 
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📡</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%237c3aed%22/%3E%3Cpath d=%22M20 38a17 17 0 0 1 24 0M14 30a25 25 0 0 1 36 0M28 45a5 5 0 0 1 8 0%22 fill=%22none%22 stroke=%22white%22 stroke-width=%224%22 stroke-linecap=%22round%22/%3E%3Ccircle cx=%2232%22 cy=%2247%22 r=%222.5%22 fill=%22white%22/%3E%3C/svg%3E">
   <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('mt5700_pages_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+        var prefs = JSON.parse(localStorage.getItem('mt5700_pages_appearance_v1') || '{}');
+        var urls = [
+          '',
+          'https://files.seeusercontent.com/2026/10/31/aE1a/145952531_p1.jpg',
+          'https://files.seeusercontent.com/2026/06/29/uu4H/bg1.jpg'
+        ];
+        var wp = typeof prefs.wp === 'number' && urls[prefs.wp] ? prefs.wp : 0;
+        if (wp) {
+          document.documentElement.style.setProperty('--wallpaper-url', "url('" + urls[wp] + "')");
+          document.documentElement.classList.add('boot-has-wp');
+        }
+        if (typeof prefs.opacity === 'number') {
+          document.documentElement.style.setProperty('--card-opacity', (prefs.opacity / 100).toFixed(2));
+        }
+        if (typeof prefs.blur === 'number') {
+          document.documentElement.style.setProperty('--wallpaper-blur', prefs.blur + 'px');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
-  <div class="wallpaper-overlay" id="wallpaperOverlay"></div>
+  <a href="#mainContent" class="skip-link">跳转到主要内容</a>
+  <div class="reading-progress" id="readingProgress" aria-hidden="true"></div>
+  <div class="wallpaper-overlay" id="wallpaperOverlay" aria-hidden="true"></div>
 
   <div class="zen-exit-hint" id="zenExitHint">
     <div class="zen-pill">
@@ -29,7 +57,7 @@
     <!-- 顶部导航 -->
     <header class="site-header">
       <div class="container header-inner">
-        <a href="#hero" class="brand-link">
+        <a href="#hero" class="brand-link" aria-label="luci-app-mt5700 首页">
           <div class="brand-icon" aria-hidden="true">
             <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
@@ -38,7 +66,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-name">luci-app-mt5700</span>
-              <span class="version-badge" id="navVersionBadge">v2.2.1</span>
+              <span class="version-badge" id="navVersionBadge">v2.4.5</span>
             </div>
             <div class="brand-sub">MT5700M 5G 模组管理套件</div>
           </div>
@@ -55,17 +83,22 @@
         </nav>
 
         <div class="header-actions">
-          <button type="button" class="icon-btn mobile-toggle" id="mobileNavToggle" title="展开菜单">☰</button>
-          <button type="button" class="icon-btn" id="themeToggleBtn" title="切换日间/夜间模式">
-            <span>🌓</span>
+          <button type="button" class="icon-btn mobile-toggle" id="mobileNavToggle" title="展开菜单" aria-label="展开菜单" aria-expanded="false" aria-controls="mobileNav">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="themeToggleBtn" title="切换日间/夜间模式" aria-label="切换日间或夜间模式">
+            <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
             <span id="themeToggleText">夜间</span>
           </button>
-          <button type="button" class="icon-btn" id="wpToggleBtn" title="背景与毛玻璃调节">
-            <span>🎛️</span>
-            <span class="hidden-xs">外观</span>
+          <button type="button" class="icon-btn" id="wpToggleBtn" title="背景与毛玻璃调节" aria-expanded="false" aria-controls="wpPanel">
+            <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" x2="20" y1="21" y2="14"/><line x1="4" x2="20" y1="14" y2="10"/><line x1="4" x2="20" y1="10" y2="3"/><line x1="4" x2="20" y1="21" y2="17"/><circle cx="7" cy="14" r="2"/><circle cx="16" cy="10" r="2"/></svg>
+            <span class="btn-lbl">外观</span>
           </button>
-          <button type="button" class="icon-btn" id="zenBtn" title="纯享壁纸模式">🖼️</button>
-          <a href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer" class="star-btn">
+          <button type="button" class="icon-btn" id="zenBtn" title="纯享壁纸模式" aria-label="进入纯享壁纸模式">
+            <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+            <span class="btn-lbl">纯享</span>
+          </button>
+          <a href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer" class="star-btn" aria-label="前往 GitHub 仓库">
             <svg width="15" height="15" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
             </svg>
@@ -83,6 +116,8 @@
           <a href="#architecture">系统架构</a>
           <a href="#install">安装指南</a>
           <a href="#releases">固件下载</a>
+          <a href="#faq">常见问答</a>
+          <a href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
         </div>
       </div>
     </header>
@@ -90,538 +125,541 @@
     <!-- 外观与壁纸控制弹层 -->
     <div class="wp-panel hidden" id="wpPanel" role="dialog" aria-label="外观与壁纸控制">
       <div class="wp-head">
-        <h4>🎛️ 外观与毛玻璃调节</h4>
-        <button type="button" class="wp-close" id="wpCloseBtn" aria-label="关闭">&times;</button>
+        <h4>外观与毛玻璃调节</h4>
+        <button type="button" class="wp-close" id="wpCloseBtn" aria-label="关闭外观面板">&times;</button>
       </div>
       <div class="wp-row">
-        <div class="wp-label"><span>卡片不透明度</span><span id="opacityValLabel">86%</span></div>
+        <div class="wp-label"><label for="opacitySlider">卡片不透明度</label><span id="opacityValLabel">86%</span></div>
         <input type="range" class="wp-slider" id="opacitySlider" min="45" max="96" value="86">
       </div>
       <div class="wp-row">
-        <div class="wp-label"><span>背景微虚化</span><span id="blurValLabel">0 px</span></div>
+        <div class="wp-label"><label for="blurSlider">背景微虚化</label><span id="blurValLabel">0 px</span></div>
         <input type="range" class="wp-slider" id="blurSlider" min="0" max="12" value="0" step="1">
       </div>
       <div class="wp-label"><span>背景模式</span></div>
-      <div class="wp-presets">
-        <button type="button" class="wp-chip active" data-wp="0">✨ 渐变网格</button>
-        <button type="button" class="wp-chip" data-wp="1">🌸 壁纸 A</button>
-        <button type="button" class="wp-chip" data-wp="2">🌊 壁纸 B</button>
+      <div class="wp-presets" role="group" aria-label="背景模式">
+        <button type="button" class="wp-chip active" data-wp="0" aria-pressed="true"><span class="wp-swatch swatch-grad" aria-hidden="true"></span><span>渐变网格</span></button>
+        <button type="button" class="wp-chip" data-wp="1" aria-pressed="false"><span class="wp-swatch swatch-a" aria-hidden="true"></span><span>壁纸 A</span></button>
+        <button type="button" class="wp-chip" data-wp="2" aria-pressed="false"><span class="wp-swatch swatch-b" aria-hidden="true"></span><span>壁纸 B</span></button>
       </div>
-      <button type="button" class="btn btn-primary" id="zenPanelBtn" style="width:100%;padding:9px 12px;font-size:12.5px;">
-        🖼️ 进入纯享壁纸模式
-      </button>
+      <button type="button" class="btn btn-primary wp-zen-btn" id="zenPanelBtn">进入纯享壁纸模式</button>
+      <p class="wp-tip">提示：首访默认使用渐变网格背景；两张原壁纸已完整保留，外观偏好会自动记忆在本机。</p>
     </div>
 
-    <!-- Hero -->
-    <section id="hero" class="section hero-section">
-      <div class="container">
-        <div class="glass-card hero-card">
-          <div class="hero-glow-1"></div>
-          <div class="hero-glow-2"></div>
-          <div class="hero-grid">
-            <div>
-              <div class="hero-badges">
-                <span class="hero-badge ok"><span class="pulse-dot"></span>OpenWrt 24.10 | 25.x 适配</span>
-                <span class="hero-badge brand">Rust / Tokio 异步常驻后端</span>
-                <span class="hero-badge cyan">双 UI 模式 · 夜间自适应</span>
+    <main id="mainContent">
+      <!-- Hero -->
+      <section id="hero" class="section hero-section">
+        <div class="container">
+          <div class="glass-card hero-card">
+            <div class="hero-glow-1" aria-hidden="true"></div>
+            <div class="hero-glow-2" aria-hidden="true"></div>
+            <div class="hero-grid">
+              <div class="hero-main">
+                <div class="hero-badges">
+                  <span class="hero-badge ok"><span class="pulse-dot"></span>OpenWrt 24.10 | 25.x 适配</span>
+                  <span class="hero-badge brand">Rust / Tokio 异步常驻后端</span>
+                  <span class="hero-badge cyan">双 UI 模式 · 夜间自适应</span>
+                </div>
+
+                <h1 class="hero-h1">
+                  新一代 MT5700M <span class="nowrap">5G 模组</span><br>
+                  <span class="gradient-text">全功能现代化控制中心</span>
+                </h1>
+                <p class="hero-lead">
+                  单包融合交付：集成 <strong>12 个原生 LuCI 现代化视图</strong> 与常驻守护进程 <code class="inline-code">mt5700d</code>。覆盖射频看板、自动拨号对账、全网扫频、定时锁频编排、本地 PDU 短信、55 条 AT 命令库、QQ 机器人扫码绑定与 7 通道芯片结温监测。
+                </p>
+
+                <div class="hero-ctas">
+                  <a href="#releases" class="btn btn-primary">
+                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></svg>
+                    下载固件包 (.ipk / .apk)
+                  </a>
+                  <a href="#live-demo" class="btn btn-secondary">在线交互体验</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">更新日志</a>
+                </div>
+
+                <div class="hero-stats">
+                  <div>
+                    <div class="stat-val">12</div>
+                    <div class="stat-lbl">原生 LuCI 视图</div>
+                  </div>
+                  <div>
+                    <div class="stat-val cyan">55</div>
+                    <div class="stat-lbl">手册级 AT 命令库</div>
+                  </div>
+                  <div>
+                    <div class="stat-val emerald">&lt; 0.1%</div>
+                    <div class="stat-lbl">常驻 CPU 占用</div>
+                  </div>
+                  <div>
+                    <div class="stat-val rose">7 CH</div>
+                    <div class="stat-lbl">芯片结温物理拓扑</div>
+                  </div>
+                </div>
               </div>
 
-              <h1 class="hero-h1">
-                新一代 MT5700M 5G 模组<br>
-                <span class="gradient-text">全功能现代化控制中心</span>
-              </h1>
-              <p class="hero-lead">
-                单包融合交付：集成 <strong>12 个原生 LuCI 现代化视图</strong> 与常驻守护进程 <code class="inline-code">mt5700d</code>。覆盖射频看板、自动拨号对账、全网扫频、定时锁频编排、本地 PDU 短信、55 条 AT 命令库、QQ 机器人扫码绑定与 7 通道芯片结温监测。
-              </p>
+              <div class="hero-showcase">
+                <div class="mascot-card">
+                  <button type="button" class="mascot-avatar-wrap" id="mascotAvatarBtn" title="戳一戳薄荷" aria-label="戳一戳看板娘薄荷">
+                    <img src="images/mascot.png" alt="看板娘薄荷" class="mascot-avatar" width="64" height="64">
+                    <span class="mascot-dot"></span>
+                  </button>
+                  <div class="mascot-meta">
+                    <div class="mascot-head">
+                      <span class="mascot-name">看板娘「薄荷」(Mint)</span>
+                      <button type="button" class="mascot-poke" id="mascotPokeBtn">戳一戳</button>
+                    </div>
+                    <p class="mascot-speech" id="mascotSpeech">“薄荷正在守护您的 5G 链路哦，当前 RSRP -85 dBm，网络超顺畅~”</p>
+                  </div>
+                </div>
 
-              <div class="hero-ctas">
-                <a href="#releases" class="btn btn-primary">📦 下载固件包 (.ipk / .apk)</a>
-                <a href="#live-demo" class="btn btn-secondary">🖥️ 在线交互体验</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/CHANGELOG.md" target="_blank" rel="noopener" class="btn btn-ghost">📑 更新日志</a>
-              </div>
+                <div class="telemetry-card">
+                  <div class="telemetry-head">
+                    <div class="telemetry-status">
+                      <span class="pulse-dot"></span>
+                      <span>5G NR-SA 联机就绪</span>
+                    </div>
+                    <span class="mono-chip">CDC_NCM</span>
+                  </div>
 
-              <div class="hero-stats">
-                <div>
-                  <div class="stat-val">12</div>
-                  <div class="stat-lbl">原生 LuCI 视图</div>
-                </div>
-                <div>
-                  <div class="stat-val cyan">55</div>
-                  <div class="stat-lbl">手册级 AT 命令库</div>
-                </div>
-                <div>
-                  <div class="stat-val emerald">&lt; 0.1%</div>
-                  <div class="stat-lbl">常驻 CPU 占用</div>
-                </div>
-                <div>
-                  <div class="stat-val rose">7 CH</div>
-                  <div class="stat-lbl">芯片结温物理拓扑</div>
+                  <div class="metrics-2x2">
+                    <div class="metric-tile">
+                      <div class="metric-k">RSRP 参考信号功率</div>
+                      <div class="metric-v">-85 <small>dBm</small></div>
+                      <div class="metric-bar"><span style="width:88%;background:#10b981;"></span></div>
+                    </div>
+                    <div class="metric-tile">
+                      <div class="metric-k">SINR 信噪比</div>
+                      <div class="metric-v">24.5 <small>dB</small></div>
+                      <div class="metric-bar"><span style="width:92%;background:#06b6d4;"></span></div>
+                    </div>
+                    <div class="metric-tile">
+                      <div class="metric-k">当前频段</div>
+                      <div class="metric-v metric-band">5G n78 <small>100M</small></div>
+                      <div class="metric-k mt-4">256QAM · 4×4 MIMO</div>
+                    </div>
+                    <div class="metric-tile">
+                      <div class="metric-k">综合结温</div>
+                      <div class="metric-v metric-temp">51.9 <small>℃ 良好</small></div>
+                      <div class="metric-k mt-4">7 通道实时感知</div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
 
-            <div class="hero-showcase">
-              <div class="mascot-card">
-                <div class="mascot-avatar-wrap" id="mascotAvatarBtn" title="戳一戳薄荷">
-                  <img src="images/mascot.png" alt="看板娘薄荷" class="mascot-avatar">
-                  <span class="mascot-dot"></span>
-                </div>
-                <div class="mascot-meta">
-                  <div class="mascot-head">
-                    <span class="mascot-name">看板娘「薄荷」(Mint)</span>
-                    <button type="button" class="mascot-poke" id="mascotPokeBtn">戳一戳</button>
-                  </div>
-                  <p class="mascot-speech" id="mascotSpeech">“薄荷正在守护您的 5G 链路哦，当前 RSRP -85 dBm，网络超顺畅~”</p>
-                </div>
+      <!-- 核心特性 -->
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section-header">
+            <div class="pill-tag cyan">全栈自研 · 单包交付</div>
+            <h2 class="section-title">为 MT5700M 打造的八大核心能力</h2>
+            <p class="section-desc">零 Python / Node 外部运行时依赖，从串口调度、协议解析到前端 12 个原生 LuCI 视图一气呵成</p>
+          </div>
+
+          <div class="features-grid">
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></div>
+              <h3>单包融合交付</h3>
+              <p>内置 Rust / Tokio 多线程常驻守护进程，单个 <code class="inline-code">.ipk</code> 或 <code class="inline-code">.apk</code> 开箱即用，自带统一 <code class="inline-code">nettime</code> 权威时钟口径。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-pink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg></div>
+              <h3>双 UI 模式与夜间自适应</h3>
+              <p>支持柔和二次元风与极简 Material Design 3 一键切换；<code class="inline-code">theme.js</code> 自动探测 Aurora / Argon / Vantage / Bootstrap 明暗。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h20M5.5 16.5a10 10 0 0 1 13 0M8.5 19.5a5 5 0 0 1 7 0M12 20h.01"/><path d="M12 11V7M8 9V4m8 5V4"/></svg></div>
+              <h3>全维度 5G 射频监控</h3>
+              <p>实时展示 RSRP / RSRQ / SINR、256QAM、4×4 MIMO 与 CA 多载波聚合，支持实时双轨吞吐波形与信号趋势回溯。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-emerald"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></div>
+              <h3>全链路自动拨号对账</h3>
+              <p>独占式串口互斥锁与网卡状态机联动，毫秒级发现“假连接”断流并主动重拨自愈，支持多档断网兜底。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></div>
+              <h3>全网扫频与定时锁频</h3>
+              <p>一键遍历 NR / LTE 小区 PCI 与频点，支持日间高速、夜间防基站休眠的分时段自动化锁频编排。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></svg></div>
+              <h3>7 通道结温物理透视</h3>
+              <p>采集基带、AP 主控、Sub6G / Sub3G / MIMO PA 与 TCXO 晶振结温，分段阶梯预警，保障长期稳定在线。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-rose"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div>
+              <h3>原生短信与多端通知</h3>
+              <p>纯 Rust 本地 UCS2 / 7-bit PDU 编解码与长短信合并；支持 QQ 机器人扫码一键绑定、Telegram、Bark、钉钉、Server酱等。</p>
+            </article>
+
+            <article class="glass-card glass-card-hover feature-card">
+              <div class="feature-icon fi-slate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m6 9 3 3-3 3m5.5 0H15"/></svg></div>
+              <h3>55 条标准化 AT 命令库</h3>
+              <p>9 条高频只读查询 3×3 直达，46 条手册命令按 8 组折叠过滤，写操作标红强化二次确认与防并发互斥。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 在线体验 -->
+      <section id="live-demo" class="section">
+        <div class="container">
+          <div class="section-header">
+            <div class="pill-tag">在线交互控制台</div>
+            <h2 class="section-title">免部署 · 浏览器内体验原生 LuCI 视图</h2>
+            <p class="section-desc">支持直接切换日间 / 夜间模式，点击体验射频看板、速率波形、7 通道测温、扫频锁频、短信与 AT 终端（所有数据均为本地模拟，不接触真实模组）</p>
+          </div>
+
+          <div class="glass-card console-shell">
+            <div class="console-topbar">
+              <div class="traffic-lights">
+                <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
+                <span class="console-path">admin/modem/5g</span>
               </div>
+              <div class="console-status-group">
+                <span class="console-badge ok">mt5700d: ACTIVE</span>
+                <span class="console-badge dev">/dev/ttyUSB2 · nettime</span>
+                <button type="button" class="console-theme-btn" id="consoleThemeBtn">夜间模式预览</button>
+              </div>
+            </div>
 
-              <div class="telemetry-card">
-                <div class="telemetry-head">
-                  <div class="telemetry-status">
-                    <span class="pulse-dot"></span>
-                    <span>5G NR-SA 联机就绪</span>
-                  </div>
-                  <span class="mono-chip">CDC_NCM</span>
-                </div>
+            <div class="demo-tabs-bar" role="tablist" aria-label="演示视图切换">
+              <button type="button" class="demo-tab-btn active" role="tab" aria-selected="true" aria-controls="demo-tab-status" id="demo-btn-status" data-tab="status">射频信号</button>
+              <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="demo-tab-speed" id="demo-btn-speed" data-tab="speed">实时速率</button>
+              <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="demo-tab-temp" id="demo-btn-temp" data-tab="temp">7通道结温</button>
+              <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="demo-tab-scan" id="demo-btn-scan" data-tab="scan">全网扫频</button>
+              <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="demo-tab-sms" id="demo-btn-sms" data-tab="sms">原生短信</button>
+              <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="demo-tab-terminal" id="demo-btn-terminal" data-tab="terminal">AT 终端</button>
+            </div>
 
-                <div class="metrics-2x2">
-                  <div class="metric-tile">
+            <div class="console-body">
+              <!-- Tab 1: 射频 -->
+              <div id="demo-tab-status" class="demo-tab-pane" role="tabpanel" aria-labelledby="demo-btn-status">
+                <div class="kpi-grid-4">
+                  <div class="kpi-box">
                     <div class="metric-k">RSRP 参考信号功率</div>
-                    <div class="metric-v">-85 <small>dBm</small></div>
-                    <div class="metric-bar"><span style="width:88%;background:#10b981;"></span></div>
+                    <div class="kpi-val" style="color:var(--emerald);">-85 dBm</div>
+                    <span class="kpi-chip" style="background:var(--emerald-soft);color:var(--emerald-ink);">信号极强</span>
                   </div>
-                  <div class="metric-tile">
+                  <div class="kpi-box">
+                    <div class="metric-k">RSRQ 参考信号质量</div>
+                    <div class="kpi-val" style="color:var(--cyan);">-10.5 dB</div>
+                    <span class="kpi-chip" style="background:var(--cyan-soft);color:var(--cyan-ink);">信道干净</span>
+                  </div>
+                  <div class="kpi-box">
                     <div class="metric-k">SINR 信噪比</div>
-                    <div class="metric-v">24.5 <small>dB</small></div>
-                    <div class="metric-bar"><span style="width:92%;background:#06b6d4;"></span></div>
+                    <div class="kpi-val" style="color:var(--brand);">24.5 dB</div>
+                    <span class="kpi-chip" style="background:var(--brand-soft);color:var(--brand-ink);">极高信噪比</span>
                   </div>
-                  <div class="metric-tile">
-                    <div class="metric-k">当前频段</div>
-                    <div class="metric-v" style="font-size:15px;color:var(--brand);">5G n78 <small>100M</small></div>
-                    <div class="metric-k" style="margin-top:4px;">256QAM · 4×4 MIMO</div>
+                  <div class="kpi-box">
+                    <div class="metric-k">综合链路评分</div>
+                    <div class="kpi-val" style="color:var(--emerald);">94%</div>
+                    <span class="kpi-chip" style="background:var(--emerald-soft);color:var(--emerald-ink);">空口满载</span>
                   </div>
-                  <div class="metric-tile">
-                    <div class="metric-k">综合结温</div>
-                    <div class="metric-v" style="font-size:15px;color:var(--amber);">51.9 <small>℃ 良好</small></div>
-                    <div class="metric-k" style="margin-top:4px;">7 通道实时感知</div>
+                </div>
+
+                <div class="two-col-grid">
+                  <div class="panel-box">
+                    <h4><span class="pulse-dot"></span>主服务小区 (Pcell) &amp; 载波聚合</h4>
+                    <div class="kv-row"><span>网络制式与频段</span><span>5G-NR SA · Band n78 (3500 MHz)</span></div>
+                    <div class="kv-row"><span>带宽与调制</span><span>100 MHz · 256QAM / 4×4 MIMO</span></div>
+                    <div class="kv-row"><span>PCI / 频点</span><span>PCI 312 · ARFCN 627264</span></div>
+                    <div class="kv-row"><span>辅载波 (Scell CA)</span><span style="color:var(--emerald);">LTE Band 3 (20MHz) 已聚合</span></div>
+                  </div>
+                  <div class="panel-box">
+                    <h4><span class="pulse-dot dot-cyan"></span>接口寻址与守护对账</h4>
+                    <div class="kv-row"><span>物理网卡</span><span>wwan0 (CDC_NCM / MTU 1500)</span></div>
+                    <div class="kv-row"><span>局域网 / 网关</span><span>10.0.0.2 / 10.0.0.1</span></div>
+                    <div class="kv-row"><span>归属运营商</span><span>中国移动 (46000)</span></div>
+                    <div class="kv-row"><span>链路自愈对账</span><span style="color:var(--emerald);">正常（每 5s 对账 · 0 掉线）</span></div>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- 核心特性 -->
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-header">
-          <div class="pill-tag cyan">⚡ 全栈自研 · 单包交付</div>
-          <h2 class="section-title">为 MT5700M 打造的八大核心能力</h2>
-          <p class="section-desc">零 Python / Node 外部运行时依赖，从串口调度、协议解析到前端 12 个原生 LuCI 视图一气呵成</p>
-        </div>
-
-        <div class="features-grid">
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#7c3aed,#6366f1);">🚀</div>
-            <h3>单包融合交付</h3>
-            <p>内置 Rust / Tokio 多线程常驻守护进程，单个 <code class="inline-code">.ipk</code> 或 <code class="inline-code">.apk</code> 开箱即用，自带统一 <code class="inline-code">nettime</code> 权威时钟口径。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);">🎨</div>
-            <h3>双 UI 模式与夜间自适应</h3>
-            <p>支持柔和二次元风与极简 Material Design 3 一键切换；<code class="inline-code">theme.js</code> 自动探测 Aurora / Argon / Vantage / Bootstrap 明暗。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#0891b2,#06b6d4);">📡</div>
-            <h3>全维度 5G 射频监控</h3>
-            <p>实时展示 RSRP / RSRQ / SINR、256QAM、4×4 MIMO 与 CA 多载波聚合，支持实时双轨吞吐波形与信号趋势回溯。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#059669,#10b981);">🔄</div>
-            <h3>全链路自动拨号对账</h3>
-            <p>独占式串口互斥锁与网卡状态机联动，毫秒级发现“假连接”断流并主动重拨自愈，支持多档断网兜底。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#9333ea,#db2777);">🔍</div>
-            <h3>全网扫频与定时锁频</h3>
-            <p>一键遍历 NR / LTE 小区 PCI 与频点，支持日间高速、夜间防基站休眠的分时段自动化锁频编排。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#d97706,#f59e0b);">🌡️</div>
-            <h3>7 通道结温物理透视</h3>
-            <p>采集基带、AP 主控、Sub6G / Sub3G / MIMO PA 与 TCXO 晶振结温，分段阶梯预警，保障长期稳定在线。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#e11d48,#f43f5e);">💬</div>
-            <h3>原生短信与多端通知</h3>
-            <p>纯 Rust 本地 UCS2 / 7-bit PDU 编解码与长短信合并；支持 QQ 机器人扫码一键绑定、Telegram、Bark、钉钉、Server酱等。</p>
-          </article>
-
-          <article class="glass-card glass-card-hover feature-card">
-            <div class="feature-icon" style="background:linear-gradient(135deg,#1e293b,#475569);">⌨️</div>
-            <h3>55 条标准化 AT 命令库</h3>
-            <p>9 条高频只读查询 3×3 直达，46 条手册命令按 8 组折叠过滤，写操作标红强化二次确认与防并发互斥。</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- 在线体验 -->
-    <section id="live-demo" class="section">
-      <div class="container">
-        <div class="section-header">
-          <div class="pill-tag">✨ 在线交互控制台</div>
-          <h2 class="section-title">免部署 · 浏览器内体验原生 LuCI 视图</h2>
-          <p class="section-desc">支持直接切换日间 / 夜间模式，点击体验射频看板、速率波形、7 通道测温、扫频锁频、短信与 AT 终端</p>
-        </div>
-
-        <div class="glass-card console-shell">
-          <div class="console-topbar">
-            <div class="traffic-lights">
-              <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
-              <span class="console-path">admin/modem/5g</span>
-            </div>
-            <div class="console-status-group">
-              <span class="console-badge ok">mt5700d: ACTIVE</span>
-              <span class="console-badge dev">/dev/ttyUSB2 · nettime</span>
-              <button type="button" class="console-theme-btn" id="consoleThemeBtn">🌙 夜间模式预览</button>
-            </div>
-          </div>
-
-          <div class="demo-tabs-bar" role="tablist">
-            <button type="button" class="demo-tab-btn active" data-tab="status">📡 射频信号</button>
-            <button type="button" class="demo-tab-btn" data-tab="speed">📈 实时速率</button>
-            <button type="button" class="demo-tab-btn" data-tab="temp">🌡️ 7通道结温</button>
-            <button type="button" class="demo-tab-btn" data-tab="scan">🔍 全网扫频</button>
-            <button type="button" class="demo-tab-btn" data-tab="sms">✉️ 原生短信</button>
-            <button type="button" class="demo-tab-btn" data-tab="terminal">💻 AT 终端</button>
-          </div>
-
-          <div class="console-body">
-            <!-- Tab 1: 射频 -->
-            <div id="demo-tab-status" class="demo-tab-pane">
-              <div class="kpi-grid-4">
-                <div class="kpi-box">
-                  <div class="metric-k">RSRP 参考信号功率</div>
-                  <div class="kpi-val" style="color:var(--emerald);">-85 dBm</div>
-                  <span class="kpi-chip" style="background:var(--emerald-soft);color:var(--emerald-ink);">信号极强</span>
-                </div>
-                <div class="kpi-box">
-                  <div class="metric-k">RSRQ 参考信号质量</div>
-                  <div class="kpi-val" style="color:var(--cyan);">-10.5 dB</div>
-                  <span class="kpi-chip" style="background:var(--cyan-soft);color:var(--cyan-ink);">信道干净</span>
-                </div>
-                <div class="kpi-box">
-                  <div class="metric-k">SINR 信噪比</div>
-                  <div class="kpi-val" style="color:var(--brand);">24.5 dB</div>
-                  <span class="kpi-chip" style="background:var(--brand-soft);color:var(--brand-ink);">极高信噪比</span>
-                </div>
-                <div class="kpi-box">
-                  <div class="metric-k">综合链路评分</div>
-                  <div class="kpi-val" style="color:var(--emerald);">94%</div>
-                  <span class="kpi-chip" style="background:var(--emerald-soft);color:var(--emerald-ink);">空口满载</span>
-                </div>
-              </div>
-
-              <div class="two-col-grid">
-                <div class="panel-box">
-                  <h4><span class="pulse-dot"></span>主服务小区 (Pcell) &amp; 载波聚合</h4>
-                  <div class="kv-row"><span>网络制式与频段</span><span>5G-NR SA · Band n78 (3500 MHz)</span></div>
-                  <div class="kv-row"><span>带宽与调制</span><span>100 MHz · 256QAM / 4×4 MIMO</span></div>
-                  <div class="kv-row"><span>PCI / 频点</span><span>PCI 312 · ARFCN 627264</span></div>
-                  <div class="kv-row"><span>辅载波 (Scell CA)</span><span style="color:var(--emerald);">LTE Band 3 (20MHz) 已聚合</span></div>
+              <!-- Tab 2: 速率 -->
+              <div id="demo-tab-speed" class="demo-tab-pane hidden" role="tabpanel" aria-labelledby="demo-btn-speed">
+                <div class="two-col-grid mb-14">
+                  <div class="kpi-box">
+                    <div class="metric-k">当前下行速率</div>
+                    <div class="kpi-val" style="color:var(--cyan);"><span id="demoDlSpeed">342.8</span> <small class="kpi-unit">Mbps</small></div>
+                    <div class="metric-k">会话峰值：890.2 Mbps</div>
+                  </div>
+                  <div class="kpi-box">
+                    <div class="metric-k">当前上行速率</div>
+                    <div class="kpi-val" style="color:var(--brand);"><span id="demoUlSpeed">56.4</span> <small class="kpi-unit">Mbps</small></div>
+                    <div class="metric-k">会话峰值：125.0 Mbps</div>
+                  </div>
                 </div>
                 <div class="panel-box">
-                  <h4><span class="pulse-dot" style="background:var(--cyan);"></span>接口寻址与守护对账</h4>
-                  <div class="kv-row"><span>物理网卡</span><span>wwan0 (CDC_NCM / MTU 1500)</span></div>
-                  <div class="kv-row"><span>局域网 / 网关</span><span>10.0.0.2 / 10.0.0.1</span></div>
-                  <div class="kv-row"><span>归属运营商</span><span>中国移动 (46000)</span></div>
-                  <div class="kv-row"><span>链路自愈对账</span><span style="color:var(--emerald);">正常（每 5s 对账 · 0 掉线）</span></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Tab 2: 速率 -->
-            <div id="demo-tab-speed" class="demo-tab-pane hidden">
-              <div class="two-col-grid" style="margin-bottom:14px;">
-                <div class="kpi-box">
-                  <div class="metric-k">当前下行速率</div>
-                  <div class="kpi-val" style="color:var(--cyan);"><span id="demoDlSpeed">342.8</span> <small style="font-size:13px;">Mbps</small></div>
-                  <div class="metric-k">会话峰值：890.2 Mbps</div>
-                </div>
-                <div class="kpi-box">
-                  <div class="metric-k">当前上行速率</div>
-                  <div class="kpi-val" style="color:var(--brand);"><span id="demoUlSpeed">56.4</span> <small style="font-size:13px;">Mbps</small></div>
-                  <div class="metric-k">会话峰值：125.0 Mbps</div>
-                </div>
-              </div>
-              <div class="panel-box">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12.5px;">
-                  <strong>最近 60 秒双轨吞吐波形（1000ms 采样）</strong>
-                  <span style="font-family:var(--font-mono);font-size:11.5px;">
-                    <span style="color:#06b6d4;">━ 下行</span> &nbsp;
-                    <span style="color:#8b5cf6;">━ 上行</span>
-                  </span>
-                </div>
-                <div class="chart-wrap">
-                  <canvas id="speedChartCanvas"></canvas>
-                </div>
-              </div>
-            </div>
-
-            <!-- Tab 3: 7通道结温 -->
-            <div id="demo-tab-temp" class="demo-tab-pane hidden">
-              <div class="panel-box">
-                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
-                  <div>
-                    <h4 style="margin-bottom:2px;">MT5700M 7 通道芯片结温物理拓扑</h4>
-                    <span style="font-size:12px;color:var(--text-muted);">点击下方任意测温通道可高亮查看状态</span>
+                  <div class="chart-head">
+                    <strong>最近 60 秒双轨吞吐波形（1000ms 采样）</strong>
+                    <span class="chart-legend">
+                      <span style="color:#06b6d4;">━ 下行</span>
+                      <span style="color:#8b5cf6;">━ 上行</span>
+                    </span>
                   </div>
-                  <span class="mono-chip">综合均温 51.9 ℃ · 良好</span>
-                </div>
-
-                <div style="max-width:680px;margin:0 auto;">
-                  <svg viewBox="0 0 600 185" style="width:100%;height:auto;border-radius:14px;">
-                    <rect x="6" y="6" width="588" height="173" rx="14" fill="#111827" stroke="#334155" stroke-width="2"/>
-                    <rect x="30" y="28" width="162" height="82" rx="8" fill="#0369a1" stroke="#38bdf8" stroke-width="1.5"/>
-                    <text x="111" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">Modem1 基带</text>
-                    <text x="111" y="86" fill="#bae6fd" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">51.2 ℃</text>
-
-                    <rect x="216" y="28" width="168" height="82" rx="8" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.5"/>
-                    <text x="300" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">AP1 / AP2 核心</text>
-                    <text x="300" y="86" fill="#ccfbf1" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">47.5 ℃ / 46.8 ℃</text>
-
-                    <rect x="408" y="28" width="162" height="82" rx="8" fill="#92400e" stroke="#fbbf24" stroke-width="1.5"/>
-                    <text x="489" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">Sub6G PA 功放</text>
-                    <text x="489" y="86" fill="#fef08a" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">58.3 ℃ (负载)</text>
-
-                    <rect x="130" y="128" width="340" height="32" rx="6" fill="#1e293b" stroke="#475569"/>
-                    <text x="300" y="149" fill="#cbd5e1" font-size="11.5" font-family="monospace" text-anchor="middle">TCXO 44.2℃ · Sub3G 55.1℃ · MIMO 54.0℃</text>
-                  </svg>
-                </div>
-
-                <div class="temp-sensors-grid">
-                  <div class="temp-sensor" data-label="1. 基带 Modem1" data-temp="51.2 ℃（正常）"><div class="name">1. 基带</div><div class="val" style="color:var(--cyan);">51.2 ℃</div></div>
-                  <div class="temp-sensor" data-label="2. AP1 主控" data-temp="47.5 ℃（正常）"><div class="name">2. AP1 主控</div><div class="val" style="color:var(--emerald);">47.5 ℃</div></div>
-                  <div class="temp-sensor" data-label="3. AP2 核心" data-temp="46.8 ℃（正常）"><div class="name">3. AP2 核心</div><div class="val" style="color:var(--emerald);">46.8 ℃</div></div>
-                  <div class="temp-sensor" data-label="4. Sub6G PA" data-temp="58.3 ℃（中高负载）"><div class="name">4. Sub6G PA</div><div class="val" style="color:var(--amber);">58.3 ℃</div></div>
-                  <div class="temp-sensor" data-label="5. Sub3G PA" data-temp="55.1 ℃（正常）"><div class="name">5. Sub3G PA</div><div class="val" style="color:var(--amber);">55.1 ℃</div></div>
-                  <div class="temp-sensor" data-label="6. MIMO PA" data-temp="54.0 ℃（正常）"><div class="name">6. MIMO PA</div><div class="val" style="color:var(--amber);">54.0 ℃</div></div>
-                  <div class="temp-sensor" data-label="7. TCXO 晶振" data-temp="44.2 ℃（优）"><div class="name">7. TCXO 晶振</div><div class="val" style="color:var(--emerald);">44.2 ℃</div></div>
-                  <div class="temp-sensor is-active" data-label="8. 综合均温" data-temp="51.9 ℃（良好）"><div class="name">8. 综合均温</div><div class="val" style="color:var(--brand);">51.9 ℃</div></div>
+                  <div class="chart-wrap">
+                    <canvas id="speedChartCanvas"></canvas>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <!-- Tab 4: 扫频 -->
-            <div id="demo-tab-scan" class="demo-tab-pane hidden">
-              <div class="panel-box">
-                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;">
-                  <div>
-                    <h4 style="margin-bottom:2px;">周边 4G / 5G 蜂窝基站小区扫频</h4>
-                    <span style="font-size:12px;color:var(--text-muted);">支持快速遍历 PCI、频点与 RSRP，并一键锁频</span>
-                  </div>
-                  <button type="button" class="btn btn-primary" id="simScanBtn" style="padding:8px 14px;font-size:12.5px;">快速扫频</button>
-                </div>
-
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr><th>状态</th><th>制式</th><th>频段</th><th>PCI</th><th>ARFCN</th><th>RSRP</th><th>带宽</th><th style="text-align:right;">操作</th></tr>
-                    </thead>
-                    <tbody>
-                      <tr class="is-serving">
-                        <td><span class="mono-chip">主服</span></td><td>5G-SA</td><td style="color:var(--brand);font-weight:800;">n78</td><td>312</td><td>627264</td><td style="color:var(--emerald);font-weight:800;">-85 dBm</td><td>100M</td><td style="text-align:right;color:var(--text-muted);">已驻留</td>
-                      </tr>
-                      <tr>
-                        <td><span class="kpi-chip" style="background:var(--surface-subtle);">候选</span></td><td>5G-SA</td><td style="color:var(--brand);font-weight:800;">n78</td><td>118</td><td>627264</td><td style="color:var(--cyan);">-91 dBm</td><td>100M</td>
-                        <td style="text-align:right;"><button type="button" class="copy-btn lock-cell-btn" data-band="n78" data-pci="118" data-arfcn="627264">锁定</button></td>
-                      </tr>
-                      <tr>
-                        <td><span class="kpi-chip" style="background:var(--surface-subtle);">邻区</span></td><td>LTE</td><td style="color:var(--cyan);font-weight:800;">B3</td><td>45</td><td>1300</td><td>-96 dBm</td><td>20M</td>
-                        <td style="text-align:right;"><button type="button" class="copy-btn lock-cell-btn" data-band="B3" data-pci="45" data-arfcn="1300">锁定</button></td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            <!-- Tab 5: 短信 -->
-            <div id="demo-tab-sms" class="demo-tab-pane hidden">
-              <div class="panel-box">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                  <div>
-                    <h4 style="margin-bottom:2px;">原生短信中心（本地 UCS2 / 7-bit PDU）</h4>
-                    <span style="font-size:12px;color:var(--text-muted);">收件自动合并超长分段并推送至 QQ / Telegram / Bark</span>
-                  </div>
-                  <button type="button" class="btn btn-primary" id="smsNewBtn" style="padding:8px 14px;font-size:12.5px;">+ 写短信</button>
-                </div>
-                <div class="sms-list" id="smsList">
-                  <div class="sms-item">
-                    <div class="sms-avatar" style="background:var(--cyan-soft);color:var(--cyan-ink);">移</div>
-                    <div class="sms-body">
-                      <div class="sms-meta"><strong>10086 · 中国移动</strong><span>22:08:14 · UCS2 已解码</span></div>
-                      <p class="sms-text">【流量提醒】您本月已使用通用流量 128.4 GB，当前 5G 速率服务正常。</p>
+              <!-- Tab 3: 7通道结温 -->
+              <div id="demo-tab-temp" class="demo-tab-pane hidden" role="tabpanel" aria-labelledby="demo-btn-temp">
+                <div class="panel-box">
+                  <div class="panel-head-split">
+                    <div>
+                      <h4 class="mb-2">MT5700M 7 通道芯片结温物理拓扑</h4>
+                      <span class="muted-sm">点击下方任意测温通道可高亮查看状态</span>
                     </div>
+                    <span class="mono-chip">综合均温 51.9 ℃ · 良好</span>
                   </div>
-                  <div class="sms-item">
-                    <div class="sms-avatar" style="background:var(--emerald-soft);color:var(--emerald-ink);">安</div>
-                    <div class="sms-body">
-                      <div class="sms-meta"><strong>系统验证码</strong><span>21:42:03 · 长短信已合并</span></div>
-                      <p class="sms-text">您的验证码为 482910，请在 5 分钟内完成操作，切勿泄露给他人。</p>
+
+                  <div class="topo-wrap">
+                    <svg viewBox="0 0 600 185" class="topo-svg" role="img" aria-label="7 通道芯片结温拓扑图">
+                      <rect x="6" y="6" width="588" height="173" rx="14" fill="#111827" stroke="#334155" stroke-width="2"/>
+                      <rect x="30" y="28" width="162" height="82" rx="8" fill="#0369a1" stroke="#38bdf8" stroke-width="1.5"/>
+                      <text x="111" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">Modem1 基带</text>
+                      <text x="111" y="86" fill="#bae6fd" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">51.2 ℃</text>
+
+                      <rect x="216" y="28" width="168" height="82" rx="8" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.5"/>
+                      <text x="300" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">AP1 / AP2 核心</text>
+                      <text x="300" y="86" fill="#ccfbf1" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">47.5 ℃ / 46.8 ℃</text>
+
+                      <rect x="408" y="28" width="162" height="82" rx="8" fill="#92400e" stroke="#fbbf24" stroke-width="1.5"/>
+                      <text x="489" y="62" fill="#fff" font-size="13" font-weight="bold" text-anchor="middle">Sub6G PA 功放</text>
+                      <text x="489" y="86" fill="#fef08a" font-size="14" font-family="monospace" font-weight="bold" text-anchor="middle">58.3 ℃ (负载)</text>
+
+                      <rect x="130" y="128" width="340" height="32" rx="6" fill="#1e293b" stroke="#475569"/>
+                      <text x="300" y="149" fill="#cbd5e1" font-size="11.5" font-family="monospace" text-anchor="middle">TCXO 44.2℃ · Sub3G 55.1℃ · MIMO 54.0℃</text>
+                    </svg>
+                  </div>
+
+                  <div class="temp-sensors-grid">
+                    <button type="button" class="temp-sensor" data-label="1. 基带 Modem1" data-temp="51.2 ℃（正常）"><span class="name">1. 基带</span><span class="val" style="color:var(--cyan);">51.2 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="2. AP1 主控" data-temp="47.5 ℃（正常）"><span class="name">2. AP1 主控</span><span class="val" style="color:var(--emerald);">47.5 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="3. AP2 核心" data-temp="46.8 ℃（正常）"><span class="name">3. AP2 核心</span><span class="val" style="color:var(--emerald);">46.8 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="4. Sub6G PA" data-temp="58.3 ℃（中高负载）"><span class="name">4. Sub6G PA</span><span class="val" style="color:var(--amber);">58.3 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="5. Sub3G PA" data-temp="55.1 ℃（正常）"><span class="name">5. Sub3G PA</span><span class="val" style="color:var(--amber);">55.1 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="6. MIMO PA" data-temp="54.0 ℃（正常）"><span class="name">6. MIMO PA</span><span class="val" style="color:var(--amber);">54.0 ℃</span></button>
+                    <button type="button" class="temp-sensor" data-label="7. TCXO 晶振" data-temp="44.2 ℃（优）"><span class="name">7. TCXO 晶振</span><span class="val" style="color:var(--emerald);">44.2 ℃</span></button>
+                    <button type="button" class="temp-sensor is-active" data-label="8. 综合均温" data-temp="51.9 ℃（良好）"><span class="name">8. 综合均温</span><span class="val" style="color:var(--brand);">51.9 ℃</span></button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab 4: 扫频 -->
+              <div id="demo-tab-scan" class="demo-tab-pane hidden" role="tabpanel" aria-labelledby="demo-btn-scan">
+                <div class="panel-box">
+                  <div class="panel-head-split mb-14">
+                    <div>
+                      <h4 class="mb-2">周边 4G / 5G 蜂窝基站小区扫频</h4>
+                      <span class="muted-sm">支持快速遍历 PCI、频点与 RSRP，并一键锁频</span>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="simScanBtn">快速扫频</button>
+                  </div>
+
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr><th>状态</th><th>制式</th><th>频段</th><th>PCI</th><th>ARFCN</th><th>RSRP</th><th>带宽</th><th style="text-align:right;">操作</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr class="is-serving">
+                          <td><span class="mono-chip">主服</span></td><td>5G-SA</td><td style="color:var(--brand);font-weight:800;">n78</td><td>312</td><td>627264</td><td style="color:var(--emerald);font-weight:800;">-85 dBm</td><td>100M</td><td style="text-align:right;color:var(--text-muted);">已驻留</td>
+                        </tr>
+                        <tr>
+                          <td><span class="kpi-chip subtle-chip">候选</span></td><td>5G-SA</td><td style="color:var(--brand);font-weight:800;">n78</td><td>118</td><td>627264</td><td style="color:var(--cyan);">-91 dBm</td><td>100M</td>
+                          <td style="text-align:right;"><button type="button" class="copy-btn lock-cell-btn" data-band="n78" data-pci="118" data-arfcn="627264">锁定</button></td>
+                        </tr>
+                        <tr>
+                          <td><span class="kpi-chip subtle-chip">邻区</span></td><td>LTE</td><td style="color:var(--cyan);font-weight:800;">B3</td><td>45</td><td>1300</td><td>-96 dBm</td><td>20M</td>
+                          <td style="text-align:right;"><button type="button" class="copy-btn lock-cell-btn" data-band="B3" data-pci="45" data-arfcn="1300">锁定</button></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab 5: 短信 -->
+              <div id="demo-tab-sms" class="demo-tab-pane hidden" role="tabpanel" aria-labelledby="demo-btn-sms">
+                <div class="panel-box">
+                  <div class="panel-head-split mb-14">
+                    <div>
+                      <h4 class="mb-2">原生短信中心（本地 UCS2 / 7-bit PDU）</h4>
+                      <span class="muted-sm">收件自动合并超长分段并推送至 QQ / Telegram / Bark</span>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="smsNewBtn">+ 写短信</button>
+                  </div>
+                  <div class="sms-list" id="smsList">
+                    <div class="sms-item">
+                      <div class="sms-avatar" style="background:var(--cyan-soft);color:var(--cyan-ink);">移</div>
+                      <div class="sms-body">
+                        <div class="sms-meta"><strong>10086 · 中国移动</strong><span>22:08:14 · UCS2 已解码</span></div>
+                        <p class="sms-text">【流量提醒】您本月已使用通用流量 128.4 GB，当前 5G 速率服务正常。</p>
+                      </div>
+                    </div>
+                    <div class="sms-item">
+                      <div class="sms-avatar" style="background:var(--emerald-soft);color:var(--emerald-ink);">安</div>
+                      <div class="sms-body">
+                        <div class="sms-meta"><strong>系统验证码</strong><span>21:42:03 · 长短信已合并</span></div>
+                        <p class="sms-text">您的验证码为 482910，请在 5 分钟内完成操作，切勿泄露给他人。</p>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <!-- Tab 6: AT 终端 -->
-            <div id="demo-tab-terminal" class="demo-tab-pane hidden">
-              <div class="terminal-box">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:11.5px;color:#94a3b8;">
-                  <span>MT5700M AT 调试终端 · 互斥串口锁保护（2s 应答预算）</span>
-                  <button type="button" id="terminalClearBtn" style="border:1px solid rgba(148,163,184,.3);background:transparent;color:#cbd5e1;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">清空</button>
-                </div>
-                <div class="terminal-output" id="terminalOutput">
-                  <div style="color:#34d399;">[SYSTEM] AT 终端已就绪（点击下方 9 条常用只读命令或输入任意 AT 指令）。</div>
-                  <div style="color:#94a3b8;margin-top:6px;">[22:18:01] <span style="color:#fde047;">AT^HCSQ?</span></div>
-                  <div style="color:#e2e8f0;white-space:pre-wrap;padding-left:10px;">^HCSQ: "NR",55,52,24,18
+              <!-- Tab 6: AT 终端 -->
+              <div id="demo-tab-terminal" class="demo-tab-pane hidden" role="tabpanel" aria-labelledby="demo-btn-terminal">
+                <div class="terminal-box">
+                  <div class="terminal-bar">
+                    <span>MT5700M AT 调试终端 · 互斥串口锁保护（2s 应答预算）</span>
+                    <button type="button" class="terminal-clear-btn" id="terminalClearBtn">清空</button>
+                  </div>
+                  <div class="terminal-output" id="terminalOutput" aria-live="polite">
+                    <div class="term-ok">[SYSTEM] AT 终端已就绪（点击下方 9 条常用只读命令或输入任意 AT 指令）。</div>
+                    <div class="term-cmd">[22:18:01] <span>AT^HCSQ?</span></div>
+                    <div class="term-res">^HCSQ: "NR",55,52,24,18
 
 OK</div>
+                  </div>
+                  <div class="terminal-input-row">
+                    <span class="term-prompt">&gt;</span>
+                    <input type="text" class="terminal-input" id="terminalInput" placeholder="输入 AT 指令（如 ATI、AT^MONSC、AT^HFREQINFO?）后按 Enter..." aria-label="AT 指令输入">
+                    <button type="button" class="btn btn-primary btn-sm" id="terminalSendBtn">发送</button>
+                  </div>
                 </div>
-                <div class="terminal-input-row">
-                  <span style="color:#fde047;font-weight:800;">&gt;</span>
-                  <input type="text" class="terminal-input" id="terminalInput" placeholder="输入 AT 指令（如 ATI、AT^MONSC、AT^HFREQINFO?）后按 Enter...">
-                  <button type="button" class="btn btn-primary" id="terminalSendBtn" style="padding:7px 14px;font-size:12px;">发送</button>
+
+                <div class="quick-at-title">常用 9 条只读查询（v2.1.2+ 实机 3×3 快捷区）：</div>
+                <div class="quick-at-grid">
+                  <button type="button" class="quick-at-btn" data-cmd="AT^HCSQ?"><span class="q-lbl">查询信号强度</span><span class="q-cmd">AT^HCSQ?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="ATI"><span class="q-lbl">查询版本</span><span class="q-cmd">ATI</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT+CPIN?"><span class="q-lbl">查询 SIM 状态</span><span class="q-cmd">AT+CPIN?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT^ICCID?"><span class="q-lbl">查询 ICCID</span><span class="q-cmd">AT^ICCID?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT+CIMI"><span class="q-lbl">查询 IMSI</span><span class="q-cmd">AT+CIMI</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT+CREG?"><span class="q-lbl">查询网络注册</span><span class="q-cmd">AT+CREG?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT+CGREG?"><span class="q-lbl">查询基站信息</span><span class="q-cmd">AT+CGREG?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT^NWTIME?"><span class="q-lbl">查询网络时间</span><span class="q-cmd">AT^NWTIME?</span></button>
+                  <button type="button" class="quick-at-btn" data-cmd="AT+CGSN"><span class="q-lbl">查询 IMEI</span><span class="q-cmd">AT+CGSN</span></button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-              <div style="margin-top:14px;font-size:12px;font-weight:700;color:var(--text-soft);">常用 9 条只读查询（v2.1.2+ 实机 3×3 快捷区）：</div>
-              <div class="quick-at-grid">
-                <button type="button" class="quick-at-btn" data-cmd="AT^HCSQ?"><span class="q-lbl">查询信号强度</span><span class="q-cmd">AT^HCSQ?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="ATI"><span class="q-lbl">查询版本</span><span class="q-cmd">ATI</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT+CPIN?"><span class="q-lbl">查询 SIM 状态</span><span class="q-cmd">AT+CPIN?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT^ICCID?"><span class="q-lbl">查询 ICCID</span><span class="q-cmd">AT^ICCID?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT+CIMI"><span class="q-lbl">查询 IMSI</span><span class="q-cmd">AT+CIMI</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT+CREG?"><span class="q-lbl">查询网络注册</span><span class="q-cmd">AT+CREG?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT+CGREG?"><span class="q-lbl">查询基站信息</span><span class="q-cmd">AT+CGREG?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT^NWTIME?"><span class="q-lbl">查询网络时间</span><span class="q-cmd">AT^NWTIME?</span></button>
-                <button type="button" class="quick-at-btn" data-cmd="AT+CGSN"><span class="q-lbl">查询 IMEI</span><span class="q-cmd">AT+CGSN</span></button>
+      <!-- 实机图赏 -->
+      <section id="gallery" class="section">
+        <div class="container">
+          <div class="section-header">
+            <div class="pill-tag rose">真实界面与架构图赏</div>
+            <h2 class="section-title">桌面端 / 夜间模式 / 移动端实机截图</h2>
+            <p class="section-desc">按分类筛选，点击任意卡片全屏大图预览（支持键盘左右方向键或触屏左右滑动切换）</p>
+          </div>
+
+          <div class="filter-pills" role="group" aria-label="图赏分类筛选">
+            <button type="button" class="filter-pill active" data-filter="all" aria-pressed="true">全部展示</button>
+            <button type="button" class="filter-pill" data-filter="desktop" aria-pressed="false">桌面视图</button>
+            <button type="button" class="filter-pill" data-filter="mobile-dark" aria-pressed="false">夜间与移动端</button>
+            <button type="button" class="filter-pill" data-filter="arch" aria-pressed="false">架构与时序</button>
+          </div>
+
+          <div class="gallery-grid" id="galleryGrid"></div>
+        </div>
+      </section>
+
+      <!-- 系统架构 -->
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="glass-card arch-card">
+            <div class="section-header mb-24">
+              <div class="pill-tag">系统架构</div>
+              <h2 class="section-title">前后端协同与串口独占调度</h2>
+              <p class="section-desc">前端 12 个原生 LuCI 视图负责渲染交互，Rust / Tokio 守护进程独占串口并统一调度</p>
+            </div>
+
+            <div class="arch-flow">
+              <div class="arch-node">
+                <div class="arch-num" style="background:var(--brand-soft);color:var(--brand-ink);">1</div>
+                <strong>LuCI Web 12 视图</strong>
+                <p class="arch-node-desc">原生 JS / CSS · 双 UI 模式与夜间自适应</p>
+              </div>
+              <div class="arch-arrow" aria-hidden="true">&darr;</div>
+              <div class="arch-node">
+                <div class="arch-num" style="background:var(--cyan-soft);color:var(--cyan-ink);">2</div>
+                <strong>rpcd / ucode 桥接</strong>
+                <p class="arch-node-desc">OpenWrt 23.05+ ucode RPC 与 ACL 鉴权</p>
+              </div>
+              <div class="arch-arrow" aria-hidden="true">&darr;</div>
+              <div class="arch-node">
+                <div class="arch-num" style="background:var(--emerald-soft);color:var(--emerald-ink);">3</div>
+                <strong>mt5700d Rust 后端</strong>
+                <p class="arch-node-desc">Tokio 常驻 · 串口互斥 · nettime · PDU / QQ 推送</p>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- 实机图赏 -->
-    <section id="gallery" class="section">
-      <div class="container">
-        <div class="section-header">
-          <div class="pill-tag rose">🖼️ 真实界面与架构图赏</div>
-          <h2 class="section-title">桌面端 / 夜间模式 / 移动端实机截图</h2>
-          <p class="section-desc">按分类筛选，点击任意卡片全屏大图预览（支持键盘 ← / → 切换）</p>
-        </div>
-
-        <div class="filter-pills" role="tablist">
-          <button type="button" class="filter-pill active" data-filter="all">全部展示</button>
-          <button type="button" class="filter-pill" data-filter="desktop">桌面视图</button>
-          <button type="button" class="filter-pill" data-filter="mobile-dark">夜间与移动端</button>
-          <button type="button" class="filter-pill" data-filter="arch">架构与时序</button>
-        </div>
-
-        <div class="gallery-grid" id="galleryGrid"></div>
-      </div>
-    </section>
-
-    <!-- 系统架构 -->
-    <section id="architecture" class="section">
-      <div class="container">
-        <div class="glass-card arch-card">
-          <div class="section-header" style="margin-bottom:24px;">
-            <div class="pill-tag">🏛️ 系统架构</div>
-            <h2 class="section-title">前后端协同与串口独占调度</h2>
-            <p class="section-desc">前端 12 个原生 LuCI 视图负责渲染交互，Rust / Tokio 守护进程独占串口并统一调度</p>
-          </div>
-
-          <div class="arch-flow">
-            <div class="arch-node">
-              <div class="arch-num" style="background:var(--brand-soft);color:var(--brand-ink);">1</div>
-              <strong>LuCI Web 12 视图</strong>
-              <p style="margin:6px 0 0;font-size:12px;color:var(--text-muted);">原生 JS / CSS · 双 UI 模式与夜间自适应</p>
-            </div>
-            <div class="arch-arrow">&darr;</div>
-            <div class="arch-node">
-              <div class="arch-num" style="background:var(--cyan-soft);color:var(--cyan-ink);">2</div>
-              <strong>rpcd / ucode 桥接</strong>
-              <p style="margin:6px 0 0;font-size:12px;color:var(--text-muted);">OpenWrt 23.05+ ucode RPC 与 ACL 鉴权</p>
-            </div>
-            <div class="arch-arrow">&darr;</div>
-            <div class="arch-node">
-              <div class="arch-num" style="background:var(--emerald-soft);color:var(--emerald-ink);">3</div>
-              <strong>mt5700d Rust 后端</strong>
-              <p style="margin:6px 0 0;font-size:12px;color:var(--text-muted);">Tokio 常驻 · 串口互斥 · nettime · PDU / QQ 推送</p>
-            </div>
-          </div>
-
-          <div class="arch-hw-bar">
-            <div>
-              <strong style="font-size:13.5px;">📡 硬件交互层：MT5700M 5G 模组 (/dev/ttyUSB2 &amp; wwan0)</strong>
-              <div style="font-size:12px;color:#94a3b8;margin-top:2px;">AT 串行独占防撞排队 + CDC_NCM 物理网卡千兆数据通道</div>
-            </div>
-            <code style="padding:6px 10px;border-radius:8px;background:#1e293b;color:#34d399;font-size:12px;">/etc/config/mt5700d</code>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 安装指南 -->
-    <section id="install" class="section">
-      <div class="container">
-        <div class="glass-card arch-card">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:14px;padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid var(--border-subtle);">
-            <div>
-              <div class="pill-tag emerald">📦 快速部署</div>
-              <h2 class="section-title" style="margin-bottom:0;">安装与升级指南</h2>
-            </div>
-            <div class="segmented" role="tablist">
-              <button type="button" class="seg-btn active" data-install="openwrt">OpenWrt (apk / opkg)</button>
-              <button type="button" class="seg-btn" data-install="debian">Debian / Ubuntu</button>
-              <button type="button" class="seg-btn" data-install="source">源码 Feeds</button>
-            </div>
-          </div>
-
-          <div class="alert-warn" style="margin-bottom:18px;">
-            <span style="font-size:18px;">⚠️</span>
-            <div>
-              <strong>独占串口提示（与 QModem 互斥）：</strong>
-              本插件内置全自动拨号与断流自愈，直接独占模组 AT 主串口。使用本插件时无需安装或运行 QModem，安装前请停用其它占用同串口的拨号插件。
-            </div>
-          </div>
-
-          <div id="install-openwrt" class="install-pane" style="display:grid;gap:14px;">
-            <div>
-              <div class="code-block-head">
-                <span>第 1 步：SSH 登录确认系统架构与包管理器</span>
-                <button type="button" class="copy-btn" data-clipboard="grep OPENWRT_ARCH /etc/openwrt_release">复制命令</button>
+            <div class="arch-hw-bar">
+              <div>
+                <strong class="hw-title">硬件交互层：MT5700M 5G 模组 (/dev/ttyUSB2 &amp; wwan0)</strong>
+                <div class="hw-sub">AT 串行独占防撞排队 + CDC_NCM 物理网卡千兆数据通道</div>
               </div>
-              <pre class="code-pre"><code>grep OPENWRT_ARCH /etc/openwrt_release</code></pre>
+              <code class="hw-code">/etc/config/mt5700d</code>
             </div>
-            <div>
-              <div class="code-block-head">
-                <span>第 2 步：校验 SHA256 并安装（标准前端 / Deck 前端 二选一）</span>
-                <button type="button" class="copy-btn" data-clipboard="apk add --allow-untrusted ./*luci-app-mt5700-*.apk ./*luci-i18n-mt5700-zh-cn-*.apk">复制标准前端 apk 命令</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 安装指南 -->
+      <section id="install" class="section">
+        <div class="container">
+          <div class="glass-card arch-card">
+            <div class="install-head">
+              <div>
+                <div class="pill-tag emerald">快速部署</div>
+                <h2 class="section-title mb-0">安装与升级指南</h2>
               </div>
-              <pre class="code-pre"><code># 校验下载完整性
+              <div class="segmented" role="tablist" aria-label="安装方式">
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-install="openwrt">OpenWrt (apk / opkg)</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-install="debian">Debian / Ubuntu</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-install="source">源码 Feeds</button>
+              </div>
+            </div>
+
+            <div class="alert-warn">
+              <svg class="alert-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/></svg>
+              <div>
+                <strong>独占串口提示（与 QModem 互斥）：</strong>
+                本插件内置全自动拨号与断流自愈，直接独占模组 AT 主串口。使用本插件时无需安装或运行 QModem，安装前请停用其它占用同串口的拨号插件。
+              </div>
+            </div>
+
+            <div id="install-openwrt" class="install-pane" role="tabpanel">
+              <div>
+                <div class="code-block-head">
+                  <span>第 1 步：SSH 登录确认系统架构与包管理器</span>
+                  <button type="button" class="copy-btn" data-clipboard="grep OPENWRT_ARCH /etc/openwrt_release">复制命令</button>
+                </div>
+                <pre class="code-pre"><code>grep OPENWRT_ARCH /etc/openwrt_release</code></pre>
+              </div>
+              <div>
+                <div class="code-block-head">
+                  <span>第 2 步：校验 SHA256 并安装（标准前端 / Deck 前端 二选一）</span>
+                  <button type="button" class="copy-btn" data-clipboard="apk add --allow-untrusted ./*luci-app-mt5700-*.apk ./*luci-i18n-mt5700-zh-cn-*.apk">复制标准前端 apk 命令</button>
+                </div>
+                <pre class="code-pre"><code># 校验下载完整性
 grep -E 'luci-app-mt5700|luci-app-mt5700deck|luci-i18n' SHA256SUMS | sha256sum -c -
 
 # 每个 Release 提供两个自带同一后端的单包，只有 LuCI 前端不同，请二选一安装：
@@ -642,209 +680,230 @@ opkg install ./*luci-app-mt5700deck_*.ipk ./*luci-i18n-mt5700deck-zh-cn_*.ipk
 
 # 切换前端：先卸载当前主包与语言包，再安装另一个主包与语言包
 # apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn   （opkg 用 opkg remove）</code></pre>
-            </div>
-          </div>
-
-          <div id="install-debian" class="install-pane hidden" style="display:grid;gap:14px;">
-            <div>
-              <div class="code-block-head">
-                <span>Debian / Ubuntu 独立宿主机部署（带 systemd 与 9000 端口 WebUI）</span>
-                <button type="button" class="copy-btn" data-clipboard="sudo apt install ./at-webserver_1.32.13-1_amd64.deb">复制命令</button>
               </div>
-              <pre class="code-pre"><code>sudo apt install ./at-webserver_1.32.13-1_amd64.deb
+            </div>
+
+            <div id="install-debian" class="install-pane hidden" role="tabpanel">
+              <div>
+                <div class="code-block-head">
+                  <span>Debian / Ubuntu 独立宿主机部署（带 systemd 与 9000 端口 WebUI）</span>
+                  <button type="button" class="copy-btn" data-clipboard="sudo apt install ./at-webserver_2.4.5-1_amd64.deb">复制命令</button>
+                </div>
+                <pre class="code-pre"><code>sudo apt install ./at-webserver_2.4.5-1_amd64.deb
 # 安装完成后访问 http://&lt;设备IP&gt;:9000</code></pre>
-            </div>
-          </div>
-
-          <div id="install-source" class="install-pane hidden" style="display:grid;gap:14px;">
-            <div>
-              <div class="code-block-head">
-                <span>加入 OpenWrt / ImmortalWrt SDK Feeds 源码编译</span>
-                <button type="button" class="copy-btn" data-clipboard="src-git mt5700 https://github.com/LianXia233/luci-app-mt5700.git">复制 feed 行</button>
               </div>
-              <pre class="code-pre"><code># 在 feeds.conf.default 末尾追加
+            </div>
+
+            <div id="install-source" class="install-pane hidden" role="tabpanel">
+              <div>
+                <div class="code-block-head">
+                  <span>加入 OpenWrt / ImmortalWrt SDK Feeds 源码编译</span>
+                  <button type="button" class="copy-btn" data-clipboard="src-git mt5700 https://github.com/LianXia233/luci-app-mt5700.git">复制 feed 行</button>
+                </div>
+                <pre class="code-pre"><code># 在 feeds.conf.default 末尾追加
 src-git mt5700 https://github.com/LianXia233/luci-app-mt5700.git
 
 # 更新并安装到编译树
 ./scripts/feeds update mt5700 &amp;&amp; ./scripts/feeds install -a -p mt5700</code></pre>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- 固件下载 -->
-    <section id="releases" class="section">
-      <div class="container">
-        <div class="glass-card arch-card">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px;padding-bottom:18px;margin-bottom:20px;border-bottom:1px solid var(--border-subtle);">
-            <div>
-              <div class="pill-tag">🚀 官方二进制产物</div>
-              <h2 class="section-title" style="margin-bottom:4px;">最新版本下载矩阵</h2>
-              <p class="section-desc">
-                当前正式版：<strong id="latestReleaseTag" style="font-family:var(--font-mono);color:var(--brand);">v2.2.1</strong>
-                &nbsp;·&nbsp;
-                <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/release-notes/v2.2.1.md" target="_blank" rel="noopener" style="color:var(--brand);text-decoration:underline;">查看发版说明</a>
-              </p>
-            </div>
-            <a href="https://github.com/LianXia233/luci-app-mt5700/releases" target="_blank" rel="noopener" class="btn btn-secondary">
-              查看全部 Releases &rarr;
-            </a>
-          </div>
-
-          <div class="releases-grid">
-            <div class="rel-card">
+      <!-- 固件下载 -->
+      <section id="releases" class="section">
+        <div class="container">
+          <div class="glass-card arch-card">
+            <div class="releases-head">
               <div>
-                <span class="pill-tag" style="margin-bottom:6px;">Filogic MT798x</span>
-                <h4>aarch64_cortex-a53</h4>
-                <p>适用 Hiveton H5000M、红米 AX6000、360T7 等设备</p>
+                <div class="pill-tag">官方二进制产物</div>
+                <h2 class="section-title mb-4">最新版本下载矩阵</h2>
+                <p class="section-desc mb-0">
+                  当前正式版：<strong id="latestReleaseTag" class="release-tag-strong">v2.4.5</strong>
+                  &nbsp;·&nbsp;
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/release-notes/v2.4.5.md" target="_blank" rel="noopener noreferrer" class="link-underline">查看发版说明</a>
+                  &nbsp;·&nbsp;
+                  <a href="release-notes/v2.4.5.md" target="_blank" rel="noopener noreferrer" class="link-underline">在线 Markdown 原文</a>
+                </p>
               </div>
-              <div class="rel-actions">
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_cortex-a53-luci-app-mt5700_2.2.1-r1_aarch64_cortex-a53.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_cortex-a53-luci-app-mt5700-2.2.1-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_cortex-a53-luci-app-mt5700deck_2.2.1-r1_aarch64_cortex-a53.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_cortex-a53-luci-app-mt5700deck-2.2.1-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
+              <a href="https://github.com/LianXia233/luci-app-mt5700/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                查看全部 Releases &rarr;
+              </a>
+            </div>
+
+            <div class="download-channel-bar">
+              <div class="segmented compact-segment" role="group" aria-label="下载通道">
+                <button type="button" class="dl-ch-btn active" data-dl-channel="direct" aria-pressed="true">GitHub 官方直连</button>
+                <button type="button" class="dl-ch-btn" data-dl-channel="acg2" aria-pressed="false">ACG2 下载加速</button>
+              </div>
+              <span id="releaseAssetsStatus" class="muted-sm" aria-live="polite">正在同步中文语言包与校验文件链接…</span>
+            </div>
+
+            <div class="releases-grid">
+              <div class="rel-card" data-arch="aarch64_cortex-a53">
+                <div>
+                  <span class="pill-tag mb-6">Filogic MT798x</span>
+                  <h4>aarch64_cortex-a53</h4>
+                  <p>适用 Hiveton H5000M、红米 AX6000、360T7 等设备</p>
+                </div>
+                <div class="rel-actions">
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_cortex-a53-luci-app-mt5700_2.4.5-r1_aarch64_cortex-a53.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_cortex-a53-luci-app-mt5700-2.4.5-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_cortex-a53-luci-app-mt5700deck_2.4.5-r1_aarch64_cortex-a53.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_cortex-a53-luci-app-mt5700deck-2.4.5-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
+                </div>
+                <div class="rel-extra-assets" aria-label="中文语言包下载"></div>
+              </div>
+
+              <div class="rel-card" data-arch="aarch64_generic">
+                <div>
+                  <span class="pill-tag cyan mb-6">armsr / iStoreOS</span>
+                  <h4>aarch64_generic</h4>
+                  <p>适用 iStoreOS 25.x、Arm SystemReady 等通用 ARM64 固件</p>
+                </div>
+                <div class="rel-actions">
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_generic-luci-app-mt5700_2.4.5-r1_aarch64_generic.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_generic-luci-app-mt5700-2.4.5-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_generic-luci-app-mt5700deck_2.4.5-r1_aarch64_generic.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/aarch64_generic-luci-app-mt5700deck-2.4.5-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
+                </div>
+                <div class="rel-extra-assets" aria-label="中文语言包下载"></div>
+              </div>
+
+              <div class="rel-card" data-arch="x86_64">
+                <div>
+                  <span class="pill-tag mb-6">软路由 / PVE</span>
+                  <h4>x86_64 (amd64)</h4>
+                  <p>适用 Intel / AMD 架构软路由、虚拟机与工控机</p>
+                </div>
+                <div class="rel-actions">
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/x86_64-luci-app-mt5700_2.4.5-r1_x86_64.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/x86_64-luci-app-mt5700-2.4.5-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/x86_64-luci-app-mt5700deck_2.4.5-r1_x86_64.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.4.5/x86_64-luci-app-mt5700deck-2.4.5-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
+                </div>
+                <div class="rel-extra-assets" aria-label="中文语言包下载"></div>
+              </div>
+
+              <div class="rel-card">
+                <div>
+                  <span class="pill-tag emerald mb-6">Linux 独立宿主</span>
+                  <h4>Debian / Ubuntu</h4>
+                  <p>独立版 <code class="inline-code">at-webserver</code>，systemd 托管 + 9000 WebUI</p>
+                </div>
+                <div class="rel-actions">
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/debian-v2.4.5/at-webserver_2.4.5-1_amd64.deb" class="dl-btn dl-deb">下载 amd64.deb (x86)</a>
+                  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/debian-v2.4.5/at-webserver_2.4.5-1_arm64.deb" class="dl-btn dl-deb">下载 arm64.deb (ARM64)</a>
+                </div>
               </div>
             </div>
 
-            <div class="rel-card">
-              <div>
-                <span class="pill-tag cyan" style="margin-bottom:6px;">armsr / iStoreOS</span>
-                <h4>aarch64_generic</h4>
-                <p>适用 iStoreOS 25.x、Arm SystemReady 等通用 ARM64 固件</p>
+            <div class="release-meta-bar">
+              <div class="rel-meta-left">
+                <span>随 Release 附带双前端单包（<code class="inline-code">luci-app-mt5700</code> / <code class="inline-code">luci-app-mt5700deck</code>，二选一）、各自的中文语言包与 <code class="inline-code">SHA256SUMS</code></span>
+                <div class="release-meta-links" id="releaseMetaLinks"></div>
               </div>
-              <div class="rel-actions">
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_generic-luci-app-mt5700_2.2.1-r1_aarch64_generic.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_generic-luci-app-mt5700-2.2.1-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_generic-luci-app-mt5700deck_2.2.1-r1_aarch64_generic.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/aarch64_generic-luci-app-mt5700deck-2.2.1-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
-              </div>
-            </div>
-
-            <div class="rel-card">
-              <div>
-                <span class="pill-tag" style="margin-bottom:6px;">软路由 / PVE</span>
-                <h4>x86_64 (amd64)</h4>
-                <p>适用 Intel / AMD 架构软路由、虚拟机与工控机</p>
-              </div>
-              <div class="rel-actions">
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/x86_64-luci-app-mt5700_2.2.1-r1_x86_64.ipk" class="dl-btn dl-ipk">下载 .ipk (OpenWrt 24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/x86_64-luci-app-mt5700-2.2.1-r1.apk" class="dl-btn dl-apk">下载 .apk (OpenWrt 25.x)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/x86_64-luci-app-mt5700deck_2.2.1-r1_x86_64.ipk" class="dl-btn dl-ipk">Deck 前端 .ipk (24.10)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/v2.2.1/x86_64-luci-app-mt5700deck-2.2.1-r1.apk" class="dl-btn dl-apk">Deck 前端 .apk (25.x)</a>
-              </div>
-            </div>
-
-            <div class="rel-card">
-              <div>
-                <span class="pill-tag emerald" style="margin-bottom:6px;">Linux 独立宿主</span>
-                <h4>Debian / Ubuntu</h4>
-                <p>独立版 <code class="inline-code">at-webserver</code>，systemd 托管 + 9000 WebUI</p>
-              </div>
-              <div class="rel-actions">
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/debian-v1.32.13/at-webserver_1.32.13-1_amd64.deb" class="dl-btn dl-deb">下载 amd64.deb (x86)</a>
-                <a href="https://github.com/LianXia233/luci-app-mt5700/releases/download/debian-v1.32.13/at-webserver_1.32.13-1_arm64.deb" class="dl-btn dl-deb">下载 arm64.deb (ARM64)</a>
-              </div>
-            </div>
-          </div>
-
-          <div style="margin-top:16px;padding:12px 16px;border-radius:14px;background:var(--surface-subtle);border:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;color:var(--text-soft);">
-            <span>🇨🇳 随 Release 附带双前端单包（<code class="inline-code">luci-app-mt5700</code> / <code class="inline-code">luci-app-mt5700deck</code>，二选一）、各自的中文语言包与 <code class="inline-code">SHA256SUMS</code></span>
-            <a href="https://cnb.cool/LianXia233/luci-app-mt5700" target="_blank" rel="noopener" style="color:var(--brand);font-weight:700;">国内加速：CNB 镜像仓库 &rarr;</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 常见问答 -->
-    <section id="faq" class="section">
-      <div class="container">
-        <div class="glass-card arch-card">
-          <div class="section-header" style="margin-bottom:24px;">
-            <div class="pill-tag amber">💡 排坑速查</div>
-            <h2 class="section-title">常见问题与升级说明</h2>
-            <p class="section-desc">汇总安装门槛、驱动依赖、缓存刷新与夜间模式排查要点</p>
-          </div>
-
-          <div class="faq-grid">
-            <div class="faq-card">
-              <h4>Q1: 为什么不能与 QModem 同时运行？</h4>
-              <p>MT5700M 模组通常仅提供单个 AT 主串口（如 <code class="inline-code">/dev/ttyUSB2</code>）。本插件通过串口互斥锁保障拨号、轮询、测温与短信事务串行稳定，若同时运行 QModem 会造成串口争抢与报文错乱。</p>
-            </div>
-            <div class="faq-card">
-              <h4>Q2: 为什么需要 OpenWrt 23.05 及以上版本？</h4>
-              <p>RPC 桥接依赖 <code class="inline-code">rpcd-mod-ucode</code> 加载 <code class="inline-code">/usr/share/rpcd/ucode/mt5700.uc</code>，该组件从 OpenWrt 23.05 起随 <code class="inline-code">luci-base</code> 引入；22.03 及更早固件缺少默认支持，推荐使用 OpenWrt 24.10 或 25.x。</p>
-            </div>
-            <div class="faq-card">
-              <h4>Q3: 串口列表找不到 ttyUSB2 怎么办？</h4>
-              <p>请确认固件已包含 USB 串口驱动 <code class="inline-code">kmod-usb-serial-option</code> 与网卡驱动 <code class="inline-code">kmod-usb-net-cdc-ncm</code>，并检查模组供电及 M.2 / USB 物理连接。</p>
-            </div>
-            <div class="faq-card">
-              <h4>Q4: 覆盖升级后页面样式/功能没有变化？</h4>
-              <p>OpenWrt 的 <code class="inline-code">uhttpd</code> 对静态资源返回 <code class="inline-code">Last-Modified: 1970</code>，浏览器可能命中旧缓存。升级后请按 <code class="inline-code">Ctrl + F5</code> 强制刷新，或重新登录 LuCI 触发 <code class="inline-code">MT5700_UI_VERSION</code> 缓存失效。</p>
+              <a href="https://cnb.cool/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer" class="cnb-link">国内加速：CNB 镜像仓库 &rarr;</a>
             </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- 常见问答 -->
+      <section id="faq" class="section">
+        <div class="container">
+          <div class="glass-card arch-card">
+            <div class="section-header mb-24">
+              <div class="pill-tag amber">排坑速查</div>
+              <h2 class="section-title">常见问题与升级说明</h2>
+              <p class="section-desc">汇总安装门槛、驱动依赖、缓存刷新与夜间模式排查要点</p>
+            </div>
+
+            <div class="faq-grid">
+              <div class="faq-card">
+                <h4>Q1: 为什么不能与 QModem 同时运行？</h4>
+                <p>MT5700M 模组通常仅提供单个 AT 主串口（如 <code class="inline-code">/dev/ttyUSB2</code>）。本插件通过串口互斥锁保障拨号、轮询、测温与短信事务串行稳定，若同时运行 QModem 会造成串口争抢与报文错乱。</p>
+              </div>
+              <div class="faq-card">
+                <h4>Q2: 为什么需要 OpenWrt 23.05 及以上版本？</h4>
+                <p>RPC 桥接依赖 <code class="inline-code">rpcd-mod-ucode</code> 加载 <code class="inline-code">/usr/share/rpcd/ucode/mt5700.uc</code>，该组件从 OpenWrt 23.05 起随 <code class="inline-code">luci-base</code> 引入；22.03 及更早固件缺少默认支持，推荐使用 OpenWrt 24.10 或 25.x。</p>
+              </div>
+              <div class="faq-card">
+                <h4>Q3: 串口列表找不到 ttyUSB2 怎么办？</h4>
+                <p>请确认固件已包含 USB 串口驱动 <code class="inline-code">kmod-usb-serial-option</code> 与网卡驱动 <code class="inline-code">kmod-usb-net-cdc-ncm</code>，并检查模组供电及 M.2 / USB 物理连接。</p>
+              </div>
+              <div class="faq-card">
+                <h4>Q4: 覆盖升级后页面样式/功能没有变化？</h4>
+                <p>OpenWrt 的 <code class="inline-code">uhttpd</code> 对静态资源返回 <code class="inline-code">Last-Modified: 1970</code>，浏览器可能命中旧缓存。升级后请按 <code class="inline-code">Ctrl + F5</code> 强制刷新，或重新登录 LuCI 触发 <code class="inline-code">MT5700_UI_VERSION</code> 缓存失效。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
 
     <!-- 页脚 -->
     <footer class="site-footer">
       <div class="container">
         <div class="footer-top">
-          <div style="display:flex;align-items:center;gap:10px;">
+          <div class="footer-brand-row">
             <span class="version-badge">5G</span>
             <strong>luci-app-mt5700</strong>
-            <span style="font-size:12px;color:var(--text-muted);">MT5700M 5G 模组管理套件</span>
+            <span class="footer-sub">MT5700M 5G 模组管理套件</span>
           </div>
           <div class="footer-links">
-            <a href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener">GitHub 主仓库</a>
-            <a href="https://cnb.cool/LianXia233/luci-app-mt5700" target="_blank" rel="noopener">CNB 镜像</a>
-            <a href="https://github.com/LianXia233/luci-app-mt5700/issues" target="_blank" rel="noopener">反馈 Issue</a>
-            <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener">第三方声明</a>
-            <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-only</a>
+            <a href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer">GitHub 主仓库</a>
+            <a href="https://cnb.cool/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer">CNB 镜像</a>
+            <a href="https://github.com/LianXia233/luci-app-mt5700/issues" target="_blank" rel="noopener noreferrer">反馈 Issue</a>
+            <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明</a>
+            <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">许可证全文</a>
           </div>
         </div>
         <div class="footer-legal">
-          <p>© 2026 LianXia233 · 开发与维护 · 开源许可证：<strong>GPL-3.0-only</strong></p>
-          <p>角色素材声明：英雄区头像「薄荷」（Mint）为《异环》（Neverness to Everness）登场角色，著作权归苏州幻塔网络科技有限公司（Hotta Studio）；插件端背景图「阿罗娜 / 普拉娜」为《蔚蓝档案》（Blue Archive）二次创作角色，权利归 NEXON Games Co., Ltd. 与 Yostar, Inc.（国服含上海悠星网络科技有限公司）。两组素材均未取得书面授权，不主张任何权利亦不用于商业用途，详见仓库 <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener" style="text-decoration:underline;">THIRD-PARTY-NOTICES.md</a>。</p>
+          <p><a class="footer-author" href="https://github.com/LianXia233/luci-app-mt5700" target="_blank" rel="noopener noreferrer">© 2026 LianXia233 · 开发与维护</a> · 开源许可证：<strong class="footer-license">GPL-3.0-only</strong></p>
+          <p>角色素材声明：英雄区头像「薄荷」（Mint）为《异环》（Neverness to Everness）登场角色，著作权归苏州幻塔网络科技有限公司（Hotta Studio）；插件端背景图「阿罗娜 / 普拉娜」为《蔚蓝档案》（Blue Archive）二次创作角色，权利归 NEXON Games Co., Ltd. 与 Yostar, Inc.（国服含上海悠星网络科技有限公司）。两组素材均未取得书面授权，不主张任何权利亦不用于商业用途，详见仓库 <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">THIRD-PARTY-NOTICES.md</a>。</p>
         </div>
       </div>
     </footer>
   </div>
 
+  <button type="button" class="back-to-top-btn" id="backToTopBtn" title="返回顶部" aria-label="返回顶部">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+  </button>
+
   <!-- Lightbox 模态框 -->
   <div class="modal-backdrop hidden" id="lightboxModal" role="dialog" aria-modal="true" aria-label="图片预览">
-    <div class="modal-box wide" onclick="event.stopPropagation()">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 8px 10px;">
-        <span id="lightboxCaption" style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-        <div style="display:flex;gap:8px;flex-shrink:0;">
-          <button type="button" class="copy-btn" id="lbPrevBtn">&larr; 上一张</button>
-          <button type="button" class="copy-btn" id="lbNextBtn">下一张 &rarr;</button>
+    <div class="modal-box wide">
+      <div class="lightbox-bar">
+        <span id="lightboxCaption" class="lightbox-caption"></span>
+        <div class="lightbox-btns">
+          <button type="button" class="copy-btn" id="lbPrevBtn">上一张</button>
+          <button type="button" class="copy-btn" id="lbNextBtn">下一张</button>
           <button type="button" class="copy-btn" id="lbCloseBtn">关闭</button>
         </div>
       </div>
-      <img id="lightboxImg" src="" alt="预览大图" style="width:100%;max-height:78vh;object-fit:contain;border-radius:12px;">
+      <img id="lightboxImg" src="" alt="预览大图" class="lightbox-img">
     </div>
   </div>
 
   <!-- 锁频确认模态框 -->
   <div class="modal-backdrop hidden" id="lockModal" role="dialog" aria-modal="true" aria-label="模拟锁频确认">
-    <div class="modal-box" onclick="event.stopPropagation()">
-      <h3 style="margin:0 0 8px;font-size:16px;">🔒 模拟下发锁频指令</h3>
-      <p style="margin:0 0 10px;font-size:13px;color:var(--text-soft);">目标小区：<strong id="lockTargetText" style="font-family:var(--font-mono);"></strong></p>
-      <p style="margin:0 0 16px;font-size:12px;color:var(--text-muted);">实机环境下将通过独占串口发送锁频 AT 指令并在状态页更新驻留结果。</p>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
-        <button type="button" class="btn btn-ghost" style="padding:8px 14px;" onclick="closeModalById('lockModal')">取消</button>
-        <button type="button" class="btn btn-primary" style="padding:8px 14px;" id="lockConfirmBtn">确认锁定</button>
+    <div class="modal-box">
+      <h3 class="modal-title">模拟下发锁频指令</h3>
+      <p class="modal-text">目标小区：<strong id="lockTargetText" class="mono-strong"></strong></p>
+      <p class="modal-hint">实机环境下将通过独占串口发送锁频 AT 指令并在状态页更新驻留结果。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="lockModal">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="lockConfirmBtn">确认锁定</button>
       </div>
     </div>
   </div>
 
   <!-- 写短信模态框 -->
   <div class="modal-backdrop hidden" id="smsModal" role="dialog" aria-modal="true" aria-label="发送模拟短信">
-    <div class="modal-box" onclick="event.stopPropagation()">
-      <h3 style="margin:0 0 12px;font-size:16px;">✉️ 新建短信（UCS2 PDU 演示）</h3>
+    <div class="modal-box">
+      <h3 class="modal-title">新建短信（UCS2 PDU 演示）</h3>
       <div class="form-field">
         <label for="smsToInput">收件人号码</label>
         <input type="text" id="smsToInput" value="10086" placeholder="例如 10086">
@@ -853,9 +912,9 @@ src-git mt5700 https://github.com/LianXia233/luci-app-mt5700.git
         <label for="smsBodyInput">短信内容</label>
         <textarea id="smsBodyInput" rows="3" placeholder="输入短信内容...">CXLL</textarea>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
-        <button type="button" class="btn btn-ghost" style="padding:8px 14px;" onclick="closeModalById('smsModal')">取消</button>
-        <button type="button" class="btn btn-primary" style="padding:8px 14px;" id="smsSendBtn">发送演示</button>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="smsModal">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="smsSendBtn">发送演示</button>
       </div>
     </div>
   </div>

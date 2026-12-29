@@ -532,7 +532,11 @@ impl AtClient {
             reconnect_rx.borrow_and_update();
 
             // 初始化命令要在读循环起来之后发，否则等不到应答。
-            let read_ctx = ctx.clone();
+            // 读回路使用每连接独立取消信号而非直接吃全局 ctx：全局 SIGTERM 广播时，
+            // 锁频恢复阶段还需在现有 transport 上完成「补发 CFUN=1 + 回读应答」，
+            // 若 read_loop 提前退出，模组回的 OK/+CFUN: 无人读取，回滚必然全部超时。
+            // 读回路只在真正 teardown 前由本函数显式关闭（断线重建同样先关读回路）。
+            let (read_cancel_tx, read_ctx) = tokio::sync::watch::channel(false);
             // 每连接独立的取消信号：链路一旦结束（断读 / 写侧异常重建 / 全局关闭），
             // 立即取消仍可能在退避睡眠里的 init_modem（ensure_autodial 最长约 4 分钟）。
             // 否则下面的 init.await 会等它睡完整个退避序列，把重连拖住数分钟。
@@ -565,6 +569,13 @@ impl AtClient {
             // init.await 因此不会阻塞重连（修复写侧异常重建被 autodial 退避拖住数分钟）。
             conn_cancel_tx.send_replace(true);
             let _ = init.await;
+            // 全局关闭（SIGTERM / restart / 升级）且仍有锁频事务在进行时（模组可能正处于
+            // CFUN=0 窗口），先让独立 watch 上的恢复阶段用当前通道补发 AT+CFUN=1 并回读，
+            // 再关闭读回路并 teardown 关闭 transport；无活动事务时立即返回，不拖慢常规断线重连。
+            if *ctx.borrow() {
+                crate::rf::wait_active_transactions(crate::rf::RADIO_QUIESCE_WAIT).await;
+            }
+            read_cancel_tx.send_replace(true);
             self.teardown().await;
 
             if !*ctx.borrow() && !sleep_ctx(&ctx, Duration::from_secs(2)).await {
@@ -1927,6 +1938,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod testutil {
     use super::AtClient;
+    use std::time::Duration;
     use std::sync::Arc;
     use std::sync::Mutex as StdMutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1939,6 +1951,8 @@ pub(crate) mod testutil {
         Prompt,
         /// 什么都不回（模拟模组无响应，用于验证超时不被当成失败）。
         Silent,
+        /// 延迟指定时长后再回若干行（模拟慢模组迟到的 OK 应答）。
+        Delayed(Duration, Vec<String>),
     }
 
     impl Reply {
@@ -2063,6 +2077,15 @@ pub(crate) mod testutil {
                                 // 模组彻底不回话：连随后的 PDU 也不应答
                                 silence = true;
                                 String::new()
+                            }
+                            Reply::Delayed(delay, lines) => {
+                                tokio::time::sleep(delay).await;
+                                let mut s = String::new();
+                                for l in lines {
+                                    s.push_str(&l);
+                                    s.push_str("\r\n");
+                                }
+                                s
                             }
                         }
                     };

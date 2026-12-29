@@ -30,6 +30,7 @@ mod pdu;
 mod qqbind;
 mod qqpush;
 mod qqqr;
+mod rf;
 mod ringlog;
 mod rpcserver;
 mod schedconfig;
@@ -47,6 +48,7 @@ mod signalwatch;
 mod sms;
 mod sms_store;
 mod state;
+mod temp_ring;
 mod state_cfg;
 mod system;
 mod timerpush;
@@ -325,6 +327,14 @@ async fn run(verbose: bool) -> Result<(), String> {
         let ctx = ctx_rx.clone();
         async move { cache.run(ctx).await }
     });
+    // 芯片温度内存环形缓存：每 90s（1 分 30 秒）采样并原子写入 tmpfs，供风扇等第三方插件只读
+    // 文件共享温度，避免外部插件各自占用 AT/ubus 通道。随 ctx 取消并在收尾超时内 await。
+    let temp_ring_task = tokio::spawn({
+        let cache = cache.clone();
+        let ctx = ctx_rx.clone();
+        let path = crate::temp_ring::default_path();
+        async move { crate::temp_ring::run(cache, path, ctx).await }
+    });
     // 串口热插拔与 /dev/serial/by-id 维护（Linux）：内核 uevent 驱动 +
     // 启动全量扫描 + 30s 补偿扫描。必须在 AT 自动探测之前开始收敛链接，
     // 否则首次探测可能只看到裸 ttyUSB*；探测本身仍会在候选间回退，不会卡死。
@@ -461,6 +471,7 @@ async fn run(verbose: bool) -> Result<(), String> {
         let _ = signalwatch_task.await;
         let _ = timerpush_task.await;
         let _ = cache_task.await;
+        let _ = temp_ring_task.await;
         #[cfg(target_os = "linux")]
         let _ = serial_sync_task.await;
         let _ = usage_task.await;
@@ -480,6 +491,11 @@ async fn run(verbose: bool) -> Result<(), String> {
         }
     })
     .await;
+
+    // 射频事务最终退出屏障：锁频事务本体在独立 tokio::spawn 中运行、不在上面的收尾列表里；
+    // 若 SIGTERM / 升级 restart 恰好落在 CFUN=0 窗口，这里等它跑完补发 CFUN=1 与回读再退出进程，
+    // 避免 runtime 关闭直接中断回滚把模组留在飞行模式（无活动事务时立即返回，0ms 开销）。
+    rf::wait_active_transactions(rf::RADIO_QUIESCE_WAIT).await;
 
     crate::logger::set_level(crate::logger::Level::Info);
     log_info!("服务已停止");
