@@ -593,13 +593,20 @@ return L.view.extend({
 		function createCellularTowerSvg(size) {
 			var px = size || 72;
 			var wrap = E('div', { 'class': 'mt-tower-svg-box' });
-			/* 极简模式：不再注入 1024×1024 的广播塔复杂路径（数十个 path + 装饰
-			 * 填充），改用重绘的 MD3 小区图标。DOM 节点与渲染开销真正下降。 */
+			/* 极简模式：不注入 1024×1024 复杂广播塔路径，改用轻量塔形线性图标
+			 * （振子圆点 + 塔身横担 + 信号波弧），保留节点语义与低渲染开销。 */
 			if (window.AtUimode && typeof window.AtUimode.current === 'function'
-				&& window.AtUimode.current() === 'minimal'
-				&& window.AtIcons && typeof window.AtIcons.build === 'function') {
-				var icon = window.AtIcons.build('op-cell', { w: px, h: px });
-				if (icon) { wrap.appendChild(icon); return wrap; }
+				&& window.AtUimode.current() === 'minimal') {
+				/* 极简基站专用塔形 SVG：振子圆点 + 双横担塔身 + 左右对称信号波弧，
+				 * 不再借用 op-cell 六边形（裸六边形圆点像螺母，也不像基站塔）。 */
+				wrap.innerHTML = '<svg class="mt-minimal-tower-svg" viewBox="0 0 24 24" width="' + px + '" height="' + px
+					+ '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+					+ '<circle cx="12" cy="7.2" r="1.9"/>'
+					+ '<path d="M10.4 9.5 8.2 21M13.6 9.5l2.2 11.5M9.3 14.2h5.4M8.7 17.6h6.6"/>'
+					+ '<path d="M6.8 4.9a4.6 4.6 0 0 0 0 4.6M4.2 2.8a8.2 8.2 0 0 0 0 8.8"/>'
+					+ '<path d="M17.2 4.9a4.6 4.6 0 0 1 0 4.6M19.8 2.8a8.2 8.2 0 0 1 0 8.8"/>'
+					+ '</svg>';
+				return wrap;
 			}
 			var svg = '<svg viewBox="0 0 1024 1024" width="' + px + '" height="' + px + '" fill="currentColor" aria-hidden="true">';
 			for (var i = 0; i < BROADCAST_TOWER_PATHS.length; i++) {
