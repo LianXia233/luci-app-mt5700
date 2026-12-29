@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3"><img src="https://img.shields.io/badge/Release-v2.4.3-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4"><img src="https://img.shields.io/badge/Release-v2.4.4-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.3](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3)（2026-12-29）**
+> **最新正式版：[v2.4.4](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4)（2026-12-29）**
 >
-> **PC 与移动端 LuCI 界面与交互定版**：12 个视图去除多余默认保存底栏，手机页签两列完整展示，悬浮入口与新短信弹窗层级避让，降级提示条避开页签栏，毛玻璃卡片、开关轨道与配置抽屉可读性提升；WS 协议版本 `protocol` 保持 `1`。
+> **极简模式网络状态图标精修补丁**：重绘极简拓扑「5G 基站」专用塔形 SVG 与「数据网络」地球经纬线图标，统一三节点底框尺寸与链路间距，点-线-点连线动效保持原样；WS 协议版本 `protocol` 保持 `1`。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3) · [阅读详细发布说明](docs/release-notes/v2.4.3.md) · [跳转至 v2.4.3 完整变更](#v2-4-3)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4) · [阅读详细发布说明](docs/release-notes/v2.4.4.md) · [跳转至 v2.4.4 完整变更](#v2-4-4)
 
 <a id="unreleased-ui-review"></a>
 ## 未发布变更（2026-12-29 · PC / 移动端 LuCI 响应式与视觉优化）
@@ -40,6 +40,7 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
+| **[v2.4.4](#v2-4-4)** | 2026-12-29 | 极简模式拓扑图标重绘（基站塔形与地球） | [v2.4.4.md](docs/release-notes/v2.4.4.md) |
 | **[v2.4.3](#v2-4-3)** | 2026-12-29 | PC 与移动端 LuCI 界面与交互优化 | [v2.4.3.md](docs/release-notes/v2.4.3.md) |
 | [v2.4.2](#v2-4-2) | 2026-12-28 | 锁频与射频事务稳定性 | [v2.4.2.md](docs/release-notes/v2.4.2.md) |
 | [v2.4.1](#v2-4-1) | 2026-12-24 | 安全加固与稳定性补丁 | [v2.4.1.md](docs/release-notes/v2.4.1.md) |
@@ -92,6 +93,31 @@
 - **交互与可访问性**：去除内联 `onclick`，改用显式事件绑定与 `data-close-modal`；图赏灯箱支持键盘左右切换与触屏滑动，卡片支持 Enter / 空格打开；安装命令复制增加非 HTTPS 环境的 `execCommand` 回退；GitHub Stars 拉取增加 `response.ok` 校验。
 - **下载矩阵增强与版本一致性**：静态 HTML 中 `#navVersionBadge`、`#latestReleaseTag` 及全部 12 个 `releases/download/v2.4.2/...` 主包链接与 2 个 `debian-v1.32.13` 链接原样保留；运行时按当前静态版本号请求 GitHub Release 资产列表，按精确前缀补齐各架构标准/Deck 中文语言包（`ipk`/`apk`）及 `SHA256SUMS`、`ARCH-GUIDE.txt` 链接（带会话缓存），并提供 GitHub 直连 / ACG2 加速源切换；接口失败时静态链接照常可用。
 - **合规与署名**：页脚完整保留 `© 2026 LianXia233 · 开发与维护`（含指向主仓库链接）、纯文本 `GPL-3.0-only` 与原封不动的「角色素材声明」段落；`README.md` 许可证标题与许可证段落未作改动。
+
+<a id="v2-4-4"></a>
+## 🎨 v2.4.4 · 极简模式网络状态拓扑图标重绘（正式版）
+
+**发布日期**：2026-12-29 · **源码标签**：[v2.4.4](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.4) · **版本对比**：[v2.4.3...v2.4.4](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.3...v2.4.4) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4) · **手写说明**：[v2.4.4.md](docs/release-notes/v2.4.4.md)
+
+> [!NOTE]
+> v2.4.4 为正式版：收口 PR #74 极简模式网络状态卡「5G 基站」与「数据网络」两枚 SVG 图标重绘及配套底框对齐（合并提交 `8aaf205`）。连线点-线-点动效与副标题文案保持原样；WebSocket 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 IMEI 变更。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.4.md](docs/release-notes/v2.4.4.md)。
+
+### 🎨 界面与图标修复
+
+- **极简「5G 基站」改用专用塔形 SVG**: `createCellularTowerSvg()` 极简分支不再借用 `op-cell`（六边形 + 圆点形似六角螺母），改为内联 `mt-minimal-tower-svg`：振子圆点 + 塔身横担 + 左右对称信号波弧，颜色由极简主色变量统一控制。
+  - `op-cell` 语义为「小区信息」，仍被多处命令按钮共用，刻意不改其图元以免误伤；普通模式广播塔图标与信号状态着色保持不变。
+- **极简「数据网络」地球图元**: `icons.js` 极简表 `st-internet` 由「圆 + 中心方块 + 四向准星」（形似靶心）改为地球经纬线（外圆 + 纵向椭圆 + 两条纬线），并重新导出 `icons/minimal/st-internet.svg`；普通模式图元未改。
+- **拓扑三节点底框与链路对齐**: 追加 `.mt-net-flow` 五列网格与节点底框统一规则（PC 46px / 手机 42px，中间基站底框浅紫底紫边），手机两端 tile 实测等宽 42px、链路虚线宽 25px；连线 DOM 与流动/呼吸动画、频段副标题文案均保持原样。
+
+### 🔧 工程与测试
+
+- **正式发版 `v2.4.4`**: 包版本、前端版本、Rust crate 与文档站版本戳统一升至 2.4.4，推送 `v2.4.4` 附注标签触发 stable 云编译。
+  - `Makefile` 的 `PKG_VERSION`、`MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.4`，新增 `docs/release-notes/v2.4.4.md`，同步 CHANGELOG 徽标/提示/版本导航、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
+  - `MT5700_CSS_VERSION` 定为 `2.46.17`，`GLOBAL_CSS_VERSION=1.1.0`，同步 `tests/terminal-command-test.js`、`tests/usage-source-test.js`、`tests/ui-review-responsive-test.js` 版本断言与 `tests/usage-source-test.js` 的 UI 版本一致性断言。
+
+---
 
 <a id="v2-4-3"></a>
 ## 🐛 v2.4.3 · PC 与移动端 LuCI 界面与交互优化（正式版）
