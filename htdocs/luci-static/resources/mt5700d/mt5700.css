@@ -7663,3 +7663,117 @@ html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile .at-tabmenu-panel {
     height: 20px !important;
   }
 }
+
+
+/* ==========================================================================
+   2026-12-29 极简模式移动端顶栏一体收口（消除外紫条/内白胶囊/方块 FAB 割裂）
+   - 作用域严格限定 html[data-ui-mode="minimal"] body.at-tabmenu-mobile，不改普通玻璃模式与桌面 PC 页签；
+   - 外层 nav#vt-tabs 与右侧滑杆按钮共用同一条白底细描边圆角条，垂直中心线对齐。
+   ========================================================================== */
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs {
+  margin: 8px 12px 0 !important;
+  width: calc(100% - 24px) !important;
+  box-sizing: border-box !important;
+  padding: 4px 6px !important;
+  min-height: 0 !important;
+  background: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid rgba(100, 116, 139, 0.16) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-float {
+  background: transparent !important;
+  background-image: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger,
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger:hover {
+  background: transparent !important;
+  background-image: none !important;
+  border: 1px solid transparent !important;
+  border-radius: 11px !important;
+  box-shadow: none !important;
+  color: #1f2937 !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger:hover {
+  background: rgba(100, 116, 139, 0.08) !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger-count {
+  background: rgba(124, 58, 237, 0.10) !important;
+  background-image: none !important;
+  color: #6d28d9 !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger-chevron {
+  color: #6b7280 !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings {
+  top: 63px !important;
+  right: 18px !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab,
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab:hover {
+  width: 40px !important;
+  height: 40px !important;
+  background-color: #f3f4f8 !important;
+  background-image: none !important;
+  color: #475569 !important;
+  border: 1px solid transparent !important;
+  border-radius: 11px !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab:hover {
+  background-color: #eceef3 !important;
+}
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab[aria-expanded="true"],
+html[data-ui-mode="minimal"] body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab[aria-expanded="true"]:hover {
+  background-color: rgba(124, 58, 237, 0.12) !important;
+  background-image: none !important;
+  color: #6d28d9 !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 暗色极简：同一条深紫灰实色条 + 透明触发器 + 低饱和滑杆块 */
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs {
+  background: #231e2d !important;
+  background-image: none !important;
+  border-color: rgba(167, 139, 250, 0.18) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25) !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger,
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger:hover {
+  background: transparent !important;
+  color: #e7e2f2 !important;
+  border-color: transparent !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger-count {
+  background: rgba(167, 139, 250, 0.16) !important;
+  color: #d8b4fe !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile nav#vt-tabs.vt-tabs .at-tabmenu-trigger-chevron {
+  color: #b8b0c9 !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab,
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab:hover {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  color: #d5cfe6 !important;
+  border-color: transparent !important;
+}
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab[aria-expanded="true"],
+html[data-ui-mode="minimal"].at-dark body.at-tabmenu-mobile #mt-uimode-settings .mt-uimode-fab[aria-expanded="true"]:hover {
+  background-color: rgba(167, 139, 250, 0.20) !important;
+  color: #ede9fe !important;
+  border-color: transparent !important;
+}

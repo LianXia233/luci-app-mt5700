@@ -127,14 +127,14 @@
 
 - **极简模式视觉与切换持久化精修**: 极简面板、悬浮滑杆按钮与 Vantage 激活页签视觉收口；切换改为直写配置文件，零后端重启、零会话暂存残留。
   - 持久化由 `L.uci.save`（会把整个会话 delta 暂存并触发顶栏 `1` 角标与「配置 / 更改」弹窗）改为 ubus `file` `read`/`write` 仅替换 `/etc/config/mt5700d` 首个 `config` 段的 `ui_mode` 行并回读校验；规避 `uci commit` 触发 `procd_add_reload_trigger "mt5700d"` 的后端全量重启。
-  - 串行写队列 + 请求序号防快速连点乱序覆盖，失败按最新选择回滚并明确提示；按钮内联滑杆 SVG、展开态颜色对比修复、白底描边投影面板与双卡片副标题、极简 `nav#vt-tabs` 激活态高亮；`MT5700_CSS_VERSION` 由 `2.46.14` 升至 `2.46.15`（`tests/terminal-command-test.js` 等同步钉住）。
+  - 串行写队列 + 请求序号防快速连点乱序覆盖，失败按最新选择回滚并明确提示；按钮内联滑杆 SVG、展开态颜色对比修复、白底描边投影面板与双卡片副标题、桌面极简 `nav#vt-tabs` 激活态高亮与手机极简顶栏一体收口（白底细边圆角条 + 透明触发器 + 浅灰滑杆块中心对齐，暗色深紫灰配色）；`MT5700_CSS_VERSION` 由 `2.46.14` 升至 `2.46.16`（`tests/terminal-command-test.js` 等同步钉住）。
   - 新增纯函数单测与实机验收断言：切换/连点/刷新后 PID 与 incarnation 不变、ubus changes 恒空、配置文件除 `ui_mode` 外逐字节不变。
 
 ### 🔧 工程与测试
 
 - **正式发版 `v2.4.3`**: 包版本、前端版本、Rust crate 与文档站版本戳统一升至 2.4.3，推送 `v2.4.3` 附注标签触发 stable 云编译。
   - `Makefile` 的 `PKG_VERSION`、`MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.3`，新增 `docs/release-notes/v2.4.3.md`、CHANGELOG 正式版提示与 Release 徽标、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
-  - `MT5700_CSS_VERSION` 最终定为 `2.46.15`（PR #71 升 `2.46.14`，本版极简收口再升 `2.46.15`）、`GLOBAL_CSS_VERSION=1.1.0`，同步相关 CSS 版本断言并更新 `tests/dual-ui-mode-test.js`、`tests/ui-review-responsive-test.js`。
+  - `MT5700_CSS_VERSION` 最终定为 `2.46.16`（PR #71 升 `2.46.14`，本版极简收口再升 `2.46.16`）、`GLOBAL_CSS_VERSION=1.1.0`，同步相关 CSS 版本断言并更新 `tests/dual-ui-mode-test.js`、`tests/ui-review-responsive-test.js`。
   - 推送 `v2.4.3` 附注标签触发 `build-openwrt.yml` stable 云编译。
 
 ---
