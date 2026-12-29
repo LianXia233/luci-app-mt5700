@@ -23,16 +23,6 @@
 >
 > [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5) · [阅读详细发布说明](docs/release-notes/v2.4.5.md) · [跳转至 v2.4.5 完整变更](#v2-4-5)
 
-<a id="unreleased-ui-review"></a>
-## 未发布变更（2026-12-29 · PC / 移动端 LuCI 响应式与视觉优化）
-
-> 以下改动已完成实机热更新与多端浏览器验证，尚未打 tag、未生成 Release：
-
-- **去掉非表单页默认底栏**：12 个自定义 `L.view.extend` 视图显式关闭 `handleSave` / `handleSaveApply` / `handleReset`，消除悬浮 `Reset / Save / Save & Apply` 遮挡卡片、立绘与主题底部 Dock，同时避免误触全局 UCI `apply`。
-- **移动端导航与悬浮入口避让**：页签气泡改两列网格，12 项一次展示；界面模式入口移至页签行右侧，层级降到弹窗遮罩之下，不再压住底部 Dock 或「新短信」弹窗按钮。
-- **提示条与弹窗层级收敛**：降级提示条避开吸顶头部和页签条下沿，改为紧凑靠右/窄屏全宽卡片；短信弹窗遮罩统一抬到 `9400`。
-- **可读性与表单细节**：普通毛玻璃模式适度提高卡片底色不透明度并柔化背景立绘；开关关闭态轨道增加可见底色与内描边；配置抽屉分组标题与嵌套分组卡片视觉分层，移动端输入控件统一 `16px` 防聚焦自动缩放，底部取消/保存按钮更易辨识。
-
 <a id="recent-overview"></a>
 ## 🧭 版本导航
 
@@ -110,6 +100,7 @@
 - **正式发版 `v2.4.5`**: 按 `AGENTS.md` 发版版本一致性要求，同步所有版本引用并提交推送 `v2.4.5` 附注标签以触发云编译 CI。
   - `Makefile` 的 `PKG_VERSION`、`htdocs/luci-static/resources/mt5700d/compat.js` 的 `MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `src/rust/Cargo.lock` 统一升至 `2.4.5`，`tests/usage-source-test.js` 版本一致性断言同步更新。
   - 新增 `docs/release-notes/v2.4.5.md`，同步 `CHANGELOG.md` 徽标/提示/版本导航、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
+  - 删除已归口 `v2.4.3` 的过时「未发布变更（PC / 移动端 LuCI 响应式与视觉优化）」占位段落：其 4 条优化（非表单页底栏、移动端导航避让、提示条与弹窗层级、毛玻璃与表单可读性）均已在 `v2.4.3` 正式版发布，不再重复标注为未发布。
 
 ---
 
