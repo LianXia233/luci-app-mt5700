@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4"><img src="https://img.shields.io/badge/Release-v2.4.4-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5"><img src="https://img.shields.io/badge/Release-v2.4.5-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.4](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4)（2026-12-29）**
+> **最新正式版：[v2.4.5](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5)（2026-12-30）**
 >
-> **极简模式网络状态图标精修补丁**：重绘极简拓扑「5G 基站」专用塔形 SVG 与「数据网络」地球经纬线图标，统一三节点底框尺寸与链路间距，点-线-点连线动效保持原样；WS 协议版本 `protocol` 保持 `1`。
+> **版本同步与云编译产物更新**：统一提升包版本、前端 UI 版本戳与 Rust crate 版本至 `2.4.5`，推送 `v2.4.5` 附注标签触发 stable 云编译产出标准 + Deck 双前端单包（`apk` / `ipk`）；WS 协议版本 `protocol` 保持 `1`，无功能与行为改动。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.4) · [阅读详细发布说明](docs/release-notes/v2.4.4.md) · [跳转至 v2.4.4 完整变更](#v2-4-4)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5) · [阅读详细发布说明](docs/release-notes/v2.4.5.md) · [跳转至 v2.4.5 完整变更](#v2-4-5)
 
 <a id="unreleased-ui-review"></a>
 ## 未发布变更（2026-12-29 · PC / 移动端 LuCI 响应式与视觉优化）
@@ -40,6 +40,7 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
+| **[v2.4.5](#v2-4-5)** | 2026-12-30 | 版本同步与双前端单包云编译产物更新 | [v2.4.5.md](docs/release-notes/v2.4.5.md) |
 | **[v2.4.4](#v2-4-4)** | 2026-12-29 | 极简模式拓扑图标重绘（基站塔形与地球） | [v2.4.4.md](docs/release-notes/v2.4.4.md) |
 | **[v2.4.3](#v2-4-3)** | 2026-12-29 | PC 与移动端 LuCI 界面与交互优化 | [v2.4.3.md](docs/release-notes/v2.4.3.md) |
 | [v2.4.2](#v2-4-2) | 2026-12-28 | 锁频与射频事务稳定性 | [v2.4.2.md](docs/release-notes/v2.4.2.md) |
@@ -93,6 +94,24 @@
 - **交互与可访问性**：去除内联 `onclick`，改用显式事件绑定与 `data-close-modal`；图赏灯箱支持键盘左右切换与触屏滑动，卡片支持 Enter / 空格打开；安装命令复制增加非 HTTPS 环境的 `execCommand` 回退；GitHub Stars 拉取增加 `response.ok` 校验。
 - **下载矩阵增强与版本一致性**：静态 HTML 中 `#navVersionBadge`、`#latestReleaseTag` 及全部 12 个 `releases/download/v2.4.2/...` 主包链接与 2 个 `debian-v1.32.13` 链接原样保留；运行时按当前静态版本号请求 GitHub Release 资产列表，按精确前缀补齐各架构标准/Deck 中文语言包（`ipk`/`apk`）及 `SHA256SUMS`、`ARCH-GUIDE.txt` 链接（带会话缓存），并提供 GitHub 直连 / ACG2 加速源切换；接口失败时静态链接照常可用。
 - **合规与署名**：页脚完整保留 `© 2026 LianXia233 · 开发与维护`（含指向主仓库链接）、纯文本 `GPL-3.0-only` 与原封不动的「角色素材声明」段落；`README.md` 许可证标题与许可证段落未作改动。
+
+<a id="v2-4-5"></a>
+## 🔧 v2.4.5 · 版本同步与双前端单包云编译产物更新（正式版）
+
+**发布日期**：2026-12-30 · **源码标签**：[v2.4.5](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.5) · **版本对比**：[v2.4.4...v2.4.5](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.4...v2.4.5) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5) · **手写说明**：[v2.4.5.md](docs/release-notes/v2.4.5.md)
+
+> [!NOTE]
+> v2.4.5 为正式版：统一提升包版本、前端 UI 版本戳与 Rust crate 版本至 `2.4.5`，推送 `v2.4.5` 附注标签触发 `build-openwrt.yml` stable 云编译，产出标准 + Deck 双前端单包（`apk` / `ipk`）与中文语言包。WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 IMEI 变更，无功能与行为改动。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.5.md](docs/release-notes/v2.4.5.md)。
+
+### 🔧 工程与发版
+
+- **正式发版 `v2.4.5`**: 按 `AGENTS.md` 发版版本一致性要求，同步所有版本引用并提交推送 `v2.4.5` 附注标签以触发云编译 CI。
+  - `Makefile` 的 `PKG_VERSION`、`htdocs/luci-static/resources/mt5700d/compat.js` 的 `MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `src/rust/Cargo.lock` 统一升至 `2.4.5`，`tests/usage-source-test.js` 版本一致性断言同步更新。
+  - 新增 `docs/release-notes/v2.4.5.md`，同步 `CHANGELOG.md` 徽标/提示/版本导航、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
+
+---
 
 <a id="v2-4-4"></a>
 ## 🎨 v2.4.4 · 极简模式网络状态拓扑图标重绘（正式版）

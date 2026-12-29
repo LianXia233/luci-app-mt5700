@@ -46,7 +46,7 @@
 
     <rect x="264" y="246" width="204" height="38" rx="19" fill="#0F172A" fill-opacity="0.38" stroke="#A5B4FC" stroke-opacity="0.3"/>
     <circle cx="284" cy="265" r="4.5" fill="#818CF8"/>
-    <text x="296" y="270.5">v2.4.4 · GPL-3.0-only</text>
+    <text x="296" y="270.5">v2.4.5 · GPL-3.0-only</text>
 
     <rect x="480" y="246" width="158" height="38" rx="19" fill="#0F172A" fill-opacity="0.38" stroke="#6EE7B7" stroke-opacity="0.3"/>
     <circle cx="500" cy="265" r="4.5" fill="#34D399"/>
