@@ -16,8 +16,11 @@
  *     不触碰 AT 指令、短信、拨号、USB、网络配置与后台服务。
  *   - 配置沿用现有 UCI：mt5700d.config.ui_mode（read/write 权限已在
  *     root/usr/share/rpcd/acl.d/luci-app-mt5700.json 中，无需改 ACL、无需新后端）。
- *     写入只调用 L.uci.set + L.uci.save（commit），**不调用 L.uci.apply()**，
- *     因此不会触发网络配置重新应用或任何服务重启。
+ *     写入通过 ACL 已授权的 ubus file read/write 直接更新 /etc/config/mt5700d
+ *     中首个 config 段的 ui_mode 行（其余字节与行尾格式原样保留），并回读校验。
+ *     注意：不能走 uci commit —— init.d 的 procd_add_reload_trigger "mt5700d"
+ *     监听 config.change，任何 uci commit 都会触发后端全量重启；直接 file.write
+ *     不发 config.change、不产会话 delta、不调 apply，后端 PID 完全不变。
  *   - 默认 normal；非法值 / 读取失败一律安全回退 normal。
  *   - 刷新 / 跨页面 / 重新登录后保持一致：每次模块求值都从 UCI 重新校准；
  *     sessionStorage 只保存「上次已确认的模式」作为首屏同步提示值，避免
@@ -37,6 +40,7 @@ var AtUimode = (function () {
 	var UCI_PACKAGE = 'mt5700d';
 	var UCI_SECTION = 'config';
 	var UCI_OPTION = 'ui_mode';
+	var CONFIG_FILE = '/etc/config/mt5700d';
 	var EVENT = 'mt5700:uimodechange';
 
 	var current = DEFAULT;
@@ -51,6 +55,11 @@ var AtUimode = (function () {
 	 * 看到它就放手，否则旧配置会把刚切过去的界面顶回去（而保存却已成功）。 */
 	var pendingSelection = null;
 	var bootSettled = false;
+	/* 串行持久化队列 + 最新请求序号：快速连点时按点击顺序落盘，最终值一定是最后一次选择；
+	 * 过期请求的回调不得覆盖最新模式或把状态栏改回旧结论。 */
+	var saveQueue = Promise.resolve();
+	var latestSeq = 0;
+	var confirmedMode = DEFAULT;
 
 	/* ================= 纯函数（可单测） ================= */
 
@@ -69,6 +78,63 @@ var AtUimode = (function () {
 
 	api.label = function (v) {
 		return api.normalize(v) === 'minimal' ? '极简模式' : '普通模式';
+	};
+
+	/**
+	 * 纯函数：只改首个 config 段里的 option ui_mode，其余内容（含其它段同名项、
+	 * 缩进、空行、CRLF/LF、末尾换行）逐字节保留。mode 已严格限制为 normal|minimal。
+	 */
+	api.replaceUiModeOption = function (text, mode) {
+		var m = api.normalize(mode);
+		var src = String(text == null ? '' : text);
+		var lines = src.split(/\r\n|\n|\r/);
+		var sepMatch = src.match(/\r\n|\n/);
+		var sep = sepMatch ? sepMatch[0] : '\n';
+		/* 保留末尾空行对应的换行结构：split 后 pop 回尾部空串拼接等价于原换行 */
+		var start = -1;
+		var end = lines.length;
+		for (var i = 0; i < lines.length; i++) {
+			if (/^[ \t]*config[ \t]/.test(lines[i])) {
+				if (start < 0) { start = i; }
+				else { end = i; break; }
+			}
+		}
+		var lineRe = /^([ \t]*)option[ \t]+ui_mode\b[^\r\n]*$/;
+		if (start >= 0) {
+			var found = false;
+			for (var j = start + 1; j < end; j++) {
+				if (lineRe.test(lines[j])) {
+					if (!found) {
+						lines[j] = lines[j].replace(lineRe, '$1option ui_mode \'' + m + '\'');
+						found = true;
+					} else {
+						lines.splice(j, 1);
+						j--; end--;
+					}
+				}
+			}
+			if (!found) lines.splice(start + 1, 0, '\toption ui_mode \'' + m + '\'');
+		} else {
+			lines.unshift("config mt5700d 'config'", "\toption ui_mode '" + m + "'");
+		}
+		return lines.join(sep);
+	};
+
+	api.extractUiMode = function (text) {
+		var src = String(text == null ? '' : text);
+		var lines = src.split(/\r\n|\n|\r/);
+		var inFirst = false;
+		for (var i = 0; i < lines.length; i++) {
+			if (/^[ \t]*config[ \t]/.test(lines[i])) {
+				if (!inFirst) { inFirst = true; continue; }
+				break;
+			}
+			if (inFirst) {
+				var mm = lines[i].match(/^[ \t]*option[ \t]+ui_mode[ \t]+['"]?([^'"]*?)['"]?[ \t]*$/);
+				if (mm) return mm[1];
+			}
+		}
+		return null;
 	};
 
 	api.current = function () { return current; };
@@ -168,15 +234,13 @@ var AtUimode = (function () {
 		return mode;
 	}
 
-	/* ================= UCI 读写（沿用现有权限机制，不新增后端） ================= */
+	/* ================= UCI 读写（沿用现有 ACL 与权限机制，不新增后端） ================= */
 
 	function uciAvailable() {
 		try {
 			return !!(typeof L !== 'undefined' && L.uci
 				&& typeof L.uci.load === 'function'
-				&& typeof L.uci.get === 'function'
-				&& typeof L.uci.set === 'function'
-				&& typeof L.uci.save === 'function');
+				&& typeof L.uci.get === 'function');
 		} catch (e) { return false; }
 	}
 
@@ -193,39 +257,77 @@ var AtUimode = (function () {
 	}
 	api.loadFromUci = loadFromUci;
 
-	/**
-	 * 写入配置。只 commit，不 apply —— 绝不触发网络配置重新应用、服务重启、
-	 * AT 重新初始化、模块重新拨号或 USB 接口重建。
-	 * 返回 { ok, error }，永不 reject，便于调用方明确区分成功/失败。
-	 */
-	function persist(mode) {
-		if (!uciAvailable()) {
-			return Promise.resolve({ ok: false, error: '当前环境不支持 UCI 写入' });
-		}
+	/* 直接经 ubus file read/write 写 /etc/config/mt5700d（ACL 已授权 read/write），
+	 * 不触发 procd config.change reload 触发器，也不写会话 delta。 */
+	var fileRpcCache = null;
+	function fileRpc() {
+		if (fileRpcCache) return fileRpcCache;
+		if (typeof L === 'undefined' || !L.rpc || typeof L.rpc.declare !== 'function') return null;
 		try {
-			L.uci.set(UCI_PACKAGE, UCI_SECTION, UCI_OPTION, mode);
-			return Promise.resolve(L.uci.save(UCI_PACKAGE)).then(function () {
-				return { ok: true, error: '' };
-			}, function (err) {
-				return { ok: false, error: (err && (err.message || err.code)) || 'UCI 保存失败' };
-			});
-		} catch (e) {
-			return Promise.resolve({ ok: false, error: e && e.message ? e.message : 'UCI 写入异常' });
-		}
+			fileRpcCache = {
+				read: L.rpc.declare({ object: 'file', method: 'read', params: ['path'], reject: true }),
+				write: L.rpc.declare({ object: 'file', method: 'write', params: ['path', 'data'], reject: true })
+			};
+			return fileRpcCache;
+		} catch (e) { return null; }
 	}
-	api.persist = persist;
+
+	function rvFailed(rv) {
+		if (typeof rv === 'number') return rv !== 0;
+		if (rv && typeof rv === 'object' && typeof rv.code === 'number') return rv.code !== 0;
+		return false;
+	}
+
+	function errText(err, fallback) {
+		return (err && (err.message || err.code)) || fallback || '配置写入失败';
+	}
+
+	function readConfigFile(rpc) {
+		return Promise.resolve(rpc.read(CONFIG_FILE)).then(function (res) {
+			if (!res || typeof res.data !== 'string') throw new Error('读取 /etc/config/mt5700d 失败');
+			return res.data;
+		});
+	}
+
+	function refreshLocalUci() {
+		try {
+			if (uciAvailable()) {
+				if (typeof L.uci.unload === 'function') L.uci.unload(UCI_PACKAGE);
+				return Promise.resolve(L.uci.load(UCI_PACKAGE)).then(function () { return null; }, function () { return null; });
+			}
+		} catch (e) { /* 缓存刷新失败不影响已落盘结果 */ }
+		return Promise.resolve(null);
+	}
 
 	/**
-	 * 持久化失败时，把 L.uci.set() 写入的**内存暂存值**改回设备真实模式。
-	 * LuCI 的 set() 只改浏览器内的 uci state，save() 才 commit 到设备；
-	 * 若只回滚前端 DOM 而留下暂存值，用户随后在同一页面保存其它配置时，
-	 * 这条失败的 ui_mode 会被一并提交，刷新后模式与用户所见不一致。
+	 * 写入配置：读文件 → 仅改 ui_mode 行 → 写回 → 回读校验 → 刷新 LuCI 本地缓存。
+	 * 全程无 uci commit / apply、无会话 delta，不触发后端重启或配置更改弹窗。
 	 */
-	function restoreStaged(mode) {
-		try {
-			if (uciAvailable()) L.uci.set(UCI_PACKAGE, UCI_SECTION, UCI_OPTION, mode);
-		} catch (e) { /* 尽力恢复即可，不得掩盖原始错误 */ }
+	function persist(mode) {
+		var rpc = fileRpc();
+		if (!rpc) {
+			return Promise.resolve({ ok: false, error: '当前环境不支持文件写入 RPC' });
+		}
+		var nextText = '';
+		return readConfigFile(rpc).then(function (curText) {
+			nextText = api.replaceUiModeOption(curText, mode);
+			return rpc.write(CONFIG_FILE, nextText);
+		}).then(function (rv) {
+			if (rvFailed(rv)) throw new Error('file write 返回状态码 ' + rv);
+			return readConfigFile(rpc);
+		}).then(function (verifyText) {
+			var onDisk = api.extractUiMode(verifyText);
+			if (onDisk !== mode) {
+				throw new Error('写入后回读不一致（当前为 ' + String(onDisk) + '）');
+			}
+			return refreshLocalUci().then(function () { return { ok: true, error: '', mode: mode }; });
+		}, function (err) {
+			return refreshLocalUci().then(function () {
+				return { ok: false, error: errText(err), actual: confirmedMode };
+			});
+		});
 	}
+	api.persist = persist;
 
 	/* ================= 启动：单例、幂等 ================= */
 
@@ -246,12 +348,13 @@ var AtUimode = (function () {
 		 * 「正在保存」状态行清掉）。 */
 		bootPromise = loadFromUci().then(function (raw) {
 			bootSettled = true;
+			var authoritative = api.normalize(raw);
+			confirmedMode = authoritative;
 			if (pendingSelection) {
 				current = pendingSelection;
 				pendingSelection = null;
 				return current;
 			}
-			var authoritative = api.normalize(raw);
 			if (authoritative !== current) {
 				current = authoritative;
 				applyDom(current);
@@ -273,9 +376,8 @@ var AtUimode = (function () {
 		var next = api.normalize(mode);
 		var o = opts || {};
 		if (next === current && !o.force) {
-			return Promise.resolve({ ok: true, changed: false, mode: current });
+			return Promise.resolve({ ok: true, changed: false, mode: current, persisted: true });
 		}
-		var prev = current;
 		current = next;
 		applyDom(next);
 
@@ -287,36 +389,65 @@ var AtUimode = (function () {
 			return Promise.resolve({ ok: true, changed: true, mode: next, persisted: false });
 		}
 
-		return api.ready().then(function () {
-			return persist(next);
-		}).then(function (res) {
-			if (res.ok) {
-				return { ok: true, changed: true, mode: next, persisted: true };
-			}
-			/* 失败：回滚前端状态 + UCI 内存暂存值，保证「看到的」与「设备里存的」一致 */
-			pendingSelection = null;
-			current = prev;
-			applyDom(prev);
-			restoreStaged(prev);
-			var msg = '界面模式保存失败：' + res.error + '；已恢复为' + api.label(prev) + '。';
-			try {
-				if (typeof window !== 'undefined' && window.Mt5700
-					&& typeof window.Mt5700.error === 'function') {
-					window.Mt5700.error(msg);
-				} else if (typeof console !== 'undefined' && console.warn) {
-					console.warn('[AtUimode] ' + msg);
+		var seq = ++latestSeq;
+		setStatusText('正在切换并保存…', false);
+
+		/* 串行排队写 UCI：保证设备端落盘顺序与点击顺序一致，最终磁盘值即最后一次选择 */
+		var task = saveQueue.then(function () {
+			return api.ready().then(function () {
+				return persist(next);
+			}).then(function (res) {
+				if (res.ok) {
+					confirmedMode = next;
+					if (seq === latestSeq) reportStatus({ ok: true, persisted: true, mode: next });
+					return { ok: true, changed: true, mode: next, persisted: true };
 				}
-			} catch (e) { /* ignore */ }
-			return { ok: false, changed: false, mode: prev, error: res.error };
-		}, function (err) {
-			pendingSelection = null;
-			current = prev;
-			applyDom(prev);
-			restoreStaged(prev);
-			return { ok: false, changed: false, mode: prev,
-				error: (err && err.message) || '未知错误' };
+				pendingSelection = null;
+				if (seq === latestSeq) {
+					/* 最新一次写入失败：回滚前端到设备已确认的真实模式 */
+					var target = res.actual && api.isValid(res.actual) ? api.normalize(res.actual) : confirmedMode;
+					current = target;
+					applyDom(target);
+					confirmedMode = target;
+					reportStatus({ ok: false, mode: target });
+					notifyError('界面模式保存失败：' + (res.error || '未知错误') + '；已恢复为' + api.label(target) + '。');
+					return { ok: false, changed: false, mode: target, error: res.error };
+				}
+				/* 过期请求失败但后面已有更新选择：只清理失败项，不回滚用户刚选的新界面 */
+				notifyError('界面模式保存失败：' + (res.error || '未知错误') + '。');
+				return { ok: false, changed: true, mode: current, error: res.error };
+			}, function (err) {
+				if (seq === latestSeq) {
+					current = confirmedMode;
+					applyDom(confirmedMode);
+					reportStatus({ ok: false, mode: confirmedMode });
+				}
+				return { ok: false, changed: false, mode: current, error: errText(err, '未知错误') };
+			});
 		});
+		saveQueue = task.then(function () {}, function () {});
+		return task;
 	};
+
+	function setStatusText(text, isError) {
+		try {
+			var box = document.getElementById(STATUS_ID);
+			if (box) {
+				box.className = text ? ('mt-uimode-status ' + (isError ? 'is-error' : 'is-ok')) : 'mt-uimode-status';
+				box.textContent = text || '';
+			}
+		} catch (e) { /* ignore */ }
+	}
+
+	function notifyError(msg) {
+		try {
+			if (typeof window !== 'undefined' && window.Mt5700 && typeof window.Mt5700.error === 'function') {
+				window.Mt5700.error(msg);
+			} else if (typeof console !== 'undefined' && console.warn) {
+				console.warn('[AtUimode] ' + msg);
+			}
+		} catch (e) { /* ignore */ }
+	}
 
 	api.toggle = function () {
 		return api.set(current === 'minimal' ? 'normal' : 'minimal');
@@ -400,6 +531,26 @@ var AtUimode = (function () {
 		});
 	}
 
+	/* FAB 固定使用滑杆线性图标（不带 data-mt-icon，避免模式切换重绘成螺母图标） */
+	function fabSlidersSvg(size) {
+		try {
+			var ns = 'http://www.w3.org/2000/svg';
+			var svg = document.createElementNS(ns, 'svg');
+			svg.setAttribute('viewBox', '0 0 24 24');
+			svg.setAttribute('width', String(size || 22));
+			svg.setAttribute('height', String(size || 22));
+			svg.setAttribute('fill', 'none');
+			svg.setAttribute('stroke', 'currentColor');
+			svg.setAttribute('stroke-width', '2');
+			svg.setAttribute('stroke-linecap', 'round');
+			svg.setAttribute('stroke-linejoin', 'round');
+			svg.setAttribute('aria-hidden', 'true');
+			svg.setAttribute('class', 'mt-uimode-fab-icon');
+			svg.innerHTML = '<path d="M3 5h4M11 5h10M3 12h10M17 12h4M3 19h8M15 19h6"/><circle cx="9" cy="5" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="13" cy="19" r="2"/>';
+			return svg;
+		} catch (e) { return null; }
+	}
+
 	api.createSwitch = function () {
 		if (typeof document === 'undefined') return null;
 		var wrap = E('div', {
@@ -408,20 +559,20 @@ var AtUimode = (function () {
 			'role': 'group',
 			'aria-label': '界面模式切换'
 		});
-		wrap.appendChild(E('button', {
-			'type': 'button',
-			'class': 'mt-uimode-btn',
-			'data-mt-uimode-value': 'normal',
-			'aria-pressed': 'true',
-			'title': '普通模式：完整仪表盘与玻璃拟态视觉'
-		}, '普通'));
-		wrap.appendChild(E('button', {
-			'type': 'button',
-			'class': 'mt-uimode-btn',
-			'data-mt-uimode-value': 'minimal',
-			'aria-pressed': 'false',
-			'title': '极简模式：Material Design 3 视觉'
-		}, '极简'));
+		function makeOpt(val, title, sub, hint) {
+			var b = E('button', {
+				'type': 'button',
+				'class': 'mt-uimode-btn',
+				'data-mt-uimode-value': val,
+				'aria-pressed': 'false',
+				'title': hint
+			});
+			b.appendChild(E('span', { 'class': 'mt-uimode-btn-title' }, title));
+			b.appendChild(E('span', { 'class': 'mt-uimode-btn-sub' }, sub));
+			return b;
+		}
+		wrap.appendChild(makeOpt('normal', '普通', '毛玻璃与立绘', '普通模式：完整仪表盘与玻璃拟态视觉'));
+		wrap.appendChild(makeOpt('minimal', '极简', '轻量低负载', '极简模式：扁平轻量、无立绘装饰的清爽视觉'));
 		syncSwitches(current);
 		return wrap;
 	};
@@ -504,25 +655,24 @@ var AtUimode = (function () {
 
 	/* 面板内的保存结果反馈：成功才说「已保存到设备」，失败明确说已恢复原模式 */
 	function reportStatus(res) {
-		var box = byId(STATUS_ID);
-		if (!box) return;
 		var ok = !!(res && res.ok);
 		var persisted = !!(res && res.persisted);
+		var modeLabel = api.label(res && res.mode ? res.mode : current);
 		var cls = 'mt-uimode-status';
 		var text;
 		if (!ok) {
 			cls += ' is-error';
-			text = '保存失败，已恢复为' + api.label(current);
+			text = '保存失败，已恢复为' + modeLabel;
 		} else if (!persisted) {
 			cls += ' is-ok';
-			text = '已切换为' + api.label(current) + '（本次未写入设备）';
+			text = '已切换为' + modeLabel + '（本次未写入设备）';
 		} else {
 			cls += ' is-ok';
-			text = '已保存到设备：' + api.label(current) + '；刷新或重新登录后保持';
+			text = modeLabel + '已生效，已保存到设备';
 		}
 		try {
-			box.className = cls;
-			box.textContent = text;
+			var box = document.getElementById(STATUS_ID);
+			if (box) { box.className = cls; box.textContent = text; }
 		} catch (e) { /* ignore */ }
 	}
 	api.reportStatus = reportStatus;
@@ -541,7 +691,7 @@ var AtUimode = (function () {
 			'aria-label': '界面设置',
 			'title': '界面设置（界面模式切换）'
 		});
-		var gear = uiIcon('op-settings', 22);
+		var gear = fabSlidersSvg(22);
 		if (gear) fab.appendChild(gear);
 
 		var panel = E('div', {
@@ -572,7 +722,7 @@ var AtUimode = (function () {
 		panel.appendChild(field);
 
 		panel.appendChild(E('p', { 'class': 'mt-uimode-hint' },
-			'切换立即生效，并保存到设备（mt5700d · ui_mode）；刷新页面或重新登录后保持。'));
+			'点选即生效并自动保存到设备，无需刷新页面，也不会重启后端服务。'));
 
 		panel.appendChild(E('div', {
 			'id': STATUS_ID,

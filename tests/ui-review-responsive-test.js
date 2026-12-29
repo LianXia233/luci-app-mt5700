@@ -89,8 +89,23 @@ check('配置分组标题有强调边、嵌套 cfg-box 有独立层次',
 	/\.mt5700-cfg-title\{[^}]*border-left:3px solid/.test(commonJs)
 	&& /\.mt5700-cfg-box \.mt5700-cfg-box\{/.test(commonJs)
 	&& /html\.at-dark \.mt5700-cfg-title/.test(commonJs));
-check('MT5700_CSS_VERSION 已递增到 2.46.14', /var MT5700_CSS_VERSION = '2\.46\.14';/.test(mtJs));
+check('MT5700_CSS_VERSION 已递增到 2.46.15', /var MT5700_CSS_VERSION = '2\.46\.15';/.test(mtJs));
 check('GLOBAL_CSS_VERSION 已递增到 1.1.0', /var GLOBAL_CSS_VERSION = '1\.1\.0';/.test(mtJs));
+
+const uimodeSrc = fs.readFileSync(path.join(libDir, 'uimode.js'), 'utf8')
+	.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+check('界面模式持久化用 file read/write 直写文件并回读校验（不经 uci commit 防后端重启）',
+	uimodeSrc.indexOf("object: 'file'") > 0 && uimodeSrc.indexOf("method: 'write'") > 0
+	&& uimodeSrc.indexOf("method: 'commit'") < 0
+	&& uimodeSrc.indexOf('L.uci.save') < 0 && uimodeSrc.indexOf('L.uci.apply') < 0);
+check('FAB 固定滑杆线性图标且带展开态高对比配色（修复白底白图标）',
+	uimodeSrc.indexOf('fabSlidersSvg') > 0 && uimodeSrc.indexOf('mt-uimode-fab-icon') > 0
+	&& /html\[data-ui-mode="minimal"\] body #mt-uimode-settings \.mt-uimode-fab\[aria-expanded="true"\][\s\S]{0,200}color: #4c1d95 !important/.test(mtCss));
+check('设置面板双卡片选项含标题与副标题',
+	uimodeSrc.indexOf('mt-uimode-btn-title') > 0 && uimodeSrc.indexOf('mt-uimode-btn-sub') > 0
+	&& /#mt-uimode-panel \.mt-uimode-switch \{[\s\S]{0,120}grid-template-columns: repeat\(2/.test(mtCss));
+check('极简模式覆盖 Vantage 桌面激活页签 aria-current 样式',
+	/html\[data-ui-mode="minimal"\] body nav#vt-tabs \.vt-pagetabs > a\.vt-tab\[aria-current\][\s\S]{0,220}color: #5b21b6 !important/.test(mtCss));
 
 [['mt5700.css', mtCss], ['global.css', globalCss], ['mt5700.js', mtJs], ['ui.js', uiJs],
  ['config-common.js', commonJs], ['config-drawer.js', drawerJs]].forEach(([name, text]) => {

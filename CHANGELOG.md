@@ -118,18 +118,23 @@
 ### 🎨 可读性与文档站视觉
 
 - **毛玻璃可读性、开关轨道与配置抽屉细节优化**: 普通毛玻璃卡片底色更实、立绘透底更柔和，关闭态开关轨道清晰可见，长配置抽屉分组层次与手机表单触控字号更合理。
-  - 非极简模式卡片底色 `0.82`（hover `0.90`）、浮层 `0.96`，立绘透明度 PC `0.58` / 手机 `0.42`，保留立绘资产与白色毛玻璃审美，极简模式不改。
+  - 非极简模式卡片底色 `0.82`（hover `0.90`）、浮层 `0.96`，立绘透明度 PC `0.58` / 手机 `0.42`，保留立绘资产与白色毛玻璃审美；极简模式做独立轻量精修（见下条）。
   - 关闭态 `.mt5700-switch input:not(:checked)` 使用灰色半透明底加 inset 描边；抽屉分组标题左侧竖线强调、副标题行距 1.45、嵌套 `.mt5700-cfg-box` 分层，移动端取消按钮带柔和底色，常用输入控件在移动端统一 `16px` 字号防 iOS 聚焦缩放。
 - **文档站门户视觉与移动端重构（原未发版改动归口）**: 文档站静态页面采用毛玻璃双主题与内联 SVG 图标，并修复窄屏壁纸切换按钮隐藏等问题（仅影响 GitHub Pages 文档站，不改插件运行时逻辑）。
   - 重构浅色毛玻璃与深色夜间双主题样式、吸顶导航、阅读进度条、章节高亮与平滑返回顶部；保留 CSS 渐变网格与两张远程壁纸及不透明度/微虚化滑块、`localStorage` 偏好记忆与纯享壁纸模式。
   - 360px / 390px 视口无横向溢出，演示标签栏小屏横向可滚动并补齐键盘与 ARIA 角色；灯箱支持键盘方向键、安装命令复制在非 HTTPS 下回退 `execCommand`；下载矩阵静态链接随本版更新至 `v2.4.3`，运行时按当前版本号补齐语言包与校验文件链接。
   - 文档站页脚保留 `© 2026 LianXia233 · 开发与维护`、`GPL-3.0-only` 与角色素材声明。
 
+- **极简模式视觉与切换持久化精修**: 极简面板、悬浮滑杆按钮与 Vantage 激活页签视觉收口；切换改为直写配置文件，零后端重启、零会话暂存残留。
+  - 持久化由 `L.uci.save`（会把整个会话 delta 暂存并触发顶栏 `1` 角标与「配置 / 更改」弹窗）改为 ubus `file` `read`/`write` 仅替换 `/etc/config/mt5700d` 首个 `config` 段的 `ui_mode` 行并回读校验；规避 `uci commit` 触发 `procd_add_reload_trigger "mt5700d"` 的后端全量重启。
+  - 串行写队列 + 请求序号防快速连点乱序覆盖，失败按最新选择回滚并明确提示；按钮内联滑杆 SVG、展开态颜色对比修复、白底描边投影面板与双卡片副标题、极简 `nav#vt-tabs` 激活态高亮；`MT5700_CSS_VERSION` 由 `2.46.14` 升至 `2.46.15`（`tests/terminal-command-test.js` 等同步钉住）。
+  - 新增纯函数单测与实机验收断言：切换/连点/刷新后 PID 与 incarnation 不变、ubus changes 恒空、配置文件除 `ui_mode` 外逐字节不变。
+
 ### 🔧 工程与测试
 
 - **正式发版 `v2.4.3`**: 包版本、前端版本、Rust crate 与文档站版本戳统一升至 2.4.3，推送 `v2.4.3` 附注标签触发 stable 云编译。
   - `Makefile` 的 `PKG_VERSION`、`MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.3`，新增 `docs/release-notes/v2.4.3.md`、CHANGELOG 正式版提示与 Release 徽标、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
-  - 保持 `MT5700_CSS_VERSION=2.46.14`、`GLOBAL_CSS_VERSION=1.1.0`（已在 PR #71 中递增），同步 `tests/usage-source-test.js` 版本断言并新增 `tests/ui-review-responsive-test.js`。
+  - `MT5700_CSS_VERSION` 最终定为 `2.46.15`（PR #71 升 `2.46.14`，本版极简收口再升 `2.46.15`）、`GLOBAL_CSS_VERSION=1.1.0`，同步相关 CSS 版本断言并更新 `tests/dual-ui-mode-test.js`、`tests/ui-review-responsive-test.js`。
   - 推送 `v2.4.3` 附注标签触发 `build-openwrt.yml` stable 云编译。
 
 ---
