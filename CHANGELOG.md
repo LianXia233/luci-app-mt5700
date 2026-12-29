@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.2"><img src="https://img.shields.io/badge/Release-v2.4.2-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3"><img src="https://img.shields.io/badge/Release-v2.4.3-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.2](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.2)（2026-12-28）**
+> **最新正式版：[v2.4.3](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3)（2026-12-29）**
 >
-> **锁频无法注网修复与射频事务稳定性定版**：锁 Band 强制软锁（允许重选/切换）消除 Issue #68 无法恢复驻网根因；锁频/解锁/定时锁频收口为后端原子射频事务，支持失败强制回滚、退出窗口恢复与完整 5s 恢复应答窗口。WS 协议版本 `protocol` 保持 `1`。
+> **PC 与移动端 LuCI 界面与交互定版**：12 个视图去除多余默认保存底栏，手机页签两列完整展示，悬浮入口与新短信弹窗层级避让，降级提示条避开页签栏，毛玻璃卡片、开关轨道与配置抽屉可读性提升；WS 协议版本 `protocol` 保持 `1`。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.2) · [阅读详细发布说明](docs/release-notes/v2.4.2.md) · [跳转至 v2.4.2 完整变更](#v2-4-2)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3) · [阅读详细发布说明](docs/release-notes/v2.4.3.md) · [跳转至 v2.4.3 完整变更](#v2-4-3)
 
 <a id="unreleased-ui-review"></a>
 ## 未发布变更（2026-12-29 · PC / 移动端 LuCI 响应式与视觉优化）
@@ -40,7 +40,8 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
-| **[v2.4.2](#v2-4-2)** | 2026-12-28 | 锁频与射频事务稳定性 | [v2.4.2.md](docs/release-notes/v2.4.2.md) |
+| **[v2.4.3](#v2-4-3)** | 2026-12-29 | PC 与移动端 LuCI 界面与交互优化 | [v2.4.3.md](docs/release-notes/v2.4.3.md) |
+| [v2.4.2](#v2-4-2) | 2026-12-28 | 锁频与射频事务稳定性 | [v2.4.2.md](docs/release-notes/v2.4.2.md) |
 | [v2.4.1](#v2-4-1) | 2026-12-24 | 安全加固与稳定性补丁 | [v2.4.1.md](docs/release-notes/v2.4.1.md) |
 | [v2.4.0](#v2-4-0) | 2026-12-23 | 外部 WebSocket 健康摘要与连接治理 | [v2.4.0.md](docs/release-notes/v2.4.0.md) |
 | [v2.3.0](#v2-3-0) | 2026-12-23 | 芯片温度内存环形缓存共享 | [v2.3.0.md](docs/release-notes/v2.3.0.md) |
@@ -91,6 +92,52 @@
 - **交互与可访问性**：去除内联 `onclick`，改用显式事件绑定与 `data-close-modal`；图赏灯箱支持键盘左右切换与触屏滑动，卡片支持 Enter / 空格打开；安装命令复制增加非 HTTPS 环境的 `execCommand` 回退；GitHub Stars 拉取增加 `response.ok` 校验。
 - **下载矩阵增强与版本一致性**：静态 HTML 中 `#navVersionBadge`、`#latestReleaseTag` 及全部 12 个 `releases/download/v2.4.2/...` 主包链接与 2 个 `debian-v1.32.13` 链接原样保留；运行时按当前静态版本号请求 GitHub Release 资产列表，按精确前缀补齐各架构标准/Deck 中文语言包（`ipk`/`apk`）及 `SHA256SUMS`、`ARCH-GUIDE.txt` 链接（带会话缓存），并提供 GitHub 直连 / ACG2 加速源切换；接口失败时静态链接照常可用。
 - **合规与署名**：页脚完整保留 `© 2026 LianXia233 · 开发与维护`（含指向主仓库链接）、纯文本 `GPL-3.0-only` 与原封不动的「角色素材声明」段落；`README.md` 许可证标题与许可证段落未作改动。
+
+<a id="v2-4-3"></a>
+## 🐛 v2.4.3 · PC 与移动端 LuCI 界面与交互优化（正式版）
+
+**发布日期**：2026-12-29 · **源码标签**：[v2.4.3](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.3) · **版本对比**：[v2.4.2...v2.4.3](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.2...v2.4.3) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.3) · **手写说明**：[v2.4.3.md](docs/release-notes/v2.4.3.md)
+
+> [!NOTE]
+> v2.4.3 为正式版：收口 PR #71 PC 与移动端 LuCI 界面审查优化与文档站门户视觉重构（`c0604c4` 起合入但未定版的改动一并归口至此）。WebSocket 协议版本 `protocol` 保持 `1`，对既有客户端向后兼容；不涉及模组射频写逻辑或 IMEI 变更。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.3.md](docs/release-notes/v2.4.3.md)。
+
+### 🐛 界面与交互修复
+
+- **去掉非表单页默认保存底栏**: 12 个自定义 `L.view.extend` 视图显式关闭继承来的 `handleSave` / `handleSaveApply` / `handleReset`，消除悬浮底栏遮挡卡片、日志筛选区与底部 Dock。
+  - 这些视图不渲染 `.cbi-map`，LuCI `addFooter()` 仍会插入 sticky `.cbi-page-actions`，且继承的 `handleSave` 会调用全局 `uci.changes.apply()`，在非 CBI 页面属于多余行为与误应用其它暂存改动的风险。
+  - 仅关闭默认页脚钩子，不改变各页自身业务按钮与表单提交逻辑，页脚作者署名完整保留。
+- **移动端页签菜单与界面模式悬浮入口避让**: 手机页签气泡改为两列网格完整展示 12 项，界面模式齿轮移至页签行右侧并降低层级，不再压底部 Dock 或弹窗按钮。
+  - `.at-tabmenu-panel` 两列网格后总高度约 276px，无需内部滚动即可点到最后一个「服务配置」页签；保留 `[hidden]` 的 `display:none !important`。
+  - `#mt-uimode-settings` 手机端固定在 `top:64px; right:16px`、40×40 尺寸、`z-index:45`（含极简模式），面板改为视口内向下展开的固定浮层并限制 `max-height`。
+- **弹窗遮罩层级与降级提示条定位收敛**: 新短信弹窗遮罩统一抬到 `9400`，降级提示条自动避让吸顶头部与页签条下沿，不再遮挡页签或偏移错位。
+  - 原先 Vantage 下 SMS 弹窗遮罩计算层级约 1000，低于齿轮 1200，齿轮会叠在蓝色「确定」按钮上；现在弹窗打开时齿轮位于遮罩下方，按钮中心命中测试正常。
+  - `ui.js` 的 `placeNotice()` 测量可见 fixed/sticky 头部与 `#tabmenu`、`nav#vt-tabs` 等页签容器下沿最大值加 10px；`global.css` 改为右侧宽 `min(420px, calc(100vw - 40px))` 卡片（窄屏左右 16px 自适应全宽），关闭带 `translateX(-50%)` 的入场动画并保持 fixed 脱离文档流。
+
+### 🎨 可读性与文档站视觉
+
+- **毛玻璃可读性、开关轨道与配置抽屉细节优化**: 普通毛玻璃卡片底色更实、立绘透底更柔和，关闭态开关轨道清晰可见，长配置抽屉分组层次与手机表单触控字号更合理。
+  - 非极简模式卡片底色 `0.82`（hover `0.90`）、浮层 `0.96`，立绘透明度 PC `0.58` / 手机 `0.42`，保留立绘资产与白色毛玻璃审美；极简模式做独立轻量精修（见下条）。
+  - 关闭态 `.mt5700-switch input:not(:checked)` 使用灰色半透明底加 inset 描边；抽屉分组标题左侧竖线强调、副标题行距 1.45、嵌套 `.mt5700-cfg-box` 分层，移动端取消按钮带柔和底色，常用输入控件在移动端统一 `16px` 字号防 iOS 聚焦缩放。
+- **文档站门户视觉与移动端重构（原未发版改动归口）**: 文档站静态页面采用毛玻璃双主题与内联 SVG 图标，并修复窄屏壁纸切换按钮隐藏等问题（仅影响 GitHub Pages 文档站，不改插件运行时逻辑）。
+  - 重构浅色毛玻璃与深色夜间双主题样式、吸顶导航、阅读进度条、章节高亮与平滑返回顶部；保留 CSS 渐变网格与两张远程壁纸及不透明度/微虚化滑块、`localStorage` 偏好记忆与纯享壁纸模式。
+  - 360px / 390px 视口无横向溢出，演示标签栏小屏横向可滚动并补齐键盘与 ARIA 角色；灯箱支持键盘方向键、安装命令复制在非 HTTPS 下回退 `execCommand`；下载矩阵静态链接随本版更新至 `v2.4.3`，运行时按当前版本号补齐语言包与校验文件链接。
+  - 文档站页脚保留 `© 2026 LianXia233 · 开发与维护`、`GPL-3.0-only` 与角色素材声明。
+
+- **极简模式视觉与切换持久化精修**: 极简面板、悬浮滑杆按钮与 Vantage 激活页签视觉收口；切换改为直写配置文件，零后端重启、零会话暂存残留。
+  - 持久化由 `L.uci.save`（会把整个会话 delta 暂存并触发顶栏 `1` 角标与「配置 / 更改」弹窗）改为 ubus `file` `read`/`write` 仅替换 `/etc/config/mt5700d` 首个 `config` 段的 `ui_mode` 行并回读校验；规避 `uci commit` 触发 `procd_add_reload_trigger "mt5700d"` 的后端全量重启。
+  - 串行写队列 + 请求序号防快速连点乱序覆盖，失败按最新选择回滚并明确提示；按钮内联滑杆 SVG、展开态颜色对比修复、白底描边投影面板与双卡片副标题、极简 `nav#vt-tabs` 激活态高亮；`MT5700_CSS_VERSION` 由 `2.46.14` 升至 `2.46.15`（`tests/terminal-command-test.js` 等同步钉住）。
+  - 新增纯函数单测与实机验收断言：切换/连点/刷新后 PID 与 incarnation 不变、ubus changes 恒空、配置文件除 `ui_mode` 外逐字节不变。
+
+### 🔧 工程与测试
+
+- **正式发版 `v2.4.3`**: 包版本、前端版本、Rust crate 与文档站版本戳统一升至 2.4.3，推送 `v2.4.3` 附注标签触发 stable 云编译。
+  - `Makefile` 的 `PKG_VERSION`、`MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.3`，新增 `docs/release-notes/v2.4.3.md`、CHANGELOG 正式版提示与 Release 徽标、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
+  - `MT5700_CSS_VERSION` 最终定为 `2.46.15`（PR #71 升 `2.46.14`，本版极简收口再升 `2.46.15`）、`GLOBAL_CSS_VERSION=1.1.0`，同步相关 CSS 版本断言并更新 `tests/dual-ui-mode-test.js`、`tests/ui-review-responsive-test.js`。
+  - 推送 `v2.4.3` 附注标签触发 `build-openwrt.yml` stable 云编译。
+
+---
 
 <a id="v2-4-2"></a>
 ## 🐛 v2.4.2 · 锁频与射频事务稳定性（正式版）
