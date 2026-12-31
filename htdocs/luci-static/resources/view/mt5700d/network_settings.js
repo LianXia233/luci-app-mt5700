@@ -72,7 +72,7 @@ return L.view.extend({
 		body.appendChild(rowOpt);
 
 		var optCard = Mt5700.card('5G 选项', 'NR SA 支持 / DC 模式 / 接入模式');
-		var optBody = E('div', { 'class': 'mt5700-metrics' });
+		var optBody = E('div', { 'class': 'mt5700-opt-list' });
 		optCard._body.appendChild(optBody);
 		rowOpt.appendChild(optCard);
 
@@ -406,9 +406,12 @@ return L.view.extend({
 							{ label: 'NR DC 模式', value: dcLabels[m[2]] || m[2] },
 							{ label: '允许接入 5GC 的制式', value: gcLabels[m[3]] || m[3] }
 						];
+						/* 键值行排版：长句语义值右对齐换行，不再撑成大字号 metric；
+						 * 底部附原始返回值，便于对标手册 13.17.3 排障 */
 						for (var i = 0; i < items.length; i++) {
-							optBody.appendChild(Mt5700.metric(items[i].label, items[i].value));
+							optBody.appendChild(Mt5700.optRow(items[i].label, items[i].value));
 						}
+						optBody.appendChild(Mt5700.rawValue('AT^C5GOPTION', m[1] + ',' + m[2] + ',' + m[3]));
 						return;
 					}
 				}

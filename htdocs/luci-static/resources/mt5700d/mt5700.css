@@ -7914,3 +7914,35 @@ html[data-ui-mode="minimal"] body .mt-net-flow .mt-net-node-icon.tower .mt-tower
 #tabmenu ul.tabs li.cbi-tab a { background: var(--mt5700-accent-pale); font-weight: 600; }
 /* 移动浮层条目触控高度 */
 body.at-tabmenu-mobile .at-tabmenu-panel-item { min-height: 44px; }
+
+/* ---------- 5G 选项：键值行排版（v2.46.19） ----------
+ * 长中文语义值（如「允许 LTE 与 NR 接入 5GC（模组暂不支持）」）在大字号
+ * metric 卡里会被撑成视觉主角且换行破碎；改为标签左 / 值右的紧凑键值行，
+ * 底部以 .mt5700-raw-row 附原始 AT 返回值，移动端同样整行收纳。 */
+.mt5700-opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}.mt5700-opt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.05);
+}.mt5700-opt-label {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  color: var(--mt5700-text-secondary);
+}.mt5700-opt-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mt5700-text);
+  overflow-wrap: anywhere;
+}.mt5700-opt-list > .mt5700-raw-row {
+  margin-top: 2px;
+}
