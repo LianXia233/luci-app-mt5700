@@ -7845,3 +7845,72 @@ html[data-ui-mode="minimal"] body .mt-net-flow .mt-net-node-icon.tower .mt-tower
   }
   .mt-net-link { margin-top: 19.5px !important; }
 }
+
+/* ==========================================================================
+   SETTINGS-PAGE v2.46.18 —— 网络设置页排版优化（PC / 移动端同步）
+   1) 锁频类型 + 移动性限制 PC 双列并排，窄屏回落单列；
+   2) 锁频行（频段/频点/SCS/PCI/删除）移动端改两列网格，删除键独占整行，
+      控件统一 44px 触控高度，不再出现悬空换行与挤压；
+   3) PC 端锁频行下拉参与弹性布局，宽度随卡片伸缩不留死白；
+   4) 邻区扫描操作按钮收进卡片头部（card-extra），头部允许换行不挤压标题；
+   5) 二级菜单：桌面页签胶囊悬浮/激活态，移动浮层条目 44px 触控高度；
+   6) 移动端下拉统一 44px 高度（触控下限），与 16px 防聚焦缩放规则互补。
+   ========================================================================== */
+
+/* ---------- 锁频编辑器头部：类型 + 移动性双列 ---------- */
+.mt5700-lock-inline {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}.mt5700-lock-inline > .mt5700-form-group {
+  min-width: 0;
+  margin-bottom: 10px !important;
+}.mt5700-lock-inline .mt5700-select { width: 100%; }@media (max-width: 640px) {
+  .mt5700-lock-inline { grid-template-columns: 1fr; gap: 0; }
+}
+
+/* ---------- 卡片头部操作区（邻区扫描按钮就位） ---------- */
+.mt5700-card-header { flex-wrap: wrap; row-gap: 8px; }.mt5700-card-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}.mt5700-card-extra .mt5700-btn { margin-top: 0 !important; }@media (max-width: 768px) {
+  .mt5700-card-extra { width: 100%; }
+  .mt5700-card-extra .mt5700-btn { flex: 1 1 auto; min-height: 44px; }
+}
+
+/* ---------- PC：锁频行控件弹性收纳 ---------- */
+.mt5700-lock-item > .mt5700-select { flex: 1 1 128px; min-width: 112px; width: auto; }.mt5700-lock-item > .mt5700-btn { flex: 0 0 auto; }
+
+/* ---------- 移动端：锁频行两列网格 + 44px 触控 ---------- */
+@media (max-width: 768px) {
+  .mt5700-lock-item {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px;
+  }.mt5700-lock-item > .mt5700-input,
+  .mt5700-lock-item > .mt5700-select {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    flex: none;
+  }.mt5700-lock-item > .mt5700-btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+    flex: none;
+  }
+  /* 下拉触控高度下限（覆盖全局 select.mt5700-select 的 40px 固定高） */
+  select.mt5700-select { height: 44px !important; min-height: 44px !important; }
+}
+
+/* ---------- 二级菜单：桌面页签胶囊悬浮 / 激活态 ---------- */
+#tabmenu ul.tabs li a {
+  border-radius: 999px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}#tabmenu ul.tabs li a:hover { background: var(--mt5700-accent-pale); }#tabmenu ul.tabs li.active a,
+#tabmenu ul.tabs li.cbi-tab a { background: var(--mt5700-accent-pale); font-weight: 600; }
+/* 移动浮层条目触控高度 */
+body.at-tabmenu-mobile .at-tabmenu-panel-item { min-height: 44px; }

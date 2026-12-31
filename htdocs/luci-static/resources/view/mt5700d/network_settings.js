@@ -48,7 +48,21 @@ return L.view.extend({
 		nrCard._body.appendChild(nrBody);
 		rowLock.appendChild(nrCard);
 
-		var neighCard = Mt5700.card('邻区扫描', 'AT^MONNC 查询当前邻区，可自动刷新');
+		/* ---------- 自动刷新定时器（回调仅在展开开关后被触发） ---------- */
+		var autoTimer = null;
+
+		/* 邻区操作就位：扫描 / 自动刷新收进邻区卡片头部（原先挂在页面最底部，
+		 * 与所控卡片隔了整屏距离，移动端尤其容易漏找） */
+		var scanBtn = Mt5700.primaryButton('扫描邻区', scanNeighbors);
+		var neighActions = E('div', { 'class': 'mt5700-card-extra-actions' });
+		var ar = Ui.autoRefresh(function (enabled, interval) {
+			if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+			if (enabled) autoTimer = Ui.interval(interval * 1000, scanNeighbors);
+		});
+		neighActions.appendChild(scanBtn);
+		neighActions.appendChild(ar.el);
+
+		var neighCard = Mt5700.card('邻区扫描', 'AT^MONNC 查询当前邻区，可自动刷新', neighActions);
 		var neighBody = E('div');
 		neighCard._body.appendChild(neighBody);
 		body.appendChild(neighCard);
@@ -117,10 +131,13 @@ return L.view.extend({
 				lockState[kind + 'Type'] = parseInt(typeSel.value, 10);
 				renderItems();
 			});
-			wrap.appendChild(Mt5700.formGroup('锁频类型', typeSel));
+			/* 锁频类型 + 移动性限制：PC 双列并排（窄屏自动单列），减少纵向堆叠 */
+			var headRow = E('div', { 'class': 'mt5700-lock-inline' });
+			headRow.appendChild(Mt5700.formGroup('锁频类型', typeSel));
 
 			var mobWrap = E('div');
-			wrap.appendChild(mobWrap);
+			headRow.appendChild(mobWrap);
+			wrap.appendChild(headRow);
 
 			var itemsWrap = E('div', { 'class': 'mt5700-lock-items' });
 			wrap.appendChild(itemsWrap);
@@ -236,6 +253,11 @@ return L.view.extend({
 
 		lteBody.appendChild(lockEditor('lte'));
 		nrBody.appendChild(lockEditor('nr'));
+
+		/* 刷新锁频：回读当前锁频/5G 选项并重绘表单，紧贴锁频编辑器放置（原页面底部） */
+		body.insertBefore(Mt5700.panelActions(
+			Mt5700.button('刷新锁频', function () { fetchCurrent(); }, 'ghost')
+		), neighCard);
 
 		/* ---------- 锁频响应解析 ---------- */
 
@@ -550,17 +572,6 @@ return L.view.extend({
 				Mt5700.error(err.message || '锁定失败');
 			}).then(function () { busy = false; });
 		}
-
-		var autoTimer = null;
-		var scanBtn = Mt5700.primaryButton('扫描邻区', scanNeighbors);
-		var autoRow = Mt5700.panelActions(scanBtn);
-		var ar = Ui.autoRefresh(function (enabled, interval) {
-			if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
-			if (enabled) autoTimer = Ui.interval(interval * 1000, scanNeighbors);
-		});
-		autoRow.appendChild(ar.el);
-		autoRow.appendChild(Mt5700.primaryButton('刷新锁频', function () { fetchCurrent(); }));
-		body.appendChild(autoRow);
 
 		/* ---------- 初始化 ---------- */
 
