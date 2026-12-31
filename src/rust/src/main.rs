@@ -52,6 +52,7 @@ mod timerpush;
 mod ubus_rpc;
 mod transport;
 mod uplink;
+mod http;
 mod urc;
 mod usage;
 mod ws_rpc;
@@ -78,6 +79,8 @@ const VERSION: &str = match option_env!("MT5700_VERSION") {
 
 #[tokio::main]
 async fn main() {
+    // rustls ring provider 须在任何 TLS 连接（QQ 网关 wss / ureq https）前安装。
+    crate::http::install_tls_provider();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-version" || a == "--version") {
         println!("mt5700d {} (rustc {})", VERSION, rustc_version());

@@ -25,7 +25,6 @@
 
 use crate::{log_debug, log_info};
 use serde_json::Value;
-use std::time::Duration;
 
 /// 创建绑定任务（body 里的 key 用于加密回传的 AppSecret）
 const CREATE_TASK_URL: &str = "https://q.qq.com/lite/create_bind_task";
@@ -34,7 +33,6 @@ const POLL_RESULT_URL: &str = "https://q.qq.com/lite/poll_bind_result";
 /// 二维码承载页（由 QQ 托管，用户在这里完成授权）
 const CONNECT_PAGE: &str = "https://q.qq.com/qqbot/openclaw/connect.html";
 /// 单次 HTTP 预算（与 qqpush 的 10s 对齐：路由器弱网下再长会让 LuCI 侧先超时）
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// 任务状态：2 = 已扫码并授权完成，3 = 二维码过期
 const STATUS_COMPLETED: i64 = 2;
 const STATUS_EXPIRED: i64 = 3;
@@ -481,11 +479,11 @@ async fn harden_config_permissions() {
 
 // ---------------- 协议层（全部同步，由上层 spawn_blocking 调起） ----------------
 
-/// 复用的 HTTP Agent：`ureq::post` 每次都会新建连接，2s 一次的轮询等于反复做
-/// TLS 握手（5G 上单次 300–500ms、CPU 也明显）。Agent 自带连接池 + keep-alive。
+/// 复用的 HTTP Agent：每次裸调用 `ureq::post` 都会新建连接，2s 一次的轮询等于
+/// 反复做 TLS 握手（5G 上单次 300–500ms、CPU 也明显）。全局单例 Agent 自带
+/// 连接池 + keep-alive（见 `crate::http`）。
 fn http_agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build())
+    crate::http::agent()
 }
 
 fn create_task(key_b64: &str) -> Result<String, String> {
@@ -557,16 +555,16 @@ fn check_retcode(v: &Value) -> Result<(), String> {
 }
 
 fn post_json(url: &str, body: &Value) -> Result<Value, String> {
-    let resp = http_agent()
+    let mut resp = http_agent()
         .post(url)
-        .set("Content-Type", "application/json")
-        .set("Accept", "application/json")
-        .send_string(&body.to_string())
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .send(body.to_string())
         .map_err(|e| format!("请求 {url} 失败（路由器需已拨号且系统时间正确）: {e}"))?;
-    if resp.status() != 200 {
-        return Err(format!("{url} 返回 HTTP {}", resp.status()));
+    if resp.status().as_u16() != 200 {
+        return Err(format!("{url} 返回 HTTP {}", resp.status().as_u16()));
     }
-    let text = resp.into_string().map_err(|e| format!("读取 {url} 响应失败: {e}"))?;
+    let text = resp.body_mut().read_to_string().map_err(|e| format!("读取 {url} 响应失败: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("{url} 响应不是合法 JSON: {e}"))
 }
 
@@ -634,10 +632,10 @@ fn decrypt_secret(encrypted_b64: &str, key_b64: &str) -> Result<String, String> 
         return Err("密文长度不足（缺少 IV 或 AuthTag）".into());
     }
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "任务密钥长度不是 32 字节".to_string())?;
-    let nonce = Nonce::from_slice(&payload[..12]);
+    let nonce = Nonce::try_from(&payload[..12]).map_err(|_| "IV 长度不是 12 字节".to_string())?;
     // aes-gcm 的 decrypt 期望 tag 紧跟在密文尾部，正好对应官方布局
     let plain = cipher
-        .decrypt(nonce, &payload[12..])
+        .decrypt(&nonce, &payload[12..])
         .map_err(|_| "AppSecret 解密失败（密文认证不通过）".to_string())?;
     String::from_utf8(plain).map_err(|e| format!("解密结果不是 UTF-8: {e}"))
 }
@@ -784,8 +782,8 @@ mod tests {
         use aes_gcm::aead::{Aead, KeyInit};
         use aes_gcm::{Aes256Gcm, Nonce};
         let cipher = Aes256Gcm::new_from_slice(key).unwrap();
-        let nonce = Nonce::from_slice(&[7u8; 12]);
-        let ct = cipher.encrypt(nonce, secret.as_bytes()).unwrap();
+        let nonce = Nonce::from([7u8; 12]);
+        let ct = cipher.encrypt(&nonce, secret.as_bytes()).unwrap();
         let mut payload = Vec::new();
         payload.extend_from_slice(&[7u8; 12]);
         payload.extend_from_slice(&ct); // aes-gcm 已把 tag 拼在尾部

@@ -251,15 +251,15 @@ async fn fetch_gateway(token: &str) -> Result<String, String> {
     let raw = tokio::task::spawn_blocking({
         let token = token.to_string();
         move || {
-            let resp = ureq::get(&format!("{}/gateway", crate::qqpush::QQ_API_BASE))
-                .timeout(Duration::from_secs(10))
-                .set("Authorization", &format!("QQBot {token}"))
+            let mut resp = crate::http::agent()
+                .get(&format!("{}/gateway", crate::qqpush::QQ_API_BASE))
+                .header("Authorization", &format!("QQBot {token}"))
                 .call()
                 .map_err(|e| e.to_string())?;
-            if resp.status() != 200 {
-                return Err(format!("HTTP {}", resp.status()));
+            if resp.status().as_u16() != 200 {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
-            resp.into_string().map_err(|e| e.to_string())
+            resp.body_mut().read_to_string().map_err(|e| e.to_string())
         }
     })
     .await

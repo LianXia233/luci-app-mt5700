@@ -198,6 +198,10 @@ impl Transport for SerialTransport {
             .writer_fd
             .take()
             .expect("SerialTransport writer_fd missing");
+        // tokio 1.55 弃用 AsyncFd::new，替代的 unsafe register 要求调用方保证
+        // fd 非阻塞等 I/O safety 前置条件；此处 OwnedFd 由自身 open 持有且已设
+        // 非阻塞，继续用 new 并显式允许弃用告警（CI clippy -D warnings）。
+        #[allow(deprecated)]
         let reader_afd = match tokio::io::unix::AsyncFd::new(reader_fd) {
             Ok(a) => a,
             Err(e) => {
@@ -208,6 +212,7 @@ impl Transport for SerialTransport {
                 tokio::io::unix::AsyncFd::new(owned).expect("null async fd")
             }
         };
+        #[allow(deprecated)]
         let writer_afd = match tokio::io::unix::AsyncFd::new(writer_fd) {
             Ok(a) => a,
             Err(e) => {
