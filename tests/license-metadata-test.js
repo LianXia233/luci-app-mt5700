@@ -121,7 +121,7 @@ assert.match(packagedLicense, /GNU GENERAL PUBLIC LICENSE\s+Version 3/,
   'the packaged GPL text must contain the complete GPLv3 text');
 assert.match(lock, /name = "webpki-roots"\nversion = "0\.26\.11"/,
   'the legacy webpki-roots data package must remain auditable');
-assert.match(lock, /name = "webpki-roots"\nversion = "1\.0\.9"/,
+assert.match(lock, /name = "webpki-roots"\nversion = "1.0.12"/,
   'the current webpki-roots data package must remain auditable');
 assert.match(template, /\{\{\{text\}\}\}/,
   'license text must be rendered without HTML escaping');
@@ -161,7 +161,7 @@ assert.match(readme, /^## 📄 许可证与开源声明$/m,
   'THIRD-PARTY-NOTICES must point to the current README section title');
 assert.match(notices, /cargo-deny/);
 assert.match(notices, /cargo-about/);
-assert.match(notices, /webpki-roots.*0\.26\.11.*1\.0\.9.*CDLA-Permissive-2\.0/s);
+assert.match(notices, /webpki-roots.*0\.26\.11.*1\.0\.12.*CDLA-Permissive-2\.0/s);
 assert.match(notices, /CDLA-Permissive-2\.0\.txt/);
 const wsVersion = packageLock.packages['node_modules/ws'].version;
 assert.match(notices, new RegExp(`ws.*${wsVersion.replace(/\./g, '\\.')}.*MIT`, 's'),

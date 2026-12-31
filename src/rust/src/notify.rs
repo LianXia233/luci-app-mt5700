@@ -1051,16 +1051,16 @@ pub(crate) fn mask_id(id: &str) -> String {
 }
 
 fn post_webhook(hook: &str, body: &str) -> Result<(), String> {
-    let resp = ureq::post(hook)
-        .timeout(Duration::from_secs(10))
-        .set("Content-Type", "application/json")
-        .send_string(body)
+    let mut resp = crate::http::agent()
+        .post(hook)
+        .header("Content-Type", "application/json")
+        .send(body)
         .map_err(|e| redact_url(&e.to_string()))?;
 
-    if resp.status() != 200 {
-        return Err(format!("HTTP {}", resp.status()));
+    if resp.status().as_u16() != 200 {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let body = resp.into_string().map_err(|e| e.to_string())?;
+    let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let result: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let errcode = result.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
     if errcode != 0 {

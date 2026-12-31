@@ -412,16 +412,16 @@ impl QqSender {
             let url = format!("{QQ_API_BASE}/v2/menu");
             let body = body.to_string();
             move || {
-                let resp = ureq::put(&url)
-                    .timeout(Duration::from_secs(10))
-                    .set("Content-Type", "application/json")
-                    .set("Authorization", &format!("QQBot {token}"))
-                    .send_string(&body)
+                let mut resp = crate::http::agent()
+                    .put(&url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", &format!("QQBot {token}"))
+                    .send(&body)
                     .map_err(|e| e.to_string())?;
-                if !(200..300).contains(&resp.status()) {
-                    return Err(format!("HTTP {}", resp.status()));
+                if !(200..300).contains(&resp.status().as_u16()) {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
                 }
-                resp.into_string().map_err(|e| e.to_string())
+                resp.body_mut().read_to_string().map_err(|e| e.to_string())
             }
         })
         .await
@@ -436,15 +436,15 @@ impl QqSender {
     pub async fn get_menu(&self) -> Result<serde_json::Value, String> {
         let token = self.token().await?;
         let raw = tokio::task::spawn_blocking(move || {
-            let resp = ureq::get(&format!("{QQ_API_BASE}/v2/menu"))
-                .timeout(Duration::from_secs(10))
-                .set("Authorization", &format!("QQBot {token}"))
+            let mut resp = crate::http::agent()
+                .get(&format!("{QQ_API_BASE}/v2/menu"))
+                .header("Authorization", &format!("QQBot {token}"))
                 .call()
                 .map_err(|e| e.to_string())?;
-            if !(200..300).contains(&resp.status()) {
-                return Err(format!("HTTP {}", resp.status()));
+            if !(200..300).contains(&resp.status().as_u16()) {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
-            resp.into_string().map_err(|e| e.to_string())
+            resp.body_mut().read_to_string().map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| format!("菜单查询任务失败: {e}"))??;
@@ -713,15 +713,15 @@ pub fn normalize_qq_target_type(t: &str) -> String {
 pub(crate) async fn fetch_qq_token(app_id: &str, app_secret: &str) -> Result<(String, u64), String> {
     let body = serde_json::json!({ "appId": app_id, "clientSecret": app_secret }).to_string();
     let raw = tokio::task::spawn_blocking(move || {
-        let resp = ureq::post(&format!("{QQ_API_BASE}/app/getAppAccessToken"))
-            .timeout(Duration::from_secs(10))
-            .set("Content-Type", "application/json")
-            .send_string(&body)
+        let mut resp = crate::http::agent()
+            .post(&format!("{QQ_API_BASE}/app/getAppAccessToken"))
+            .header("Content-Type", "application/json")
+            .send(&body)
             .map_err(|e| e.to_string())?;
-        if resp.status() != 200 {
-            return Err(format!("HTTP {}", resp.status()));
+        if resp.status().as_u16() != 200 {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        resp.into_string().map_err(|e| e.to_string())
+        resp.body_mut().read_to_string().map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("获取凭证任务失败: {e}"))??;
@@ -759,21 +759,25 @@ fn parse_expires_in(v: Option<&serde_json::Value>) -> u64 {
 /// 调用 QQ openapi 发消息。2xx 视为成功；非 2xx 附响应片段便于排障
 /// （QQ 错误码如 304xxx 会出现在响应体里）。
 fn post_qq(url: &str, token: &str, body: &str) -> Result<(), String> {
-    match ureq::post(url)
-        .timeout(Duration::from_secs(10))
-        .set("Content-Type", "application/json")
-        .set("Authorization", &format!("QQBot {token}"))
-        .send_string(body)
-    {
-        Ok(resp) if (200..300).contains(&resp.status()) => Ok(()),
-        Ok(resp) => Err(format!("HTTP {}", resp.status())),
-        Err(ureq::Error::Status(code, resp)) => {
-            let text = resp.into_string().unwrap_or_default();
-            let snippet: String = text.chars().take(300).collect();
-            Err(format!("HTTP {code}: {snippet}"))
-        }
+    // Agent 配置 http_status_as_error(false)：非 2xx 也以 Ok(resp) 返回，
+    // 这里统一读响应体取 QQ 业务错误码（如 304xxx）便于排障。
+    let mut resp = crate::http::agent()
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("QQBot {token}"))
+        .send(body)
         // ureq 的 Transport 错误会把整个 URL（含 openid）带进 Display，先脱敏
-        Err(e) => Err(crate::notify::redact_url(&e.to_string())),
+        .map_err(|e| crate::notify::redact_url(&e.to_string()))?;
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let snippet: String = text.chars().take(300).collect();
+    if snippet.is_empty() {
+        Err(format!("HTTP {status}"))
+    } else {
+        Err(format!("HTTP {status}: {snippet}"))
     }
 }
 
