@@ -1026,6 +1026,61 @@ var Mt5700 = (function () {
 	api.warning = function (m) { api.toast(m, 'warning'); };
 	api.info = function (m) { api.toast(m, 'info'); };
 
+	/* ================= 剪贴板 ================= */
+
+	/*
+	 * 通用文本复制（同步回调，供各视图复制按钮统一复用）。
+	 * Clipboard API（navigator.clipboard）仅在安全上下文（HTTPS 或 localhost）
+	 * 下暴露：LuCI 常以 http://<局域网 IP> 访问，属非安全上下文，该 API 为
+	 * undefined，且部分浏览器在 HTTP 下即使暴露也会以 NotAllowedError 拒绝，
+	 * 因此必须提供 execCommand 降级路径；两者都失败时回调 onManual(text)
+	 * 由调用方提示用户手动复制。execCommand 依赖用户激活，须在点击处理
+	 * 内同步调用，临时 textarea 需挂载于文档且不可 display:none（iOS Safari
+	 * 约束），复制后立即移除。
+	 */
+	api.copyText = function (text, onOk, onManual) {
+		var value = String(text == null ? '' : text);
+		function legacyCopy() {
+			var ta = document.createElement('textarea');
+			ta.value = value;
+			ta.setAttribute('readonly', '');
+			ta.style.position = 'fixed';
+			ta.style.left = '-9999px';
+			ta.style.top = '0';
+			ta.style.opacity = '0';
+			document.body.appendChild(ta);
+			var copied = false;
+			try {
+				ta.focus();
+				ta.select();
+				if (typeof ta.setSelectionRange === 'function') {
+					ta.setSelectionRange(0, value.length);
+				}
+				copied = document.execCommand('copy');
+			} catch (e) {
+				copied = false;
+			}
+			if (ta.parentNode) ta.parentNode.removeChild(ta);
+			return copied;
+		}
+		function finish(copied) {
+			if (copied) {
+				if (onOk) onOk();
+			} else if (onManual) {
+				onManual(value);
+			}
+		}
+		if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(value).then(function () {
+				finish(true);
+			}, function () {
+				finish(legacyCopy());
+			});
+		} else {
+			finish(legacyCopy());
+		}
+	};
+
 	/* ================= Loading / Error / Empty ================= */
 
 	api.loading = function (text) {

@@ -74,6 +74,14 @@
 
 ---
 
+<a id="imei-copy-http-fix"></a>
+## [未发布] 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级）
+
+- **问题定位**：模组设置页「设备标识（IMEI）」卡片「当前设备 IMEI」复制按钮仅调用 `navigator.clipboard.writeText`；LuCI 以 `http://<局域网 IP>` 访问时属非安全上下文，该 API 为 `undefined`，代码落入提示分支、实际未写入剪贴板；且 Promise 无 `catch`，部分浏览器在 HTTP 下暴露 Clipboard API 但以 NotAllowedError 拒绝时静默失败。
+- **修复方式**：`mt5700.js` 新增通用 `Mt5700.copyText(text, onOk, onManual)`（安全上下文走 Clipboard API，失败或不可用时降级临时 textarea + `document.execCommand('copy')`，两者皆失败回调 `onManual` 由视图提示手动复制）；`modem_settings.js` 复制按钮改用该统一入口。`config-connection.js` 既有的 WebSocket 认证密钥复制降级逻辑保持不变。
+
+---
+
 <a id="pages-portal-refresh"></a>
 ## [未发布] 文档站门户视觉与移动端重构（不涉及安装包版本）
 

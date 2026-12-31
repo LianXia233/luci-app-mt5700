@@ -195,13 +195,14 @@ return L.view.extend({
 
 		var copyBtn = Mt5700.ghostButton('复制', function () {
 			if (!dev.imei) { Mt5700.warning('当前尚未读取到 IMEI'); return; }
-			if (navigator.clipboard && navigator.clipboard.writeText) {
-				navigator.clipboard.writeText(dev.imei).then(function () {
-					Mt5700.success('IMEI 已成功复制到剪贴板');
-				});
-			} else {
+			/* 统一走 Mt5700.copyText：HTTP 非安全上下文下 navigator.clipboard
+			 * 不可用（undefined 或写入被拒），原实现既不降级也无 catch，导致
+			 * 点击「复制」只弹提示、实际未写入剪贴板。 */
+			Mt5700.copyText(dev.imei, function () {
+				Mt5700.success('IMEI 已成功复制到剪贴板');
+			}, function () {
 				Mt5700.info('IMEI: ' + dev.imei);
-			}
+			});
 		});
 		imeiBox.appendChild(copyBtn);
 		imeiBody.appendChild(imeiBox);
