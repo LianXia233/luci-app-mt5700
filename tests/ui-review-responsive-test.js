@@ -124,9 +124,9 @@ check('移动端下拉 44px 触控高度',
 	/select\.mt5700-select\s*\{\s*height:\s*44px !important;\s*min-height:\s*44px !important;/.test(mtCss));
 check('移动页签浮层条目 44px 触控高度',
 	/body\.at-tabmenu-mobile \.at-tabmenu-panel-item\s*\{\s*min-height:\s*44px;/.test(mtCss));
-check('5G 选项改键值行排版（optRow + 原始 AT 值）',
+check('5G 选项改键值行排版（optRow，无原始值行）',
 	/Mt5700\.optRow/.test(netJs) && /mt5700-opt-row/.test(mtJs) && /\.mt5700-opt-row\s*\{[\s\S]*?justify-content:\s*space-between/.test(mtCss)
-	&& /Mt5700\.rawValue\('AT\^C5GOPTION'/.test(netJs));
+	&& netJs.indexOf("rawValue('AT^C5GOPTION'") < 0);
 
 [['mt5700.css', mtCss], ['global.css', globalCss], ['mt5700.js', mtJs], ['ui.js', uiJs],
  ['config-common.js', commonJs], ['config-drawer.js', drawerJs]].forEach(([name, text]) => {
