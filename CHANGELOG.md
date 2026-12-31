@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6"><img src="https://img.shields.io/badge/Release-v2.4.6-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8"><img src="https://img.shields.io/badge/Release-v2.4.8-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.6](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6)（2027-01-01）**
+> **最新正式版：[v2.4.8](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8)（2027-01-01）**
 >
-> **模组设置页 IMEI 复制修复**：修复 LuCI 以 HTTP 访问（非安全上下文）时「当前设备 IMEI」复制按钮只弹提示、实际未写入剪贴板的问题；新增通用 `Mt5700.copyText`（Clipboard API 失败自动降级 `execCommand`），WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 IMEI 写入指令变更。
+> **全量依赖升级与 HTTP 客户端迁移（ureq 3）**：Rust 后端依赖全部升级到最新 —— `ureq 2 → 3.6.1`（全局单例 Agent：连接池 + keep-alive、10s 全局超时，QQ 扫码轮询不再反复 TLS 握手；TLS 走 ring provider，维持纯 Rust 无 C/cmake 约束）、`tokio-tungstenite 0.30`、`aes-gcm 0.11`，`cargo update` 范围升级 64 包；`ubus` / `netlink-sys` 按既有策略保持精确锁定。WS 协议版本 `protocol` 保持 `1`，RPC 接口不变，不涉及模组射频写逻辑变更。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6) · [阅读详细发布说明](docs/release-notes/v2.4.6.md) · [跳转至 v2.4.6 完整变更](#v2-4-6)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8) · [阅读详细发布说明](docs/release-notes/v2.4.8.md) · [跳转至 v2.4.8 完整变更](#v2-4-8)
 
 <a id="recent-overview"></a>
 ## 🧭 版本导航
@@ -30,7 +30,9 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
-| **[v2.4.6](#v2-4-6)** | 2027-01-01 | 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级） | [v2.4.6.md](docs/release-notes/v2.4.6.md) |
+| **[v2.4.8](#v2-4-8)** | 2027-01-01 | 全量依赖升级与 HTTP 客户端迁移（ureq 3 / ring provider） | [v2.4.8.md](docs/release-notes/v2.4.8.md) |
+| **[v2.4.7](#v2-4-7)** | 2026-12-31 | 网络设置页 PC / 移动端排版优化 | [v2.4.7.md](docs/release-notes/v2.4.7.md) |
+| [v2.4.6](#v2-4-6) | 2027-01-01 | 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级） | [v2.4.6.md](docs/release-notes/v2.4.6.md) |
 | **[v2.4.5](#v2-4-5)** | 2026-12-30 | 版本同步与双前端单包云编译产物更新 | [v2.4.5.md](docs/release-notes/v2.4.5.md) |
 | **[v2.4.4](#v2-4-4)** | 2026-12-29 | 极简模式拓扑图标重绘（基站塔形与地球） | [v2.4.4.md](docs/release-notes/v2.4.4.md) |
 | **[v2.4.3](#v2-4-3)** | 2026-12-29 | PC 与移动端 LuCI 界面与交互优化 | [v2.4.3.md](docs/release-notes/v2.4.3.md) |
@@ -72,6 +74,50 @@
 | `🔧 工程` | 基建与测试 | CI/CD 流水线、权限门禁、回归测试套件扩充与版本发布 |
 
 > 近期独立版本正文按上述类型分节，同一要点同时涉及多个类型时归入其主要贡献类型；底部维护约定见 [维护约定与说明](#maintenance)。
+
+---
+
+<a id="v2-4-8"></a>
+## 🔧 v2.4.8 · 全量依赖升级与 HTTP 客户端迁移（正式版）
+
+**发布日期**：2027-01-01 · **源码标签**：[v2.4.8](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.8) · **版本对比**：[v2.4.7...v2.4.8](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.7...v2.4.8) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8) · **手写说明**：[v2.4.8.md](docs/release-notes/v2.4.8.md)
+
+> [!NOTE]
+> v2.4.8 为正式版：Rust 后端依赖全部升级到当前最新版本。`ureq 2 → 3.6.1` 大版本迁移已完成代码适配（新增 `src/http.rs` 全局单例 Agent：连接池 + keep-alive 复用、10s 全局超时、`http_status_as_error(false)` 保留业务错误码读取；TLS 显式 ring provider，维持纯 Rust 无 C/cmake 约束）；`tokio-tungstenite 0.30`、`aes-gcm 0.11`、`cargo update` 范围升级 64 包（tokio 1.55.1 / serde 1.0.230 / rustls 0.23.49 / webpki-roots 1.0.12 等）；`ubus =0.99.0` / `netlink-sys =0.9.0` 保持精确锁定。`clippy -D warnings` 0 告警、`cargo test --locked` 652 通过、CI 6 项全绿。WS 协议版本 `protocol` 保持 `1`，RPC 接口与对外请求语义不变，不涉及模组射频写逻辑变更。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.8.md](docs/release-notes/v2.4.8.md)。
+
+### 🔧 工程与依赖
+
+- **ureq 2 → 3.6.1**（[PR #78](https://github.com/LianXia233/luci-app-mt5700/pull/78)，提交 `88aa1b7`）：新增 `src/http.rs` 全局单例 `ureq::Agent`；`qqpush.rs` / `notify.rs` / `qqbind.rs` / `qqqr.rs` 六处调用点迁移到 v3 API（`.set()` → `.header()`、`send_string` → `send`、`into_string` → `body_mut().read_to_string()`、`Error::Status` → 非 2xx 正常响应统一处理）；`main` 启动安装进程级 ring default provider，与 `tokio-tungstenite` wss 握手共用。
+- **tokio-tungstenite 0.29 → 0.30、aes-gcm 0.10 → 0.11**：`Nonce::from_slice` → `try_from` / `from`（aes-gcm 0.11 hybrid-array 口径）。
+- **cargo update 范围升级 64 包**：tokio 1.53 → 1.55.1（`AsyncFd::new` 弃用按 CI `-D warnings` 显式 allow 并注释，替代 API 为 unsafe register）、serde 1.0.230、serde_json 1.0.158、rustls 0.23.49、webpki-roots 1.0.12、chrono 0.4.46、libc 0.2.192、axum 0.8.9 等。
+- **锁定策略保持**：`ubus =0.99.0` / `netlink-sys =0.9.0` 精确锁定不动（blob 协议依赖，不接受静默升级）；npm `ws` 8.23.4 已是最新。
+- **声明与门禁同步**：`THIRD-PARTY-NOTICES.md`（webpki-roots 1.0.9 → 1.0.12、tungstenite 0.29.x → 0.30.x、aes-gcm 0.10.x → 0.11.x）、`tests/license-metadata-test.js` webpki-roots 门禁。
+- **文档补录**（[PR #79](https://github.com/LianXia233/luci-app-mt5700/pull/79)，提交 `eab4d95`）：按 `AGENTS.md` 更新日志同步约定补 `[未发布]` 条目（Codex PR #78 P1 建议），本版定稿归口为 v2.4.8 正式版小节。
+- **版本一致性同步**（按 `AGENTS.md` 发版约定）：`Makefile` 的 `PKG_VERSION`、`compat.js` 的 `MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `Cargo.lock` 统一升至 `2.4.8`；文档徽标与下载入口同步（README、docs 站、banner）。
+
+---
+
+<a id="v2-4-7"></a>
+## 🛠️ v2.4.7 · 网络设置页 PC / 移动端排版优化（正式版）
+
+**发布日期**：2026-12-31 · **源码标签**：[v2.4.7](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.7) · **版本对比**：[v2.4.6...v2.4.7](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.6...v2.4.7) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.7) · **手写说明**：[v2.4.7.md](docs/release-notes/v2.4.7.md)
+
+> [!NOTE]
+> v2.4.7 为正式版：网络设置页 UI 与排版优化（PC / 移动端同步，含二级菜单与下拉列表），另含测试依赖 `ws` 的安全升级。WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 AT/RPC 语义变更（锁频测试契约全部保持）。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.7.md](docs/release-notes/v2.4.7.md)。
+
+### 🎨 界面与交互
+
+- **网络设置页排版优化**（[PR #76](https://github.com/LianXia233/luci-app-mt5700/pull/76)，提交 `e5ef2eb` / `4ce1cb3` / `5a36929`）：「扫描邻区 + 自动刷新」移入邻区扫描卡片头部、「刷新锁频」紧贴锁频编辑器；锁频类型 + 移动性限制 PC 双列并排（`.mt5700-lock-inline`）；移动端锁频行两列网格、删除键独占整行、控件统一 44px 触控高度；二级菜单桌面页签胶囊悬浮/激活态、移动浮层条目 44px 触控高度；5G 选项改 `Mt5700.optRow` 键值行排版（共享组件）。
+- **Codex P2 修复**（提交 `82f8978`）：`.mt5700-card-extra-actions` 嵌套容器 flex 化，修复移动端扫描按钮 `flex:1` 失效、控件纵向堆叠。
+
+### 🔧 工程与依赖
+
+- **测试依赖安全升级**（[PR #77](https://github.com/LianXia233/luci-app-mt5700/pull/77)）：`tests/mock-modem` 的 `ws` 8.23.2 → 8.23.4（修复 GHSA-8862-65x6-997w、GHSA-25qv-j4h4-x525 两个远程 DoS），`THIRD-PARTY-NOTICES.md` 同步。
+- **版本一致性同步**：`MT5700_CSS_VERSION` 递增至 2.46.20，`PKG_VERSION` / `MT5700_UI_VERSION` / Cargo 统一升至 `2.4.7`；`tests/ui-review-responsive-test.js` 新增 6 条回归项，全套 40 个测试通过。
 
 ---
 

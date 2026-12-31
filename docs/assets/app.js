@@ -30,7 +30,7 @@
     '“薄荷正在守护您的 5G 链路哦，当前 RSRP -85 dBm，网络超顺畅~”',
     '“检测到 5G n78 100MHz 载波已就绪，下行 256QAM 已激活！”',
     '“7 通道芯片综合均温 51.9℃，全部处于健康安全区~”',
-    '“v2.4.6 修复定版：模组设置页 IMEI 复制在 HTTP 非安全上下文亦可正常写入剪贴板！”',
+    '“v2.4.8 依赖全量升级：后端 HTTP 迁移 ureq 3，扫码轮询连接池复用更省时省流啦！”',
     '“AT 调试终端已升级为 9 条高频只读 + 46 条分组手册指令库啦~”',
     '“支持 QQ 机器人扫码一键绑定，断网/短信告警直达手机！”'
   ];
@@ -778,7 +778,7 @@
   }
 
   function buildReleaseExtras(data) {
-    var tag = String(data.tag_name || 'v2.4.6');
+    var tag = String(data.tag_name || 'v2.4.8');
     var assets = Array.isArray(data.assets) ? data.assets : [];
     document.querySelectorAll('.rel-card[data-arch]').forEach(function (card) {
       var arch = card.getAttribute('data-arch');
@@ -821,8 +821,8 @@
     });
 
     var tagEl = $('latestReleaseTag');
-    var tag = tagEl ? tagEl.textContent.trim() : 'v2.4.6';
-    if (!/^v\d+\.\d+\.\d+$/.test(tag)) tag = 'v2.4.6';
+    var tag = tagEl ? tagEl.textContent.trim() : 'v2.4.8';
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) tag = 'v2.4.8';
     var statusEl = $('releaseAssetsStatus');
 
     try {
