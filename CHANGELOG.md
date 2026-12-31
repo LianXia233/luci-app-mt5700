@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5"><img src="https://img.shields.io/badge/Release-v2.4.5-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6"><img src="https://img.shields.io/badge/Release-v2.4.6-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.5](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5)（2026-12-30）**
+> **最新正式版：[v2.4.6](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6)（2027-01-01）**
 >
-> **版本同步与云编译产物更新**：统一提升包版本、前端 UI 版本戳与 Rust crate 版本至 `2.4.5`，推送 `v2.4.5` 附注标签触发 stable 云编译产出标准 + Deck 双前端单包（`apk` / `ipk`）；WS 协议版本 `protocol` 保持 `1`，无功能与行为改动。
+> **模组设置页 IMEI 复制修复**：修复 LuCI 以 HTTP 访问（非安全上下文）时「当前设备 IMEI」复制按钮只弹提示、实际未写入剪贴板的问题；新增通用 `Mt5700.copyText`（Clipboard API 失败自动降级 `execCommand`），WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 IMEI 写入指令变更。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.5) · [阅读详细发布说明](docs/release-notes/v2.4.5.md) · [跳转至 v2.4.5 完整变更](#v2-4-5)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6) · [阅读详细发布说明](docs/release-notes/v2.4.6.md) · [跳转至 v2.4.6 完整变更](#v2-4-6)
 
 <a id="recent-overview"></a>
 ## 🧭 版本导航
@@ -30,6 +30,7 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
+| **[v2.4.6](#v2-4-6)** | 2027-01-01 | 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级） | [v2.4.6.md](docs/release-notes/v2.4.6.md) |
 | **[v2.4.5](#v2-4-5)** | 2026-12-30 | 版本同步与双前端单包云编译产物更新 | [v2.4.5.md](docs/release-notes/v2.4.5.md) |
 | **[v2.4.4](#v2-4-4)** | 2026-12-29 | 极简模式拓扑图标重绘（基站塔形与地球） | [v2.4.4.md](docs/release-notes/v2.4.4.md) |
 | **[v2.4.3](#v2-4-3)** | 2026-12-29 | PC 与移动端 LuCI 界面与交互优化 | [v2.4.3.md](docs/release-notes/v2.4.3.md) |
@@ -74,11 +75,21 @@
 
 ---
 
-<a id="imei-copy-http-fix"></a>
-## [未发布] 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级）
+<a id="v2-4-6"></a>
+## 🛠️ v2.4.6 · 模组设置页 IMEI 复制修复（正式版）
 
-- **问题定位**：模组设置页「设备标识（IMEI）」卡片「当前设备 IMEI」复制按钮仅调用 `navigator.clipboard.writeText`；LuCI 以 `http://<局域网 IP>` 访问时属非安全上下文，该 API 为 `undefined`，代码落入提示分支、实际未写入剪贴板；且 Promise 无 `catch`，部分浏览器在 HTTP 下暴露 Clipboard API 但以 NotAllowedError 拒绝时静默失败。
-- **修复方式**：`mt5700.js` 新增通用 `Mt5700.copyText(text, onOk, onManual)`（安全上下文走 Clipboard API，失败或不可用时降级临时 textarea + `document.execCommand('copy')`，两者皆失败回调 `onManual` 由视图提示手动复制）；`modem_settings.js` 复制按钮改用该统一入口。`config-connection.js` 既有的 WebSocket 认证密钥复制降级逻辑保持不变。
+**发布日期**：2027-01-01 · **源码标签**：[v2.4.6](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.6) · **版本对比**：[v2.4.5...v2.4.6](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.5...v2.4.6) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.6) · **手写说明**：[v2.4.6.md](docs/release-notes/v2.4.6.md)
+
+> [!NOTE]
+> v2.4.6 为正式版：修复 LuCI 以 `http://<局域网 IP>` 访问（非安全上下文）时模组设置页「当前设备 IMEI」复制按钮无法复制到剪贴板的问题。WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑或 IMEI 写入指令（AT^PHYNUM）变更。
+>
+> 详细手写发版说明见 [docs/release-notes/v2.4.6.md](docs/release-notes/v2.4.6.md)。
+
+### 🛠️ 界面与交互修复
+
+- **IMEI 复制在 HTTP 非安全上下文失败**（修复提交 `a5c9231`）：原实现仅调用 `navigator.clipboard.writeText` 且无 `catch`——非安全上下文下该 API 为 `undefined` 落入提示分支、实际未写入剪贴板；部分浏览器拒绝授权时静默失败。
+- **通用复制工具 `Mt5700.copyText`**：`mt5700.js` 新增 Clipboard API → 临时 textarea + `document.execCommand('copy')` 降级 → `onManual` 手动复制兜底的三级路径，供各视图复制入口统一复用；`modem_settings.js` 复制按钮接入，`config-connection.js` 既有降级逻辑保持不变。
+- **版本一致性同步**（按 `AGENTS.md` 发版约定）：`Makefile` 的 `PKG_VERSION`、`compat.js` 的 `MT5700_UI_VERSION`、`src/rust/Cargo.toml` 与 `src/rust/Cargo.lock` 统一升至 `2.4.6`，`tests/usage-source-test.js` 断言同步；新增 `docs/release-notes/v2.4.6.md`，同步 `CHANGELOG.md` 徽标/提示/版本导航、`README.md` 版本徽标与发布说明链接、`docs/images/readme-banner.svg` 版本字样、`docs/index.html` 版本徽标与 12 处下载链接、`docs/assets/app.js` 轮播与默认版本戳。
 
 ---
 
