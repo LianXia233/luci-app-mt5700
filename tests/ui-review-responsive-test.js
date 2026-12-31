@@ -89,7 +89,7 @@ check('配置分组标题有强调边、嵌套 cfg-box 有独立层次',
 	/\.mt5700-cfg-title\{[^}]*border-left:3px solid/.test(commonJs)
 	&& /\.mt5700-cfg-box \.mt5700-cfg-box\{/.test(commonJs)
 	&& /html\.at-dark \.mt5700-cfg-title/.test(commonJs));
-check('MT5700_CSS_VERSION 已递增到 2.46.19', /var MT5700_CSS_VERSION = '2\.46\.19';/.test(mtJs));
+check('MT5700_CSS_VERSION 已递增到 2.46.20', /var MT5700_CSS_VERSION = '2\.46\.20';/.test(mtJs));
 check('极简手机顶栏一体收口：外层白底圆角条 + 透明触发器 + 同中心线滑杆按钮',
 	mtCss.indexOf('html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs') > 0
 	&& /body\.at-tabmenu-mobile #mt-uimode-settings \.mt-uimode-fab\[aria-expanded="true"\][\s\S]{0,260}rgba\(124, 58, 237, 0\.12\)/.test(mtCss));
@@ -124,6 +124,9 @@ check('移动端下拉 44px 触控高度',
 	/select\.mt5700-select\s*\{\s*height:\s*44px !important;\s*min-height:\s*44px !important;/.test(mtCss));
 check('移动页签浮层条目 44px 触控高度',
 	/body\.at-tabmenu-mobile \.at-tabmenu-panel-item\s*\{\s*min-height:\s*44px;/.test(mtCss));
+check('卡片头部内层操作容器 flex 化（Codex P2 修复）',
+	/\.mt5700-card-extra-actions\s*\{[\s\S]*?display:\s*flex/.test(mtCss)
+	&& /@media \(max-width:\s*768px\)[\s\S]*?\.mt5700-card-extra-actions \.mt5700-btn\s*\{\s*flex:\s*1 1 auto;\s*min-height:\s*44px;/.test(mtCss));
 check('5G 选项改键值行排版（optRow，无原始值行）',
 	/Mt5700\.optRow/.test(netJs) && /mt5700-opt-row/.test(mtJs) && /\.mt5700-opt-row\s*\{[\s\S]*?justify-content:\s*space-between/.test(mtCss)
 	&& netJs.indexOf("rawValue('AT^C5GOPTION'") < 0);

@@ -7946,3 +7946,19 @@ body.at-tabmenu-mobile .at-tabmenu-panel-item { min-height: 44px; }
 }.mt5700-opt-list > .mt5700-raw-row {
   margin-top: 2px;
 }
+
+/* ---------- 卡片头部操作区：内层容器 flex 化（v2.46.20，Codex P2） ----------
+ * Mt5700.card 会把 extra 节点再包一层 .mt5700-card-extra，而视图里嵌套的
+ * .mt5700-card-extra-actions 默认 display:block：扫描按钮与自动刷新控件
+ * 不参与弹性布局，移动端 flex:1 失效、控件改为纵向堆叠。
+ * 这里让内层容器自身成为 flex 容器，按钮与自动刷新 chip 同行分布，
+ * 移动端按钮拉伸共享整行、保持 44px 触控高度。 */
+.mt5700-card-extra-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}@media (max-width: 768px) {
+  .mt5700-card-extra-actions { width: 100%; }
+  .mt5700-card-extra-actions .mt5700-btn { flex: 1 1 auto; min-height: 44px; }
+}
