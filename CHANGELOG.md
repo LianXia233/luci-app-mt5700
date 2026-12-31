@@ -93,6 +93,17 @@
 
 ---
 
+<a id="deps-upgrade-2027-01"></a>
+## [未发布] 全量依赖升级与 HTTP 客户端迁移（ureq 3，不涉及安装包版本）
+
+- **作用范围**：仅 Rust 后端依赖与运行时 HTTP 实现（`src/rust/Cargo.toml`、`Cargo.lock`，新增 `src/http.rs`，`qqpush.rs` / `notify.rs` / `qqbind.rs` / `qqqr.rs` / `main.rs` / `serial_linux.rs`），不提升包版本、不改 LuCI 视图与打包产物。
+- **运行时 HTTP 行为变更**（PR #78）：后端同步 HTTP 统一经全局单例 `ureq::Agent`（`src/http.rs`）发起 —— 连接池 + keep-alive 连接复用（QQ 扫码绑定 2s 轮询不再每次反复 TLS 握手）、全局 10s 超时（等价原每请求 `.timeout(10s)`）、`http_status_as_error(false)` 让非 2xx 以正常响应返回，保留读取 QQ / 企业微信业务错误码（如 304xxx）与 URL 脱敏逻辑。
+- **依赖大版本迁移**：`ureq 2 → 3.6.1`（`rustls-no-provider` + `rustls-webpki-roots` + 显式 ring provider，避免 aws-lc-rs 的 C/cmake 构建依赖；`main` 启动时安装进程级 default provider，`tokio-tungstenite` 的 wss 握手共用）、`tokio-tungstenite 0.29 → 0.30`、`aes-gcm 0.10 → 0.11`（`Nonce::from_slice` → `try_from` / `from`）；`cargo update` 范围升级 64 包（tokio 1.55.1 / serde 1.0.230 / serde_json 1.0.158 / rustls 0.23.49 / webpki-roots 1.0.12 / chrono 0.4.46 / libc 0.2.192 等）。`tokio 1.55` 弃用 `AsyncFd::new`：替代 API 为 unsafe register，`serial_linux.rs` 显式 allow 并注释原因。`ubus =0.99.0` / `netlink-sys =0.9.0` 按既有策略保持精确锁定；npm `ws` 8.23.4 已是最新，无变化。
+- **声明与门禁同步**：`THIRD-PARTY-NOTICES.md` 同步 webpki-roots `1.0.9 → 1.0.12`、tungstenite `0.29.x → 0.30.x`、aes-gcm `0.10.x → 0.11.x`；`tests/license-metadata-test.js` webpki-roots 门禁同步。
+- **验证**：`cargo clippy --all-targets -- -D warnings` 0 告警、`cargo test --locked` 652 通过（1 个 `atomic_write_preserves_target_on_permission_error` 失败为 root 环境性既有问题，CI 非 root 全绿）、Node 测试 40/40、CI 6 项全绿（含 cargo-deny 许可证审计）。
+
+---
+
 <a id="pages-portal-refresh"></a>
 ## [未发布] 文档站门户视觉与移动端重构（不涉及安装包版本）
 
