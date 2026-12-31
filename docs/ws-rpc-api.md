@@ -66,7 +66,7 @@
 ```text
 ws://127.0.0.1:6767/ws                       # 默认本机、未设 websocket_auth_key
 ws://127.0.0.1:6767/ws?token=<auth_key>      # 本机、查询参数带令牌（需 URL 编码）
-ws://192.168.88.1:6767/ws                    # scope=lan，需防火墙放行且强烈建议带令牌
+ws://<设备IP>:6767/ws                    # scope=lan，需防火墙放行且强烈建议带令牌
 ws://127.0.0.1:6767/ws?push=0                 # 纯 RPC 模式：不主动发 SNAPSHOT/DELTA，可随时用 subscribe 开启
 ```
 
