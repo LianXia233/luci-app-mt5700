@@ -7845,3 +7845,120 @@ html[data-ui-mode="minimal"] body .mt-net-flow .mt-net-node-icon.tower .mt-tower
   }
   .mt-net-link { margin-top: 19.5px !important; }
 }
+
+/* ==========================================================================
+   SETTINGS-PAGE v2.46.18 —— 网络设置页排版优化（PC / 移动端同步）
+   1) 锁频类型 + 移动性限制 PC 双列并排，窄屏回落单列；
+   2) 锁频行（频段/频点/SCS/PCI/删除）移动端改两列网格，删除键独占整行，
+      控件统一 44px 触控高度，不再出现悬空换行与挤压；
+   3) PC 端锁频行下拉参与弹性布局，宽度随卡片伸缩不留死白；
+   4) 邻区扫描操作按钮收进卡片头部（card-extra），头部允许换行不挤压标题；
+   5) 二级菜单：桌面页签胶囊悬浮/激活态，移动浮层条目 44px 触控高度；
+   6) 移动端下拉统一 44px 高度（触控下限），与 16px 防聚焦缩放规则互补。
+   ========================================================================== */
+
+/* ---------- 锁频编辑器头部：类型 + 移动性双列 ---------- */
+.mt5700-lock-inline {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}.mt5700-lock-inline > .mt5700-form-group {
+  min-width: 0;
+  margin-bottom: 10px !important;
+}.mt5700-lock-inline .mt5700-select { width: 100%; }@media (max-width: 640px) {
+  .mt5700-lock-inline { grid-template-columns: 1fr; gap: 0; }
+}
+
+/* ---------- 卡片头部操作区（邻区扫描按钮就位） ---------- */
+.mt5700-card-header { flex-wrap: wrap; row-gap: 8px; }.mt5700-card-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}.mt5700-card-extra .mt5700-btn { margin-top: 0 !important; }@media (max-width: 768px) {
+  .mt5700-card-extra { width: 100%; }
+  .mt5700-card-extra .mt5700-btn { flex: 1 1 auto; min-height: 44px; }
+}
+
+/* ---------- PC：锁频行控件弹性收纳 ---------- */
+.mt5700-lock-item > .mt5700-select { flex: 1 1 128px; min-width: 112px; width: auto; }.mt5700-lock-item > .mt5700-btn { flex: 0 0 auto; }
+
+/* ---------- 移动端：锁频行两列网格 + 44px 触控 ---------- */
+@media (max-width: 768px) {
+  .mt5700-lock-item {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px;
+  }.mt5700-lock-item > .mt5700-input,
+  .mt5700-lock-item > .mt5700-select {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    flex: none;
+  }.mt5700-lock-item > .mt5700-btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+    flex: none;
+  }
+  /* 下拉触控高度下限（覆盖全局 select.mt5700-select 的 40px 固定高） */
+  select.mt5700-select { height: 44px !important; min-height: 44px !important; }
+}
+
+/* ---------- 二级菜单：桌面页签胶囊悬浮 / 激活态 ---------- */
+#tabmenu ul.tabs li a {
+  border-radius: 999px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}#tabmenu ul.tabs li a:hover { background: var(--mt5700-accent-pale); }#tabmenu ul.tabs li.active a,
+#tabmenu ul.tabs li.cbi-tab a { background: var(--mt5700-accent-pale); font-weight: 600; }
+/* 移动浮层条目触控高度 */
+body.at-tabmenu-mobile .at-tabmenu-panel-item { min-height: 44px; }
+
+/* ---------- 5G 选项：键值行排版（v2.46.19） ----------
+ * 长中文语义值（如「允许 LTE 与 NR 接入 5GC（模组暂不支持）」）在大字号
+ * metric 卡里会被撑成视觉主角且换行破碎；改为标签左 / 值右的紧凑键值行，
+ * 底部以 .mt5700-raw-row 附原始 AT 返回值，移动端同样整行收纳。 */
+.mt5700-opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}.mt5700-opt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.05);
+}.mt5700-opt-label {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  color: var(--mt5700-text-secondary);
+}.mt5700-opt-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mt5700-text);
+  overflow-wrap: anywhere;
+}.mt5700-opt-list > .mt5700-raw-row {
+  margin-top: 2px;
+}
+
+/* ---------- 卡片头部操作区：内层容器 flex 化（v2.46.20，Codex P2） ----------
+ * Mt5700.card 会把 extra 节点再包一层 .mt5700-card-extra，而视图里嵌套的
+ * .mt5700-card-extra-actions 默认 display:block：扫描按钮与自动刷新控件
+ * 不参与弹性布局，移动端 flex:1 失效、控件改为纵向堆叠。
+ * 这里让内层容器自身成为 flex 容器，按钮与自动刷新 chip 同行分布，
+ * 移动端按钮拉伸共享整行、保持 44px 触控高度。 */
+.mt5700-card-extra-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}@media (max-width: 768px) {
+  .mt5700-card-extra-actions { width: 100%; }
+  .mt5700-card-extra-actions .mt5700-btn { flex: 1 1 auto; min-height: 44px; }
+}

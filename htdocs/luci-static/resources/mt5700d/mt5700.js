@@ -21,7 +21,7 @@
 // 2.46.14 → 2.46.15：极简模式观感与切换面板精修（FAB 高对比滑杆图标、双卡片模式选项、极简卡片层级与桌面激活页签覆盖）。
 // uhttpd 对静态资源恒给 Last-Modified: 1970，样式表失效只能靠这个版本戳，
 // 不递增的话老用户升级后仍是「代码已改、界面未变」。
-var MT5700_CSS_VERSION = '2.46.17';
+var MT5700_CSS_VERSION = '2.46.20';
 // 全局视觉修订层：弹窗文字可见性 + 后端未就绪提示条。
 // 这两项是**插件级组件**，不属于某个页面；本模块被 12 个视图全部 require，
 // 因此在这里注入即可一次覆盖所有页面（含只依赖 mt5700 的服务配置页）。
@@ -1334,6 +1334,20 @@ var Mt5700 = (function () {
 		var val = E('code', { 'class': 'mt5700-raw-value' }, (value === '' || value == null) ? '—' : String(value));
 		row.appendChild(val);
 		row.setValue = function (v) { val.textContent = (v === '' || v == null) ? '—' : String(v); };
+		return row;
+	};
+
+	/*
+	 * 选项键值行
+	 *
+	 * 用途：展示「长中文说明」的查询结果（如 5G 选项的三个制式语义值）。
+	 * 与 metric 的区别：metric 是大数字大字号卡片，长句会被撑成视觉主角；
+	 * 这里标签固定在左、语义值右对齐换行，行高可控，移动端同样紧凑。
+	 */
+	api.optRow = function (label, value) {
+		var row = E('div', { 'class': 'mt5700-opt-row' });
+		row.appendChild(E('span', { 'class': 'mt5700-opt-label' }, trText(label)));
+		row.appendChild(E('span', { 'class': 'mt5700-opt-value' }, (value == null || value === '') ? '—' : trText(String(value))));
 		return row;
 	};
 

@@ -89,7 +89,7 @@ check('配置分组标题有强调边、嵌套 cfg-box 有独立层次',
 	/\.mt5700-cfg-title\{[^}]*border-left:3px solid/.test(commonJs)
 	&& /\.mt5700-cfg-box \.mt5700-cfg-box\{/.test(commonJs)
 	&& /html\.at-dark \.mt5700-cfg-title/.test(commonJs));
-check('MT5700_CSS_VERSION 已递增到 2.46.17', /var MT5700_CSS_VERSION = '2\.46\.17';/.test(mtJs));
+check('MT5700_CSS_VERSION 已递增到 2.46.20', /var MT5700_CSS_VERSION = '2\.46\.20';/.test(mtJs));
 check('极简手机顶栏一体收口：外层白底圆角条 + 透明触发器 + 同中心线滑杆按钮',
 	mtCss.indexOf('html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs') > 0
 	&& /body\.at-tabmenu-mobile #mt-uimode-settings \.mt-uimode-fab\[aria-expanded="true"\][\s\S]{0,260}rgba\(124, 58, 237, 0\.12\)/.test(mtCss));
@@ -109,6 +109,27 @@ check('设置面板双卡片选项含标题与副标题',
 	&& /#mt-uimode-panel \.mt-uimode-switch \{[\s\S]{0,120}grid-template-columns: repeat\(2/.test(mtCss));
 check('极简模式覆盖 Vantage 桌面激活页签 aria-current 样式',
 	/html\[data-ui-mode="minimal"\] body nav#vt-tabs \.vt-pagetabs > a\.vt-tab\[aria-current\][\s\S]{0,220}color: #5b21b6 !important/.test(mtCss));
+
+/* ---------- 6) 网络设置页排版收口（v2.46.18） ---------- */
+const netJs = read(path.join(viewDir, 'network_settings.js'));
+check('邻区扫描操作按钮收进卡片头部（card extra）',
+	/Mt5700\.card\('邻区扫描'[\s\S]{0,80},\s*neighActions\)/.test(netJs));
+check('页面底部不再有整行操作条（autoRow 已移除）',
+	netJs.indexOf('autoRow') < 0 && netJs.indexOf("Mt5700.panelActions(scanBtn)") < 0);
+check('锁频类型 + 移动性限制双列容器（PC 并排 / 窄屏单列）',
+	/mt5700-lock-inline/.test(netJs) && /\.mt5700-lock-inline\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/.test(mtCss));
+check('移动端锁频行两列网格且删除键独占整行',
+	/@media \(max-width:\s*768px\)[\s\S]*?\.mt5700-lock-item\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)[\s\S]*?\.mt5700-lock-item > \.mt5700-btn\s*\{[\s\S]*?grid-column:\s*1 \/ -1/.test(mtCss));
+check('移动端下拉 44px 触控高度',
+	/select\.mt5700-select\s*\{\s*height:\s*44px !important;\s*min-height:\s*44px !important;/.test(mtCss));
+check('移动页签浮层条目 44px 触控高度',
+	/body\.at-tabmenu-mobile \.at-tabmenu-panel-item\s*\{\s*min-height:\s*44px;/.test(mtCss));
+check('卡片头部内层操作容器 flex 化（Codex P2 修复）',
+	/\.mt5700-card-extra-actions\s*\{[\s\S]*?display:\s*flex/.test(mtCss)
+	&& /@media \(max-width:\s*768px\)[\s\S]*?\.mt5700-card-extra-actions \.mt5700-btn\s*\{\s*flex:\s*1 1 auto;\s*min-height:\s*44px;/.test(mtCss));
+check('5G 选项改键值行排版（optRow，无原始值行）',
+	/Mt5700\.optRow/.test(netJs) && /mt5700-opt-row/.test(mtJs) && /\.mt5700-opt-row\s*\{[\s\S]*?justify-content:\s*space-between/.test(mtCss)
+	&& netJs.indexOf("rawValue('AT^C5GOPTION'") < 0);
 
 [['mt5700.css', mtCss], ['global.css', globalCss], ['mt5700.js', mtJs], ['ui.js', uiJs],
  ['config-common.js', commonJs], ['config-drawer.js', drawerJs]].forEach(([name, text]) => {
