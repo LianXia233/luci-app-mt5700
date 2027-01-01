@@ -6,37 +6,33 @@
 
 # mt5700d · MT5700M 5G 模组管理
 
-**<img src="docs/images/mascot.png" alt="" width="30" height="30" align="absmiddle" style="border-radius:50%;margin-right:6px;" /> 适用于 OpenWrt / ImmortalWrt 平台的 MT5700M 5G 模组全功能控制中心与常驻守护套件**
+**<img src="docs/images/mascot.png" alt="" width="30" height="30" align="absmiddle" style="border-radius:50%;margin-right:6px;" /> 适用于 OpenWrt / ImmortalWrt 的 MT5700M 5G 模组控制中心与 Rust/Tokio 常驻守护**
 
 [![Version](https://img.shields.io/badge/Version-v2.4.9-3b82f6?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md) [![OpenWrt CI](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/build-openwrt.yml?event=push&label=Build%20OpenWrt&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/build-openwrt.yml) [![Static Checks](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-mt5700/checks.yml?branch=main&label=Checks&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-mt5700/actions/workflows/checks.yml) [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
-[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.x-00C49F?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/) [![ImmortalWrt](https://img.shields.io/badge/ImmortalWrt-Compatible-f97316?style=flat-square)](https://immortalwrt.org/) [![Backend](https://img.shields.io/badge/Backend-Rust%20%7C%20Tokio-DEA584?style=flat-square&logo=rust&logoColor=white)](src/rust/) [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8b5cf6?style=flat-square)](https://github.com/LianXia233/luci-app-mt5700/releases)
+[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.12-00C49F?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/) [![ImmortalWrt](https://img.shields.io/badge/ImmortalWrt-Compatible-f97316?style=flat-square)](https://immortalwrt.org/) [![Backend](https://img.shields.io/badge/Backend-Rust%20%7C%20Tokio-DEA584?style=flat-square&logo=rust&logoColor=white)](src/rust/) [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8b5cf6?style=flat-square)](https://github.com/LianXia233/luci-app-mt5700/releases)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9?style=flat-square&logo=googlechrome&logoColor=white)](https://lianxia233.github.io/luci-app-mt5700/) [![GitHub Stars](https://img.shields.io/github/stars/LianXia233/luci-app-mt5700?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700/stargazers) [![主仓库](https://img.shields.io/badge/主仓库-GitHub-181717?style=flat-square&logo=github)](https://github.com/LianXia233/luci-app-mt5700) [![镜像仓库](https://img.shields.io/badge/镜像仓库-CNB-2F54EB?style=flat-square)](https://cnb.cool/LianXia233/luci-app-mt5700)
 
 <p align="center">
-  <b>📦 单包融合交付</b>：集成 12 个原生 LuCI 现代化管理页面与高性能常驻后端 <code>/usr/bin/mt5700d</code><br>
-  同一 Release 提供 <b>标准前端</b> 与 <b>Deck 前端</b> 两个自带同一后端的单包（二选一安装）<br>
-  涵盖全自动 NDIS 拨号对账 · 真实射频打分看板 · 全网扫频 · 智能锁频 · 聊天式短信中心 · 交互式 AT 终端
+  <b>📦 单包融合交付</b>：12 个 LuCI 管理页面 + 常驻后端 <code>/usr/bin/mt5700d</code>（单包自带后端与前端）<br>
+  同一 Release 提供 <b>标准前端</b> 与 <b>Deck 前端</b>（二选一），均同时编译发布 <code>.apk</code>（OpenWrt 25.12）与 <code>.ipk</code>（OpenWrt 24.10）<br>
+  自动拨号双判决对账 · 射频信号与 SSB 波束看板 · 全网扫频 · 锁频编排 · 聊天式短信 · AT 终端
 </p>
 
-[核心特性](#overview) · [界面预览](#screenshots) · [快速安装](#install) · [系统拓扑](#architecture) · [功能矩阵](#features) · [数据口径](#metrics) · [消息推送](#notify) · [UCI 配置](#uci) · [兼容性](#compat) · [测试门禁](#tests) · [FAQ](#faq) · [开源许可](#license-section)
+[核心特性](#overview) · [界面预览](#screenshots) · [快速安装](#install) · [系统架构](#architecture) · [功能矩阵](#features) · [数据口径](#metrics) · [消息推送](#notify) · [UCI 配置](#uci) · [兼容性](#compat) · [测试门禁](#tests) · [FAQ](#faq) · [开源许可](#license-section)
 
 </div>
 
 ---
 
 > [!NOTE]
-> **📌 仓库定位**
->
-> - **GitHub 是主仓库**：[LianXia233/luci-app-mt5700](https://github.com/LianXia233/luci-app-mt5700) —— 源码、Issue 追踪、Release 发布均以此为准；
-> - **CNB 是镜像仓库**：[cnb.cool/LianXia233/luci-app-mt5700](https://cnb.cool/LianXia233/luci-app-mt5700) —— 内容与主仓库保持同步，方便国内网络高速访问与固件包下载；
-> - **提 Issue / 提建议请优先使用 GitHub**（[Issues](https://github.com/LianXia233/luci-app-mt5700/issues)）。
+> **📌 仓库与镜像**
+> - **主仓库（GitHub）**：[LianXia233/luci-app-mt5700](https://github.com/LianXia233/luci-app-mt5700) —— 源码、Issue 与 Release 以此为准；**提 Issue / 反馈请优先使用 [GitHub Issues](https://github.com/LianXia233/luci-app-mt5700/issues)**。
+> - **镜像仓库（CNB）**：[cnb.cool/LianXia233/luci-app-mt5700](https://cnb.cool/LianXia233/luci-app-mt5700) —— 方便国内网络访问与下载安装包。
+> - **在线交互预览站**：[lianxia233.github.io/luci-app-mt5700](https://lianxia233.github.io/luci-app-mt5700/) —— 免安装体验界面与演示数据。
 
 > [!WARNING]
-> **⚠️ 独占运行与兼容性说明**
->
-> 本插件是 MT5700M 专用拨号与管控插件，后端基于 Rust 独占持有模组 TTY 串口并直接调度 AT 事务。**本插件严禁与 QModem 等同样直接占用模组串口的插件同时运行**，否则会导致多进程争抢串口、AT 指令串流乱序、超时断线及拨号异常。
->
-> **使用本插件即可独立完成接口创建、自动拨号、防火墙登记与掉线自愈**，无需安装或运行 QModem。安装本插件前请务必停用或卸载其他串口占用插件。
+> **⚠️ 独占串口：严禁与 QModem 等插件同时运行**
+> 本插件后端（Rust/Tokio）独占持有模组 AT 串口并调度全部 AT 事务，可独立完成接口创建、自动拨号、防火墙登记与掉线自愈，**无需 QModem**。若与其他串口管理插件并行运行，会争抢串口导致指令乱序、应答错配和拨号卡死。安装前请停用或卸载占用同一模组串口的插件。
 
 ---
 
@@ -44,28 +40,29 @@
 
 ## 🌟 核心特性
 
-| 特性维度 | 说明 |
+| 特性 | 说明 |
 |:---|:---|
-| ⚡ **高性能异步常驻引擎** | 基于 **Rust + Tokio** 异步非阻塞事件驱动，常驻内存以 MB 量级计（随固件、配置与运行负载变化；不依赖任何第三方运行时），AT 事务通过异步互斥 + 优先级队列串行调度，杜绝多进程抢占 TTY 引起的数据截断与指令挂死。 |
-| 🎯 **真实数据可信原则** | 严守四大铁律：**取不到如实说、缺口不连线、不估算速率、全链路可核对**。严格对照 3GPP 规范解析物理层射频指标，绝不注水或绘制伪造的平滑曲线。 |
-| 🎛️ **12 大原生管理控制台** | 无缝融入 LuCI 原生路由菜单，覆盖网络状态仪表盘、APN 接入点、载波聚合、邻区扫频、定时锁频、模组升级、AT 终端等全生命周期功能。 |
-| 💬 **现代聊天式短信中心** | 完整 PDU / Text 短信收发与长短信自动合并分段，呈现**双向 IM 聊天时间轴**；支持本地 ChaCha20 加密归档，模组闪存与路由存储无缝融合成单条时间轴。 |
-| 🌐 **全自动拨号与全链路自愈** | USB NDIS / 转网口模式切换，承载网络链路状态守护与自动对账；缺失接口与防火墙 NAT 区域自动补齐，具备指数退避重拨与开机自启自愈。 |
-| 🔔 **多通道多格式告警推送** | 支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**，具备富文本 Markdown 表格卡片、内嵌跳转键盘与底部菜单，内置信号突变与定时巡检防刷屏节流保护。 |
-| 🔌 **外部 WebSocket RPC（可选）** | 独立于 LuCI 内部 ubus 通道的外部接入服务（默认关闭）：配置页一键启用，默认仅监听 `127.0.0.1:6767`（可切换本机 / 局域网与自定义端口），提供 `axum` + 明文 WebSocket + 二进制状态同步帧（`Snapshot` / `Delta` / `rev`）与统一 RPC 方法分发；详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。 |
+| 🦀 **Rust / Tokio 常驻守护** | 单实例运行，常规负载实机 VmRSS 仅数 MB 级；后端在 ubus 注册对象 `mt5700d`，LuCI 内部 RPC 经 `rpcd` ucode 走进程内 ubus 直调（不 fork `nc`、不写临时文件、不监听本地业务 TCP）。 |
+| 🎯 **真实数据，拒绝注水** | 四大取数铁律：**取不到如实显示「—」、趋势缺口断线不连假点、速率按计数器增量差分、全链路命令与节点可核对**。 |
+| 🎛️ **12 个原生管理页面** | 无缝挂载于 LuCI 菜单（标准前端 `移动网络 → 5G 模组管理`；Deck 前端为独立 `MT5700 控制台` 菜单），覆盖射频、链路、锁频、短信与系统运维。 |
+| 📱 **PC 与移动端双端体验** | 纯 CSS 响应式布局 + 原生深色模式自适应；12 页签在窄屏折叠为药丸菜单；Toast 通知与顶部提示条为脱离文档流的毛玻璃卡片堆栈（去重、限高、零布局位移）。 |
+| 🛫 **飞行模式与无模组识别** | 查询射频前先以 5s 预算预探 `AT+CFUN?`，飞行模式跳过批量射频查询、秒级出占位界面；无模组时后端快速返回离线，不拖死 LuCI 页面。 |
+| 🌐 **自动拨号与接口自愈** | 先回读 `AT^SETAUTODIAL?` 再按需下发并复核，联合 `^NDISSTATQRY?` 与 `+CGACT?` 双判决；缺失承载接口与防火墙区域自动补齐（可用 `manage_interface` 关闭改纯手动）。 |
+| 💬 **聊天式短信与本地加密归档** | 支持 PDU / Text 收发与长短信合并分片，IM 时间轴展示；已发记录本地 ChaCha20 加密归档（2 MiB 环形配额）。 |
+| 🔔 **双通道告警与频率治理** | 企业微信 Webhook（text / markdown / markdown_v2）与 QQ 官方机器人 API v2；四类事件支持独立限频与推送时段窗口（`notify_limit_*`）。 |
+| 🔌 **可选外部 WebSocket RPC** | 默认关闭，独立 `axum` 服务（`ws://127.0.0.1:6767/ws`），提供 `Snapshot` / `Delta` / `rev` 二进制同步帧与 `/healthz` 非敏感健康摘要，详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。 |
 
-### 📚 进阶文档与资源导航
+### 📚 进阶文档导航
 
-| 文档 / 资源 | 说明 |
+| 文档 | 内容 |
 |:---|:---|
-| [在线交互预览站（GitHub Pages）](https://lianxia233.github.io/luci-app-mt5700/) | 仓库 `docs/index.html` 文档门户，支持日间/夜间双主题与三种背景模式切换（渐变网格 + 原壁纸 A/B，偏好本地持久化）、6 个在线交互演示视图（支持键盘方向键）、实机图赏筛选与灯箱（支持键盘与触屏滑动）、安装方式切换与命令复制，以及版本发布包下载入口（静态保留当前正式版主包链接，运行时自动补充对应中文语言包与 `SHA256SUMS` 链接并支持 ACG2 加速源切换） |
-| [短信功能使用手册](docs/sms-usage.md) | 短信界面操作指南、关闭短信副作用设置、常见提示处置与实机验收清单 |
-| [短信链路与 AT 协议参考](docs/sms-at-protocol.md) | 3GPP PDU 编解码细节、三条短信链路的 AT 序列、超时预算与真实报文核对 |
-| [外部 WebSocket RPC API](docs/ws-rpc-api.md) | 独立 `axum` WebSocket 服务配置、二进制状态同步帧（`Snapshot`/`Delta`/`rev`）与客户端接入示例 |
-| [双前端形态与页面清点](docs/dual-ui-mode-inventory.md) | 标准前端与 Deck 前端的路由、菜单及共享模块对照清单 |
-| [当前版本发布说明 v2.4.9](docs/release-notes/v2.4.9.md) | 最近一次正式版的状态页飞行模式与通知双端体验优化明细（更多版本见 `docs/release-notes/`） |
-| [维护规范 `AGENTS.md`](AGENTS.md) | 版本联动、PC/移动端双端兼容规范、样式缓存版本戳、署名保护、脱敏流程与 Rust/Tokio 后端不变量 |
-| [第三方声明 `THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) | 角色素材权利归属与逐文件指纹、Rust/Node 依赖许可证审计清单 |
+| [短信功能使用手册](docs/sms-usage.md) | 短信界面操作、副作用设置与实机验收清单 |
+| [短信链路与 AT 协议参考](docs/sms-at-protocol.md) | 3GPP PDU 编解码、短信链路 AT 序列与超时预算 |
+| [外部 WebSocket RPC API](docs/ws-rpc-api.md) | WS 配置、`/healthz` 摘要、二进制同步帧与接入示例 |
+| [芯片温度内存环形缓存接口](docs/temp-ring-cache.md) | `/var/run/mt5700d/chiptemp-ring` 只读共享协议（90s 原子更新，供风扇等外部插件联动） |
+| [当前版本发布说明 v2.4.9](docs/release-notes/v2.4.9.md) | v2.4.9 飞行模式与通知双端体验优化明细（历史版本见 `docs/release-notes/`） |
+| [维护规范 `AGENTS.md`](AGENTS.md) | 版本联动、前端与 UI 双端兼容强制规范、缓存版本戳、署名与脱敏规则 |
+| [第三方声明 `THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) | 角色素材权利归属与文件指纹、Rust / Node 依赖许可证审计清单 |
 
 ---
 
@@ -74,33 +71,35 @@
 ## 📸 界面预览
 
 ### 网络状态控制台 (Dashboard)
-控制台每秒采集模组底层射频指标，实时展示 RSRP、RSRQ、SINR、动态信号综合评分、5G NR 载波聚合状态、芯片微热力拓扑矩阵与动态 I/Q 星座图。
+
+以下界面截图均取自 **v2.4.9 正式 CI 包实机运行效果**，并已对 IPv4 / IPv6、PCI 等敏感信息做脱敏处理。
+
+控制台按 5 秒周期刷新遥测与信号趋势，首屏展示信号强度与综合评分（RSRP / RSRQ / SINR）、8 路 SSB 波束实测电平、驻网与数据链路状态、实时流量与本次用量统计；下方提供网络 / 设备 / SIM 卡 / APN 信息页签与实时信号趋势图，「高级遥测与硬件诊断」折叠面板内含载波聚合（CA）、12 通道芯片结温矩阵、深度网络诊断与 MCS / QAM 星座图。
 
 <div align="center">
-  <img src="docs/images/network-status.png" alt="网络状态页面" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.15);" />
-  <p><sub>图 1：网络状态控制台（展示 AT 通道状态、信号质谱打分及 5G NR 载波聚合参数）</sub></p>
+  <img src="docs/images/network-status.png" alt="网络状态页面（v2.4.9 实机脱敏截图）" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.15);" />
+  <p><sub>图 1：网络状态控制台首屏（信号评分、SSB 波束矩阵、驻网链路、流量与趋势）</sub></p>
 </div>
 
 ### 多端响应式与深浅色主题适配
-页面支持纯 CSS 原生响应式与深色模式自适应，在桌面宽屏、平板以及移动端上均可自如操作。
+
+页面支持纯 CSS 原生响应式与主题深色模式自适应。以下三张图均为**网络状态页面**的桌面浅色、桌面深色与移动端实机截图：
 
 | 🖥️ 桌面端宽屏布局 | 🌙 原生深色模式适配 | 📱 移动端自适应交互 |
 |:---:|:---:|:---:|
-| <img src="docs/images/schedule-layout-desktop.png" alt="桌面端布局" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> | <img src="docs/images/schedule-layout-dark.png" alt="深色模式布局" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> | <img src="docs/images/schedule-layout-mobile.png" alt="移动端布局" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> |
+| <img src="docs/images/status-layout-desktop.png" alt="网络状态页桌面端宽屏布局（实机脱敏）" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> | <img src="docs/images/status-layout-dark.png" alt="网络状态页深色模式布局（实机脱敏）" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> | <img src="docs/images/status-layout-mobile.png" alt="网络状态页移动端自适应布局（实机脱敏）" width="280" style="border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" /> |
 
 <details>
-<summary><b>🔍 查看看板实时细节、Tab 菜单增强与信号取数口径（点击展开）</b></summary>
+<summary><b>🔍 查看看板细节、Tab 菜单增强与信号取数口径（点击展开）</b></summary>
 
 > [!TIP]
-> **Tab 菜单交互增强**  
-> `admin/modem/5g` 下的 12 个页面共用 LuCI 原生 Tab 菜单，插件在加载后执行纯 DOM 增强（`mt5700d/tabmenu.js`，不修改 LuCI 核心与主题，不拦截点击）：
-> 1. **横向滚动记忆保持**：在横向滚动主题下，切换、返回或刷新页面后，菜单会自动将当前选中项居中滚入可视区，不再重置到首项；用户手动滚动的偏移量会在 `sessionStorage` 中按路径记忆。
-> 2. **统一矢量 SVG 图标**：12 个页签各配一枚 24×24 线性图标（`stroke=currentColor` 随主题自适应着色，桌面端 16px / 窄屏 15px），语义精准对应业务功能。
-> 3. **窄屏悬浮菜单**：宽度 ≤768px 时，12 个页签不再换行平铺，而是收进一个 38px 高的药丸触发器（显示当前页名与页签总数）；点击展开 300px 宽的气泡浮层，选中即跳转。点击外部、再点触发器或按 `Esc` 均可收起，`Tab` 键可依次进入浮层条目。桌面宽屏保持原生一排 Tab 不变，暗色模式下浮层沿用插件既有玻璃卡片配色。
+> **Tab 菜单交互增强（`mt5700d/tabmenu.js`，纯 DOM 增强不改 LuCI 核心）**
+> - **横向滚动记忆**：切换、返回或刷新后自动把当前选中页签滚入可视区；滚动位置按路径记忆于 `sessionStorage`。
+> - **统一矢量图标**：12 个页签配 24×24 线性 SVG 图标（`stroke=currentColor` 随主题着色）。
+> - **窄屏悬浮菜单**：宽度 ≤768px 时页签收进 38px 高药丸触发器，点击弹出气泡浮层；点击外部、再点触发器或按 `Esc` 收起，支持键盘 `Tab` 导航。桌面宽屏保持原生 Tab 栏不变。
 
 > [!NOTE]
-> **信号指标取数来源（`AT^HCSQ`，鼎桥手册 13.5）**  
-> 不同制式的字段数与顺序各不相同，插件严格按手册字段表解析：
+> **信号指标取数来源（`AT^HCSQ` 手册 13.5 + 驻留小区优先）**
 >
 > | 制式 | value1 | value2 | value3 | value4 |
 > |:---|:---|:---|:---|:---|
@@ -109,7 +108,7 @@
 > | `^HCSQ: "WCDMA",…` | RSSI | RSCP | Ec/Io | — |
 > | `^HCSQ: "GSM",…` | RSSI | — | — | — |
 >
-> 各字段为编码值（RSRP：`-140 + n` dBm；SINR：`-20 + 0.2n` dB；RSRQ：`-19.5 + 0.5n` dB；RSSI/RSCP：`-121 + n` dBm），`255` 表示未知或不可测（显示为「—」）。信号优先取 `^MONSC` 的驻留小区读数，缺项（如 4G 下的 SINR）由 `^HCSQ` 精准补齐。
+> 编码换算：RSRP `-140 + n` dBm、SINR `-20 + 0.2n` dB、RSRQ `-19.5 + 0.5n` dB、RSSI/RSCP `-121 + n` dBm；`255` 视为未知并显示「—」。驻留小区优先取 `AT^MONSC`，缺项由 `^HCSQ` 补齐；SSB 波束矩阵取自 `AT^NRSSBID?`，仅展示模组真实上报波束。
 
 </details>
 
@@ -119,140 +118,92 @@
 
 ## 🚀 快速安装与上手
 
-### 1. 确认系统架构与环境
-
-在目标路由器终端运行以下命令，确定包管理器与目标架构：
+### 1. 确认系统架构与包管理器
 
 ```sh
-# 查看系统架构与版本
-. /etc/openwrt_release && echo "系统: $DISTRIB_ID $DISTRIB_RELEASE"
+# 查看固件版本与目标架构
+. /etc/openwrt_release && echo "系统: $DISTRIB_ID $DISTRIB_RELEASE ($DISTRIB_ARCH)"
 
-# 检查架构（根据输出决定下载 aarch64_cortex-a53、aarch64_generic 或 x86_64）
-[ -f /etc/apk/arch ] && head -n1 /etc/apk/arch || grep OPENWRT_ARCH /etc/openwrt_release
+# 判断包管理器：有 /etc/apk/arch 用 apk，否则用 opkg
+[ -f /etc/apk/arch ] && echo "包管理器: apk · 架构: $(head -n1 /etc/apk/arch)" || echo "包管理器: opkg · 架构: $(grep OPENWRT_ARCH /etc/openwrt_release)"
 ```
 
 > [!WARNING]
-> 切勿使用 `apk --print-arch` 判定。该命令返回的是 apk 工具本身的编译预设值，包管理器实际依据的是 `/etc/apk/arch` 的首行输出。
+> 判定 `apk` 架构请读 `/etc/apk/arch` 首行，**不要使用 `apk --print-arch`**（它返回 apk 工具自身编译预设值，可能与固件声明架构不一致）。
 
-### 2. 软件包下载与安装（两个前端单包，二选一）
+### 2. 下载并安装匹配的安装包（两个前端主包二选一）
 
-同一个 Release 为每个「架构 × 包格式」提供两个**自带同一套后端**的单包，只有 LuCI 前端不同：
-
-| 安装包 | LuCI 前端 | 菜单入口 | 前端来源 |
+| 主包名 | 前端界面 | LuCI 菜单入口 | 源码来源 |
 |:---|:---|:---|:---|
 | `luci-app-mt5700` | 标准原生界面（12 页） | 移动网络 → 5G 模组管理 | 本仓库 `htdocs/` |
 | `luci-app-mt5700deck` | Deck 响应式界面 | MT5700 控制台 | [`LianXia233/luci-app-mt5700deck`](https://github.com/LianXia233/luci-app-mt5700deck) |
 
-两个包内嵌的后端逐字节相同：同一份 Rust 后端 `/usr/bin/mt5700d`，以及相同的 `/etc/init.d/mt5700d`、`/etc/uci-defaults/mt5700d`、hotplug 脚本、`/usr/share/rpcd/ucode/mt5700.uc` 与 `/etc/config/mt5700d`。**请只安装其中一个主包**（配各自的简体中文语言包）；两个都装会文件冲突，卸载其中一个也会带走共享的后端文件。
+- 两个主包内嵌**完全相同的 Rust 后端与系统脚本**，同时安装会发生文件冲突。每个主包需搭配对应的简体中文语言包（`luci-i18n-mt5700-zh-cn` 或 `luci-i18n-mt5700deck-zh-cn`）。
+- 每个 Release 提供 **3 档架构**（`x86_64`、`aarch64_cortex-a53`、`aarch64_generic`）× **2 种包格式**（`.apk` 来自 OpenWrt 25.12 构建、`.ipk` 来自 24.10 构建）× **2 种前端**共 12 个主包 + 12 个语言包，并附 `SHA256SUMS` 与 `ARCH-GUIDE.txt`。请从 [GitHub Releases](https://github.com/LianXia233/luci-app-mt5700/releases) 或 [CNB 镜像](https://cnb.cool/LianXia233/luci-app-mt5700/releases) 下载。
 
-前往 [GitHub Releases](https://github.com/LianXia233/luci-app-mt5700/releases) 或 [CNB 镜像 Releases](https://cnb.cool/LianXia233/luci-app-mt5700/releases) 下载与架构匹配的安装包，建议先按 `SHA256SUMS` 校验：
+将主包、对应语言包和 `SHA256SUMS` 放到同一目录后执行：
 
 ```sh
-# 下载主包、语言包与 SHA256SUMS 到同一目录后
+# 1. 校验文件完整性（在存放安装包的目录执行）
 grep -E 'luci-app-mt5700|luci-app-mt5700deck|luci-i18n' SHA256SUMS | sha256sum -c -
 
-# -------------------------------------------------------------
-# 【OpenWrt 25.x / ImmortalWrt SNAPSHOT / iStoreOS 25.x (apk)】
-# -------------------------------------------------------------
-# A. 标准前端
+# 2A. OpenWrt 25.12 / SNAPSHOT / iStoreOS 25.x（apk）—— 标准前端
 apk add --allow-untrusted \
   ./<ARCH>-luci-app-mt5700-*.apk \
   ./<ARCH>-luci-i18n-mt5700-zh-cn-*.apk
 
-# B. Deck 前端
+# 2B. OpenWrt 25.12 / SNAPSHOT（apk）—— Deck 前端
 apk add --allow-untrusted \
   ./<ARCH>-luci-app-mt5700deck-*.apk \
   ./<ARCH>-luci-i18n-mt5700deck-zh-cn-*.apk
 
-# -------------------------------------------------------------
-# 【OpenWrt 24.10 / ImmortalWrt 24.10 (opkg)】
-# -------------------------------------------------------------
-# A. 标准前端
-opkg install ./<ARCH>-luci-app-mt5700_*_<ARCH>.ipk
-opkg install ./<ARCH>-luci-i18n-mt5700-zh-cn_*.ipk
+# 2C. OpenWrt 24.10 / ImmortalWrt 24.10（opkg）—— 标准前端
+opkg install ./<ARCH>-luci-app-mt5700_*_<ARCH>.ipk ./<ARCH>-luci-i18n-mt5700-zh-cn_*.ipk
 
-# B. Deck 前端
-opkg install ./<ARCH>-luci-app-mt5700deck_*_<ARCH>.ipk
-opkg install ./<ARCH>-luci-i18n-mt5700deck-zh-cn_*.ipk
+# 2D. OpenWrt 24.10 / ImmortalWrt 24.10（opkg）—— Deck 前端
+opkg install ./<ARCH>-luci-app-mt5700deck_*_<ARCH>.ipk ./<ARCH>-luci-i18n-mt5700deck-zh-cn_*.ipk
 ```
 
-> 从标准前端切换到 Deck 前端（或反向）：先卸载当前主包与语言包（`apk del luci-app-mt5700 luci-i18n-mt5700-zh-cn`，opkg 用 `opkg remove`），再安装另一个主包与语言包；`/etc/config/mt5700d` 配置会保留，切换前建议 `sysupgrade -b` 备份。完整对照与报错排查见 Release 资产 `ARCH-GUIDE.txt`。
+> - `--allow-untrusted` 仅跳过官方密钥签名校验，不校验内容完整性，请务必核对 `SHA256SUMS`；可用 `apk add --simulate --allow-untrusted ...` 先做安装预演。
+> - 切换标准 / Deck 前端：先卸载当前主包和对应语言包（`apk del ...` 或 `opkg remove ...`），再安装另一套。配置文件 `/etc/config/mt5700d` 会保留（升级前建议 `sysupgrade -b` 备份）。
 
-> 安装包未由 OpenWrt 官方密钥签名，`--allow-untrusted` 只跳过签名校验，不校验内容完整性；请以 `SHA256SUMS` 为准。
+### 3. 启动与验证
 
-### 3. 初始化配置与快速启动
-
-安装完成后，执行以下指令完成初始参数提交与服务拉起：
+安装后默认配置已启用服务（`enabled=1`、`connection_type='SERIAL'`、`serial_port='auto'`）并自动拉起服务。如需手动确认：
 
 ```sh
-# 1. 提交初始配置（默认启用自动探测 AT 串口）
-uci set mt5700d.config.enabled='1'
-uci set mt5700d.config.connection_type='SERIAL'
-uci set mt5700d.config.serial_port='auto'
 uci commit mt5700d
-
-# 2. 启动服务并验证后端状态
 service mt5700d restart
-ubus call service list '{"name":"mt5700d"}'
+ubus list | grep mt5700                                  # 应看到 rpcd 的 mt5700 与后端的 mt5700d
+ubus call mt5700d at '{"cmd":"ATI"}'                     # 直接验证后端 AT 通道
 ```
 
-进入 LuCI 侧边栏：标准前端为 **移动网络** → **5G 模组管理**（`/cgi-bin/luci/admin/modem/5g`）；Deck 前端为 **MT5700 控制台**（`/cgi-bin/luci/admin/mt5700deck`），即可开始使用。
-
-> **界面语言**：简体中文为源语言，随包提供 `luci-i18n-mt5700-zh-cn` 语言包。共享组件（页面标题、卡片、按钮、表单标签、空态、下拉选项）已统一经 `mt5700.js` 的 `trText()` 调用 LuCI `_()`（函数名不缩写为 `tr`，避免被 `api.table` 内局部变量 `var tr` 遮蔽）；新增语言只需在 `po/<lang>/` 建同名 `.po`，无需改 12 个视图。`tests/i18n-test.js` 校验 po 集合、菜单标题与组件接入。
+浏览器打开 LuCI：**移动网络 → 5G 模组管理**（标准前端）或 **MT5700 控制台**（Deck 前端）即可使用。
 
 <details>
-<summary><b>📦 架构选型流程图、报错排查与稳定串口绑定（点击展开）</b></summary>
+<summary><b>📦 架构选型、常见安装报错与串口 by-id 固化（点击展开）</b></summary>
 
-```mermaid
-flowchart TD
-    Start(["🔍 1. 查询目标设备架构<br/><code>cat /etc/apk/arch</code> 或 <code>grep OPENWRT_ARCH</code>"]) --> Check{"匹配固件声明架构"}
-
-    Check -->|"aarch64_cortex-a53"| A53["📦 <b>aarch64_cortex-a53</b><br/>MediaTek MT7981 / MT7986 / Qualcommax 等"]
-    Check -->|"aarch64_generic"| Generic["📦 <b>aarch64_generic</b><br/>armsr / 通用 ARMv8 / iStoreOS 25.x 等"]
-    Check -->|"x86_64"| X86["📦 <b>x86_64</b><br/>PC 软路由 / PVE / ESXi / Hyper-V 虚拟机"]
-
-    A53 --> PreCheck["💡 2. 安装前零风险预演验证<br/><code>apk add --simulate --allow-untrusted ./包名.apk</code>"]
-    Generic --> PreCheck
-    X86 --> PreCheck
-
-    PreCheck --> Pass{"预演输出是否包含<br/><code>(1/1) Installing ?</code>"}
-    Pass -->|"✅ 验证通过"| Install(["🚀 3. 正式执行安装<br/>服务自动注册并拉起启动"])
-    Pass -->|"❌ 报错拦截"| ErrorFix["⚠️ 对照下方错误速查表修复<br/><i>(如架构声明不一致/语言包架构别名)</i>"]
-
-    classDef check fill:#e0f2fe,stroke:#0284c7,stroke-width:1.5px,color:#0369a1;
-    classDef pack fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#15803d;
-    classDef pre fill:#fefce8,stroke:#ca8a04,stroke-width:1.5px,color:#a16207;
-    classDef ok fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#047857;
-    classDef err fill:#fef2f2,stroke:#dc2626,stroke-width:1.5px,color:#b91c1c;
-
-    class Start,Check check;
-    class A53,Generic,X86 pack;
-    class PreCheck pre;
-    class Install ok;
-    class ErrorFix err;
-```
-
-#### 常见包校验报错速查
-
-| 终端报错输出 | 根因剖析 | 推荐解决方案 |
+| 固件声明架构（`/etc/apk/arch` 或 `OPENWRT_ARCH`） | 应下载的架构前缀 | 典型硬件 / 平台 |
 |:---|:---|:---|
-| `error: uninstallable arch: aarch64_cortex-a53` | 固件声明架构为 `aarch64_generic` | 改下 `aarch64_generic` 安装包；或执行：<br>`echo aarch64_cortex-a53 >> /etc/apk/arch` |
-| `error: uninstallable arch: aarch64_generic` | 固件声明架构为 `aarch64_cortex-a53` | 重新下载并安装 `aarch64_cortex-a53` 安装包 |
-| `error: uninstallable arch: all` | 语言包架构未被识别 | 实测 apk-tools 3.0.5+ 已兼容；若报错执行：<br>`echo all >> /etc/apk/arch` |
-| `luci-app-mt5700 (no such package): required by...` | 语言包依赖主包，未合并安装 | 将主包与语言包放入同一条 `apk add` 或 `opkg install` 指令中 |
+| `aarch64_cortex-a53` | `aarch64_cortex-a53` | MediaTek Filogic（MT7981 / MT7986 / MT7988，如 H5000M）、Qualcommax 等 |
+| `aarch64_generic` | `aarch64_generic` | armsr / ARMv8 SystemReady、未定义 CPU_TYPE 的 iStoreOS 25.x 等 |
+| `x86_64` | `x86_64` | PC 软路由、工控机、PVE / ESXi / Hyper-V 虚拟机 |
 
-#### 串口路径固化建议 (`/dev/serial/by-id/`)
+**常见包校验报错速查**
 
-`/dev/ttyUSB*` 的编号由内核枚举顺序动态决定，模组插拔或换口后可能发生序号漂移（例如 PC UI 口从 `ttyUSB1` 漂移为 `ttyUSB2`）。推荐在服务配置中指定稳定的 `by-id` 链接：
+| 终端报错 | 根因 | 解决方案 |
+|:---|:---|:---|
+| `uninstallable arch: aarch64_cortex-a53` | 固件声明为 `aarch64_generic` | 改下 `aarch64_generic` 包；确属同一 CPU 时可向 `/etc/apk/arch` 追加对应架构行 |
+| `uninstallable arch: aarch64_generic` | 固件声明为 `aarch64_cortex-a53` | 重新下载 `aarch64_cortex-a53` 安装包 |
+| `uninstallable arch: all` | 个别旧版 apk 对 `all` 语言包架构限制 | apk-tools 3.0.5+ 已兼容；必要时向 `/etc/apk/arch` 追加 `all` |
+| `no such package` / 依赖缺失提示 | 语言包依赖主包，分开安装或漏下语言包 | 主包与对应语言包放在**同一条** `apk add` / `opkg install` 命令中 |
+
+**串口 `by-id` 固化建议**：`/dev/ttyUSB*` 编号随 USB 枚举顺序变化，若换 USB 口或重插模组导致串口漂移，推荐在「服务配置 → 调制解调器连接」改用稳定路径：
 
 ```sh
-# 查看当前硬件稳定链接与 AT 口（if12 对应 PC UI / AT 口）
 ls -l /dev/serial/by-id/
-
-# 固化配置到 UCI
-uci set mt5700d.config.serial_port='/dev/serial/by-id/usb-XXXX:XXXX-if12-<序列号>'
-uci commit mt5700d
-service mt5700d restart
+uci set mt5700d.config.serial_port='/dev/serial/by-id/usb-XXXX:XXXX-ifXX-设备序列'
+uci commit mt5700d && service mt5700d restart
 ```
 
 </details>
@@ -263,211 +214,146 @@ service mt5700d restart
 
 ## 🏗️ 系统拓扑与数据链路
 
-系统严格遵循分层解耦与职责单一原则，实现 **Web 响应毫秒级、串口调度独占互斥、数据转发硬件线速**：
+系统分为四层解耦：**Web 表现层 → OpenWrt rpcd / ucode 中介层 → Rust/Tokio 常驻核心 → MT5700M 模组与 Linux 网络数据面**。
 
 ```mermaid
 flowchart TB
-    subgraph UI ["🌐 表现层 · LuCI WebUI"]
-        direction TB
-        Views["<b>12 个现代化管理视图</b><br/>状态 / 扫频 / 锁频 / 短信 / 终端 / 拨号 / 模组..."]
-        RPCClient["<b>前端通信总线 (rpc.js)</b><br/><code>L.rpc.declare</code> · 轮询 <code>events(since)</code>"]
-        Views <--> RPCClient
+    subgraph UI ["1. Web 表现层 · LuCI"]
+        Views["12 个标准视图 / Deck 界面<br/>状态 · 拨号 · 锁频 · 扫频 · 短信 · 终端..."]
+        RpcJS["mt5700d/rpc.js<br/>L.rpc.declare + events(since)"]
+        Views <--> RpcJS
     end
 
-    subgraph OS ["⚡ 中介与代理层 · OpenWrt rpcd / ucode"]
-        direction TB
-        RPCD["<b>系统 RPC 守护 (rpcd)</b><br/>Session 鉴权 · ACL 权限控制"]
-        Ucode["<b>ucode 业务代理 (mt5700.uc)</b><br/>进程内 ubus 直调 mt5700d · 熔断保护"]
-        SysfsDirect["<b>零 AT 旁路读取 (sysfs)</b><br/>实时速率 (netrate) · USB 设备发现"]
+    subgraph MID ["2. 中介代理层 · OpenWrt rpcd / ucode"]
+        RPCD["rpcd 会话鉴权<br/>ACL: luci-app-mt5700.json"]
+        Ucode["ubus 对象 mt5700（mt5700.uc）<br/>参数校验 · 熔断保护 · 方法分发"]
+        Sysfs["sysfs 直读旁路<br/>netrate 速率 / usb 枚举（零 AT）"]
         RPCD <--> Ucode
-        Ucode -.->|"sysfs 直读 (零串口开销)"| SysfsDirect
+        Ucode -.-> Sysfs
     end
 
-    subgraph CORE ["🦀 核心守护层 · Rust / Tokio 后端 (mt5700d)"]
-        direction TB
-        RpcServer["<b>ubus RPC 对象 (mt5700d)</b><br/>进程内 ubus 通讯 · 任务分发与状态同步"]
-
-        subgraph Modules ["业务引擎与状态机"]
-            direction LR
-            Dialer["<b>自动拨号对账</b><br/>双判决 + 指数退避"]
-            StateCache["<b>状态预热缓存</b><br/>射频/温度毫秒级返回"]
-            SmsEngine["<b>短信与安全存储</b><br/>PDU解码 + ChaCha20归档"]
-            Notifier["<b>多通道告警</b><br/>企微 Webhook + QQ 机器人"]
-            UsageTracker["<b>流量统计</b><br/>sysfs/DS双源 + 月度清零"]
-            Scheduler["<b>定时锁频</b><br/>频段/EARFCN/PCI 轮转"]
-        end
-
-        subgraph Queue ["AT 调度与独占控制"]
-            PriLock["<b>优先级独占调度器 (PriLock)</b><br/>Sms > High > Normal > Low > Background<br/><i>单通道互斥持锁，杜绝多进程抢占 TTY 冲突</i>"]
-            URCHub["<b>URC 事件分发总线</b><br/>新短信 (+CMTI) / 来电 (RING) / 存储满"]
-        end
-
-        RpcServer <--> Modules
-        Modules --> PriLock
-        URCHub -.->|"事件上报"| RpcServer
+    subgraph CORE ["3. Rust / Tokio 常驻核心 · /usr/bin/mt5700d"]
+        UbusObj["ubus 服务对象 mt5700d<br/>ubus_rpc.rs 专用线程 · 并发上限 · 预算超时"]
+        Engines["业务引擎：拨号对账 · 状态缓存 · 短信归档<br/>通知推送 · 流量统计 · 定时锁频与扫频"]
+        PriLock["PriLock 优先级独占队列 + AtClient<br/>Sms &gt; High &gt; Normal &gt; Low &gt; Background"]
+        WS["外部 WebSocket RPC（默认关闭）<br/>127.0.0.1:6767/ws · Snapshot/Delta · /healthz"]
+        UbusObj <--> Engines
+        Engines --> PriLock
     end
 
-    subgraph HARDWARE ["📡 硬件与蜂窝链路 · MT5700M 5G 模组"]
-        direction TB
-        ModemAT["<b>PCUI 串口通道</b><br/><code>/dev/serial/by-id/*</code> (<code>/dev/ttyUSB*</code>)<br/><b>AT 控制面 (独占互斥)</b>"]
-        ModemBaseband["<b>5G 基带核心</b><br/>SA / NSA 驻网 · 载波聚合 (CA) · PDP 激活"]
-        ModemNet["<b>USB 虚拟网卡</b><br/>NDIS / NCM / RNDIS 驱动<br/><b>网络数据面 (高速吞吐)</b>"]
-        ModemAT <--> ModemBaseband
-        ModemBaseband <--> ModemNet
+    subgraph HW ["4. 模组硬件与 Linux 网络数据面"]
+        AT["PCUI AT 串口<br/>ttyUSB1 优先 / by-id · AT 与 URC"]
+        Baseband["MT5700M 基带<br/>SA/NSA 驻网 · PDP · SMS"]
+        NetDev["USB 数传网口<br/>NDIS / NCM / RNDIS (usb0 / eth2)"]
+        Netifd["netifd 承载接口（DHCP + DNS）<br/>MT5700M / MT5700Mv6 或复用现有接口"]
+        FW["fw4 / nftables<br/>wan 区域 NAT 伪装"]
+        LAN["LAN / Wi-Fi 终端 → 互联网"]
+        AT <--> Baseband
+        Baseband <--> NetDev
+        NetDev <--> Netifd <--> FW <--> LAN
     end
 
-    subgraph NETWORK ["🛡️ 路由器网络面 · Linux / OpenWrt 协议栈"]
-        direction TB
-        Netifd["<b>网络接口管理 (netifd)</b><br/><code>MT5700M</code> (IPv4) / <code>MT5700Mv6</code> (IPv6)<br/>自动 DHCP 客户端 · DNS 动态下发"]
-        Hooks["<b>自愈拉起钩子</b><br/>后端内联编排 · <code>init.d</code> · <code>hotplug.d</code>"]
-        Firewall["<b>防火墙与 NAT (fw4 / nftables)</b><br/><code>wan</code> 区域绑定 · <code>lan ➔ wan</code> 伪装转发"]
-        Clients["<b>局域网终端</b><br/>LAN 有线客户端 / Wi-Fi 无线终端"]
-
-        Hooks -->|"触发拉起 (ifup)"| Netifd
-        Netifd --> Firewall
-        Firewall <--> Clients
-    end
-
-    %% 控制面与数据面跨层链路
-    RPCClient -->|"① JSON-RPC 鉴权请求"| RPCD
-    Ucode -->|"② 进程内 ubus (对象 mt5700d)"| RpcServer
-    PriLock <-->|"③ 独占调度 AT 事务"| ModemAT
-    ModemAT -.->|"④ 异步 URC 上报"| URCHub
-    Dialer -->|"⑤ 拨号就绪回调"| Hooks
-    ModemNet <-->|"⑥ 数据面 IP 报文"| Netifd
-    SysfsDirect -.->|"⑦ 真实速率采样"| ModemNet
-
-    classDef ui fill:#e0f2fe,stroke:#0284c7,stroke-width:1.5px,color:#0369a1;
-    classDef os fill:#f3e8ff,stroke:#7e22ce,stroke-width:1.5px,color:#6b21a8;
-    classDef rust fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#c2410c;
-    classDef hw fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#047857;
-    classDef net fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#334155;
-    classDef sub fill:#ffffff,stroke:#cbd5e1,stroke-width:1px,color:#1e293b;
-
-    class Views,RPCClient ui;
-    class RPCD,Ucode,SysfsDirect os;
-    class RpcServer,PriLock,URCHub rust;
-    class Dialer,StateCache,SmsEngine,Notifier,UsageTracker,Scheduler sub;
-    class ModemAT,ModemBaseband,ModemNet hw;
-    class Netifd,Hooks,Firewall,Clients net;
+    RpcJS -->|"JSON-RPC"| RPCD
+    Ucode -->|"进程内 ubus conn.call"| UbusObj
+    PriLock <-->|"独占 AT 事务 / URC 事件"| AT
+    UbusObj -.->|"启用外部 WS 后"| WS
+    Sysfs -.->|"读取计数器"| NetDev
 ```
 
 <details>
-<summary><b>🖼️ 查看高精度全景架构海报（点击展开）</b></summary>
+<summary><b>🖼️ 查看高精度全景架构海报（点击展开 · 3200px 超清重绘版）</b></summary>
 
 <div align="center">
-  <img src="docs/topology.png" alt="系统拓扑与数据链路：LuCI WebUI 经 rpcd ucode 代理至 Rust/Tokio 常驻后端，独占管控 MT5700M 模组" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-top: 10px;" />
+  <img src="docs/topology.png" alt="系统拓扑与数据链路全景架构海报：LuCI 经 rpcd ucode 对象 mt5700 与进程内 ubus 对象 mt5700d 通信，Rust/Tokio 后端独占调度 AT，IP 数据面走 netifd/fw4" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-top: 10px;" />
 </div>
 
 </details>
 
-### ⚡ 核心设计原则与通信机制
+### ⚡ 通信机制与优先级调度要点
 
-1. **表现层 (LuCI WebUI)**：基于原生 ES6 与 LuCI 组件开发，纯 DOM / 矢量 SVG 驱动，不依赖重型框架；通过 `rpc.js` 统一封装 JSON-RPC 调用与 `events(since)` 事件轮询。
-2. **中间通信层 (rpcd ucode 代理)**：挂载至系统 rpcd 发布 `luci.mt5700.*` 接口。经 ucode 进程内 `ubus` 模块直调后端对象 `mt5700d`（不再 fork `nc`、不再写临时文件、不依赖 TCP 端口预检），保留 15s 熔断保护；流量速率 (`netrate`) 与硬件识别走 **sysfs 直读旁路**，全程不下发 AT，零串口开销。
-3. **核心守护层 (Rust/Tokio 常驻后端)**：`/usr/bin/mt5700d` 单实例常驻（实机 VmRSS 约 2.9 MB），在 ubus 上注册对象 `mt5700d` 承接 LuCI RPC（LuCI 内部不再监听 TCP 端口；仅测试可通过 `MT5700_TEST_RPC_PORT` 启用回环测试传输）。另提供默认关闭的**外部 WebSocket RPC** 服务（`ws_rpc_enabled`，默认 `127.0.0.1:6767`，独立于 ubus，供外部服务/插件接入，接口见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)）。通过 `StateCache` 异步预热只读状态，RPC 查询毫秒级返回，避免前端并发查询阻塞串口。
-4. **模组控制层 (AT 事务独占持锁)**：所有 AT 交互统一经过 `PriLock` 优先级队列调度，独占持有模组 PCUI 串口，彻底杜绝多进程抢占 TTY 引起的数据截断与指令挂死。
-
-#### AT 事务优先级调度等级 (PriLock)
-
-| 优先级等级 | 业务场景 | 调度策略与典型命令 |
-|:---|:---|:---|
-| **P0 · Sms (最高)** | 短信发送、实时读取、批量删除 | **抢占最高优先级**，独占持锁完成整段 PDU 交互，避免短信长指令被普通查询打断 |
-| **P1 · High (优先)** | Web AT 终端交互、紧急故障恢复 | 用户主动调试与应急自愈操作，享受次高通道调度 |
-| **P2 · Normal (常规)** | 射频状态查询、网络模式配置、SIM 切换 | `AT^HCSQ`、`AT^MONSC`、`AT+CPIN?` 等标准业务读写 |
-| **P3 · Low (低优先)** | 芯片温度监控、周期巡检采样 | `AT^CHIPTEMP?` 等周期性低频监控任务 |
-| **P4 · Background (后台)** | 全网邻区扫频、深度频段分析 | `AT^FREQLOCK` 扫描等耗时长达数秒至数十秒的重型任务，不阻塞高优先业务 |
-
----
+1. **LuCI 内部 RPC**：前端 `rpc.js` 统一声明 ubus 对象 `mt5700` 的 JSON-RPC 方法 → 系统 `rpcd` 按会话与 ACL 校验 → 调用 `mt5700.uc`（ucode）→ 在 rpcd 进程内通过 `ubus` 模块 `conn.call('mt5700d', ...)` 直达 Rust 后端对象 `mt5700d`。后端 ubus 服务使用独立线程承接阻塞 IO 并投递 Tokio 任务，配有在途并发上限与单方法预算超时，防止长指令堆积拖垮系统。
+2. **双对象职责区分**：`mt5700` 是注册在 rpcd 的 ucode 前端入口对象；`mt5700d` 是 Rust 后端直接注册的 ubus 对象（承载 `at` / `batch` / `events` / `sms` / `usage` 以及 `task_status` 等异步任务方法，ACL 对特定调用方精细放行）。两者最终由同一后端引擎执行。
+3. **AT 优先级队列 `PriLock`**：单串口互斥持锁，按枚举优先级严格抢占（`Sms=4 > High=3 > Normal=2 > Low=1 > Background=0`）：
+   - **短信模式保护（`SmsMode`）**：短信多步交互（`SmsTransaction`）在原子区间内不被其他指令穿插；短信模式下 `Low` / `Background` 零预算直接跳过，`High` / `Normal` 仅给 3s / 5s 预算窗口，交互命令可在命令边界插入后以 Sms 优先级抢回。
+4. **外部 WebSocket RPC（默认关闭）**：仅支持明文 `ws://`，路径 `/ws`；支持 `?token=` 或 `Authorization: Bearer` 传递 `websocket_auth_key`（与内部 `ubus_auth_key` 相互独立）。`ws_rpc_scope=local` 仅绑 `127.0.0.1`；`lan` 绑 `0.0.0.0`（未配置令牌时仅记录告警，不会拒绝连接，强烈建议设置令牌）。Origin 校验放行同源及 uhttpd 配置的监听端口（含 LuCI 80/443 跨端口访问 6767）。
 
 ### 🔄 自动拨号与全链路协同机制
-
-数据面连通需经历从底层硬件枚举、AT 握手到操作系统网络协议栈的逐级对齐：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Terminal as 📱 局域网终端 (LAN / Wi-Fi)
-    participant FW as 🛡️ 防火墙 (fw4)
-    participant Netifd as 🌐 网络管理 (netifd)
-    participant InitD as ⚙️ 接入自愈 (init.d / hotplug)
-    participant Rust as 🦀 常驻后端 (Rust / Tokio)
-    participant Modem as 📡 MT5700M 5G 模组
+    participant Rust as 🦀 后端 (mt5700d / uplink.rs)
+    participant Lock as 🔒 PriLock (AtClient)
+    participant Modem as 📡 MT5700M 模组
+    participant Net as 🌐 netifd (承载接口/DNS)
+    participant FW as 🛡️ fw4 (wan 区域 NAT)
 
-    Note over Modem,InitD: 【阶段 1 · 硬件枚举】模组接入与 USB 总线识别
-    Modem->>InitD: USB 硬件枚举就绪 (VID 3466 / MT5700M)
-    InitD-->>Rust: hotplug.d/usb 捕获事件，准备联动
+    Note over Rust,Modem: 阶段 1 · 串口连接与自动拨号对齐
+    Rust->>Lock: 申请互斥持锁（Normal 优先级）
+    Lock->>Modem: AT^SETAUTODIAL?
+    Modem-->>Lock: ^SETAUTODIAL: 开关,方式,... / OK
+    Note over Rust,Modem: 若与 autodial_enable / autodial_mode 不符才下发，冷启动退避 0/5/15/30/60/120s
+    Lock->>Modem: AT^SETAUTODIAL=1,&lt;mode&gt;（需要时）
+    Lock->>Modem: AT^SETAUTODIAL?（二次回读复核）
 
-    Note over Rust,Modem: 【阶段 2 · 状态对齐】PCUI 串口持锁与自动拨号对齐
-    Rust->>Modem: 自动探测 PCUI 端口并获取 PriLock 互斥锁
-    Rust->>Modem: 下发 AT^SETAUTODIAL=1,1 (对齐拨号开关与工作模式)
-    Modem-->>Rust: 返回 OK (基站注册就绪，蜂窝网驻网成功)
+    Note over Rust,Modem: 阶段 2 · 数据面双判决（NDIS 与 PDP 双激活）
+    Lock->>Modem: AT^NDISSTATQRY? 与 AT+CGACT?
+    Modem-->>Rust: 双指标确认激活（未达成进入退避重试）
 
-    rect rgb(240, 248, 255)
-    Note over Rust,Modem: 【阶段 3 · 双判决对账】联合健康校验 (5 分钟定时巡检 / 失败指数退避)
-    Rust->>Modem: 联合轮询 AT^NDISSTATQRY? 与 AT+CGACT?
-    Modem-->>Rust: 确认 NDIS 与 PDP 数据承载双双处于激活状态
-    end
+    Note over Rust,FW: 阶段 3 · uplink.rs 目录锁保护下的内联编排
+    Rust->>Rust: 获取 /tmp/mt5700-uplink.lock 互斥锁
+    Rust->>Net: 复用或创建承载接口（proto=dhcp）· 下发 DNS
+    Rust->>FW: 登记至 wan 区域（有改动时 reload fw4）
+    Rust->>Net: 仅对未取址接口执行 ifup
 
-    Note over Rust,InitD: 【阶段 4 · 链路拉起】承载接口纳管与防火墙对齐
-    Rust->>Rust: 内联执行承载接口编排 (poststart::on_uplink)
-    Rust->>Netifd: 检查并自动创建 MT5700M / MT5700Mv6 接口 (proto=dhcp)
-    Rust->>Netifd: 下发运营商 / 指定 DNS 伺服配置
-    Rust->>FW: 将承载接口登记至 wan 区域并热重载 fw4 (NAT)
-    Rust->>Netifd: 调用 ifup 拉起网络承载
-
-    Note over Netifd,Terminal: 【阶段 5 · 寻址连通】DHCP 握手与外网全链路打通
-    Netifd->>Modem: USB 虚拟网卡 (NDIS) 发起 DHCP 请求
-    Modem-->>Netifd: 分配 IPv4 / IPv6 公网地址、网关与默认路由
-    FW-->>Terminal: NAT 伪装规则生效，局域网终端顺畅访问互联网
+    Note over Net,Modem: 阶段 4 · 寻址连通（IP 数据面不经过 AT）
+    Net->>Modem: USB 数传网口 DHCP 请求
+    Modem-->>Net: 分配 IPv4 / IPv6 地址、网关与路由
+    FW-->>Net: NAT 伪装生效，LAN / Wi-Fi 终端访问互联网
 ```
 
 <details>
-<summary><b>🖼️ 查看高精度时序流程海报（点击展开）</b></summary>
+<summary><b>🖼️ 查看高精度时序流程海报（点击展开 · 与源码同步重绘）</b></summary>
 
 <div align="center">
-  <img src="docs/auto-dial-sequence.png" alt="MT5700M 5G 模组自动拨号与网络接入时序图" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-top: 10px;" />
+  <img src="docs/auto-dial-sequence.png" alt="MT5700M 自动拨号与全链路协同时序海报：USB 枚举、SETAUTODIAL 回读对齐、双判决、uplink.rs 编排与 DHCP NAT" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-top: 10px;" />
 </div>
 
 </details>
 
-#### 各环节协同机制与容灾方案
-
-| 协作环节 | 负责组件 | 运行机制与容灾方案 |
+| 协作环节 | 实现位置 | 运行机制与容灾保护 |
 |:---|:---|:---|
-| **拨号开关与方式对齐** | Rust 后端 | 建立连接后强制核验；未达成执行指数退避重试（0/5/15/30/60/120s），每 5 分钟定时巡检对账 |
-| **可用性双判决** | Rust 后端 | 联合校验 `AT^NDISSTATQRY?` 与 `AT+CGACT?` 双重指标，杜绝假死虚挂 |
-| **承载接口拉起** | init.d + hotplug | 18 次 × 10s 间隔轮询保护；`hotplug.d/iface` 与 `hotplug.d/usb` 动态补发 `ifup` |
-| **承载接口选择** | init.d | `iface_v4`/`iface_v6` 默认自动扫描：已挂在模组网口上的接口优先复用；支持手动指定 |
-| **缺失接口补全** | init.d | 未找到可用接口且检测到硬件网卡时，自动创建 `MT5700M` 与 `MT5700Mv6` 接口并设为 `proto=dhcp` |
-| **防火墙区域绑定** | init.d | 接口创建后自动登记至 `wan` 区域并重载 `fw4`，打通 `lan → wan` 的 NAT 转发规则 |
+| 拨号开关与方式对齐 | Rust `atclient.rs` | `AT^SETAUTODIAL?` 回读解析（兼容模组 `^SETAUTODAIL:` 拼写容错）→ 按需下发 → 回读复核；冷启动退避 `0/5/15/30/60/120s` |
+| 可用性双判决 | Rust `atclient.rs` | 联合校验 `AT^NDISSTATQRY?` 与 `AT+CGACT?`，避免「模组在线有信号但不给 DHCP」的假通 |
+| 承载接口编排 | Rust `uplink.rs` | 目录锁 `/tmp/mt5700-uplink.lock`（陈锁 120s 可抢占）防并发重入；正常路径为建接口 → 下发 DNS → 登记防火墙 → 仅对无地址接口 `ifup` |
+| 手动 / 纯手动边界 | `manage_interface` | `1`（默认）自动建接口并绑定 `wan` 区域；`0` 不创建接口、不改网络与防火墙 UCI，只在就绪后补 `ifup` |
+| 系统脚本角色 | `init.d` / `hotplug.d` | `init.d` 的 `ensure_interfaces` / `on_uplink` / `on_downlink` 均为后端 CLI 别名（实际逻辑在 Rust）；`hotplug.d` 负责 USB/接口事件触发联动 |
+| 串口重连退避 | Rust `atclient.rs` | 连接失败 5s 起步，每次增加 5s，封顶 60s；成功后归位 |
 
 ---
 
 <a id="features"></a>
 
-## 📊 功能矩阵 (12 大独立管理页面)
+## 📊 功能矩阵（12 个标准管理页面）
 
-插件所有视图源码位于 `htdocs/luci-static/resources/view/mt5700d/`，下表路径均与 `root/usr/share/luci/menu.d/luci-app-mt5700.json` 中的实际注册项逐一核对，各页面能力明细如下：
+以下路由与页面板块均对照 `root/usr/share/luci/menu.d/luci-app-mt5700.json` 和 `htdocs/luci-static/resources/view/mt5700d/` 实际代码核对：
 
-| 业务领域 | 页面名称 | `menu.d` 路由路径 | 核心能力说明 |
+| 领域 | 页面 | 路由路径 | 核心功能（对应页面真实板块） |
 |:---|:---|:---|:---|
-| 📡 **射频与基站** | **网络状态** | `admin/modem/5g/status` | 4 联射频仪表盘（RSRP / RSRQ / SINR / 综合信号评分）；**实时双 Y 轴趋势图**（支持质量底色、图例开关、缺口断点）；载波聚合（CA）频谱图；芯片 12 路微热力矩阵；MCS 动态 I/Q 星座图；**内核级流量火花线与设备侧使用量累计**（重启不丢失、定时清零）；SIM 签约速率（`^DSAMBR`）与 QoS 等级（5QI / QCI，`+C5GQOSRDP`）；双栈地址与驻网制式。 |
-| | **网络设置** | `admin/modem/5g/settings` | 5G / 4G 网络模式优先选择、SA / NSA 组网模式指定；APN 接入点分组配置（预设公众卡与物联网卡，精准剔除失效老 APN）。 |
-| | **全网扫频** | `admin/modem/5g/scan` | 全频段或指定频段邻区基站快速扫描，物理层小区参数导出；扫频期间自动优雅暂离蜂窝数据并在完成后无缝复原。 |
-| | **定时锁频** | `admin/modem/5g/schedule` | 支持锁定指定频段（Band）、频点（EARFCN）与基站物理小区 ID（PCI）；支持按日间/夜间时间策略自动轮转执行。 |
-| 🌐 **数据与链路** | **拨号设置** | `admin/modem/5g/dial` | USB NDIS 拨号与转以太网口模式无缝切换；承载网络链路状态守护与自动对账。 |
-| | **模组设置** | `admin/modem/5g/modem-settings` | 模组核心硬件元数据查询（sysfs 零 AT 识别 USB 协商速率）；SIM 卡槽切换、热插拔与 PIN 码管理；载波聚合 / DSS / VoNR 射频特性控制；软硬件复位重启与出厂重置。 |
-| | **模组升级** | `admin/modem/5g/upgrade` | 模组新固件远程推送检测；本地固件升级包安全校验与刷写。 |
-| 💬 **消息与运维** | **短信中心** | `admin/modem/5g/sms` | 支持 PDU / Text 短信收发与长短信自动合并分片；**聊天式 IM 会话界面**（双方头像、时间分隔、宽度随文收缩）；**发出记录本地 ChaCha20 加密归档**（路由闪存 2 MiB 循环配额，解决模组不写已发槽位的限制）；时间戳与 NTP 精确对齐；批量降序安全删除。 |
-| | **短信设置** | `admin/modem/5g/sms-settings` | 自定义短信中心号码（SMSC，写入回读强校验）；存储介质切换（ME 模组 FLASH / SM SIM 卡）；USSD 快捷查询（话费/流量代码）。 |
-| | **AT 调试终端** | `admin/modem/5g/terminal` | Web 原生交互式控制台，支持常用 AT 指令自动补全、历史回溯、原语调试与脱敏复制。 |
-| | **运行日志** | `admin/modem/5g/logs` | 后端内存环形缓冲 + 插件自有日志文件 + 系统 syslog 三源统一入口；日志按 **21 个业务域细分**（AT 通道 / 主动上报 / 拨号承载 / 接口防火墙 / 信号射频 / SIM / 短信 / 通话 / 通知推送 / 扫频 / 锁频 / 模组升级 / 流量 / 时间，以及运行时 / 配置 / RPC / 串口 / 任务 / 存储 / 其他），**类别由后端定类**而非前端拿正则猜；模组业务痕迹不再刷 syslog，只落内存环形缓冲与插件文件（`/tmp/mt5700d/plugin.log`，有界裁剪），仅 `ERR` 破例外发以便 `logread` 直接看到硬故障；支持关键词过滤与一键筛选「错误+警告」；通知记录留痕与企业微信/QQ 告警流追踪。 |
-| | **服务配置** | `admin/modem/5g/config` | 常驻后端参数调优、串口绑定路径选择、自动拨号守护策略、退避重试阈值设置与自愈巡检总控。 |
+| 📡 **射频与网络** | **网络状态** | `admin/modem/5g/status` | 信号强度与综合评分、SSB 波束电平、驻网与 CA 状态、流量统计（来源切换 / 持久化 / 清零）、网络·设备·SIM·APN 四页签、5 秒信号趋势；折叠面板含载波聚合、12 通道芯片温度矩阵、深度网络诊断、MCS 与 QAM 星座图。 |
+| | **网络设置** | `admin/modem/5g/settings` | **LTE 锁频**、**NR 锁频**（后端原子事务执行并回读核验，失败回滚射频）、**邻区扫描**、**5G 选项**（`C5GOPTION` 等）、**网络拒绝**原因查询（`^REJINFO` 上报）。 |
+| | **全网扫频** | `admin/modem/5g/scan` | 扫频条件（频段范围与超时 `cellscan_timeout`）、扫描结果列表与物理层小区参数查看，后台异步执行不阻塞常规查询。 |
+| | **定时锁频** | `admin/modem/5g/schedule` | 按夜间 / 日间时段自动执行锁频策略：运行状态、检测间隔与无服务超时、解锁 LTE/NR 与飞行模式切换开关、4G/5G 锁 Band / 锁频点 / 锁小区编排。**总开关位于「服务配置 → 网络与界面」**，未开启时本页显示引导空态。 |
+| 🌐 **数据与拨号** | **拨号设置** | `admin/modem/5g/dial` | **自动拨号与 APN 配置**（APN、鉴权与自动拨号参数）、**数据端口与接口模式**、**路由与 DMZ 高级转发**、**PDP 上下文管理**。 |
+| | **模组设置** | `admin/modem/5g/modem-settings` | 硬件规格与链路信息、设备标识（IMEI 等只读展示）、SIM / USIM 卡管理与卡槽控制、射频控制与 5G 增强、硬件控制与能耗管理、网络系统配置（`SYSCFGEX`）、温度监控保护（`THERM`）与硬件重置维护。 |
+| | **模组升级** | `admin/modem/5g/upgrade` | 当前模组固件版本查询、固件升级包安全校验与本地刷写流程。 |
+| 💬 **消息与运维** | **短信中心** | `admin/modem/5g/sms` | PDU / Text 收发与长短信合并，IM 聊天式会话时间轴；模组存储与本地 ChaCha20 加密已发归档合并展示（2 MiB 配额）、批量删除与重发交互。 |
+| | **短信设置** | `admin/modem/5g/sms-settings` | 短信服务参数、短信中心号码（SMSC）设置与回读、存储位置（`ME` 模组 / `SM` SIM）切换、本地缓存管理与 USSD 查询。 |
+| | **AT 调试终端** | `admin/modem/5g/terminal` | Web 交互式 AT 终端（`High` 优先级）、常用命令与更多命令快捷指令库、历史记录与输出复制。 |
+| | **运行日志** | `admin/modem/5g/logs` | 后端内存环形缓冲 + 插件日志文件（`/tmp/mt5700d/plugin.log`）+ 系统 syslog 汇聚；后端按 **21 个业务域**定类（AT / URC / 拨号 / 网络 / 信号 / SIM / 短信 / 来电 / 通知 / 扫频 / 锁频 / 固件 / 流量 / 时间 + 7 个运行系统类），支持关键词过滤与错误/警告筛选、推送通知留痕追踪。 |
+| | **服务配置** | `admin/modem/5g/config` | 服务状态（PID / 启停 / 重载 / 重启）与 4 个独立保存抽屉：**调制解调器连接**（串口/网络、by-id、外部 WebSocket 参数）、**网络与界面**（默认 DNS、定时锁频总开关、全局壁纸）、**通知与推送**（通道、时段与四类频率控制）、**推送文案**（自定义模板）。 |
 
-> 📖 **进阶文档**：
-> - [短信功能使用文档 (docs/sms-usage.md)](docs/sms-usage.md) —— 界面操作手册、关闭短信副作用、常见提示处置与验收清单。
-> - [短信链路协议与命令参考 (docs/sms-at-protocol.md)](docs/sms-at-protocol.md) —— 3GPP PDU 编解码、三条链路的 AT 命令序列、三层超时预算与实机报文核对。
+> 📖 短信相关细节另见：[短信功能使用手册](docs/sms-usage.md) · [短信链路协议与 AT 参考](docs/sms-at-protocol.md)。
 
 ---
 
@@ -475,48 +361,37 @@ sequenceDiagram
 
 ## 🎯 数据可信度与取数规范
 
-本项目贯彻一条核心准则：**界面上的每一个数字，必须能无缝追溯至模组射频寄存器或内核原生计数器的真实读数**。
-
 > [!IMPORTANT]
 > **四大取数铁律**
-> 1. **取不到如实说**：字段未上报或不可测时显示「—」或「未上报」，绝不使用 `Math.random()` 伪造，亦不使用其他参数勉强拼凑；
-> 2. **缺口不连线**：信号趋势图某周期未能采集到有效读数时记录 `null`，绘图严格按断点断开，杜绝绘制伪造的平滑假线；
-> 3. **实时速率精准计算**：由相邻两次内核统计计数器的真实增量除以物理时间差换算得出，绝不用累计值随意均摊；
-> 4. **链路全透明可核对**：取数集中于标准 3GPP AT 命令与 sysfs 节点，任何维护者均可在路由终端自行复现验证。
+> 1. **取不到如实说**：未上报或不可测显示「—」，绝不伪造随机数或用其他指标拼凑；
+> 2. **缺口不连线**：趋势采集失败记录 `null`，SVG 折线按缺口断开；
+> 3. **速率按增量差分**：相邻两次真实字节计数差除以真实时间间隔，不用累计值均摊；
+> 4. **链路可复现**：指标均可追溯到具体 AT 命令或 sysfs 节点，终端即可复核。
 
-### 核心指标取数对照表
-
-| 监控项 | 取数来源 / 节点 | 备注与机制 |
+| 监控项 | 来源命令 / 节点 | 说明 |
 |:---|:---|:---|
-| RSRP / RSRQ / SINR | `AT^HCSQ`（手册 13.5） | 严格按制式解析字段表，`255` 编码值如实判定为不可测 |
-| 驻留小区 / 频段 / PCI | `AT^MONSC` · `AT^HFREQINFO?` | 优先取 `^MONSC` 驻留小区，缺项由 `^HCSQ` 补齐 |
-| 实时速率 / 本次使用量 | WAN 区域模组物理网口 `sysfs` 计数器，或模组 `AT^DSFLOWQRY` | 来源可手动切换；默认走物理网卡，**全程不下发 AT**，零串口负担 |
-| 签约速率 (AMBR) | `AT^DSAMBR=<cid>`（手册 16.17） | 4G/5G 均可用；取不到时以 `AT+C5GQOSRDP` 的 Session-AMBR 兜底 |
-| QoS 等级 (5QI / QCI) | `AT+C5GQOSRDP=<数据 cid>`（3GPP TS 27.007） | 只读数据承载的等级字段并校验应答 CID；`0`（由网络选择）按未上报显示 |
-| SIM 状态 / IMSI / ICCID | `AT+CPIN?` / `AT+CIMI` / `AT^ICCID?` | 状态机分层核对，防止误报就绪 |
-| 芯片温度矩阵 | `AT^CHIPTEMP?`（手册 17.1.1） | 12 路硬件测温点逐路定级，仪表盘以**最高通道结温**评定整体散热 |
-| 发射功率 | `AT^NTXPOWER?`（NR）/ `AT^TXPOWER?`（LTE） | NR 模式下 `AT^TXPOWER?` 恒报错属模组硬件正常行为 |
+| RSRP / RSRQ / SINR | `AT^HCSQ` + `AT^MONSC` 优先 | 按制式字段表解析，`255` 编码视为不可测 |
+| 频段 / ARFCN / PCI | `AT^HFREQINFO?` · `AT^MONSC` | 真实驻留参数，缺失时不编造默认值 |
+| SSB 波束电平 | `AT^NRSSBID?` | 8 路波束实测 RSRP 与五档分级，仅按上报展示 |
+| 芯片温度 | `AT^CHIPTEMP?` | 12 路测温点，以最高通道温度评定散热状态 |
+| 实时上下行速率 | `sysfs` `rx/tx_bytes` 差分（默认）或 `AT^DSFLOWQRY` | 由 `usage_source` 决定；默认零 AT 负担 |
+| 签约速率 (AMBR) | `AT^DSAMBR=<cid>`（`AT+C5GQOSRDP` 兜底） | 4G/5G 均支持，取不到如实显示 |
+| QoS 等级 (5QI / QCI) | `AT+C5GQOSRDP=<数据 cid>` | 校验应答 CID；`0`（网络自选）显示未上报 |
+| SIM / 标识 | `AT+CPIN?` / `AT+CIMI` / `AT^ICCID?` | 分层核对，防止误报 SIM 就绪 |
 
-#### 流量统计口径与来源开关
+### 流量统计口径与持久化
 
-累计用量与实时速率共用同一套口径：**只统计 WAN 防火墙区域**，自动识别模组创建的
-物理网口，不写死任何网卡名。显式排除 `br-lan` 及其 VLAN 子接口、`lo` 与 LAN 区域网卡。
-识别顺序为：WAN 区域成员 ∩ USB 模组网口 → WAN 区域内其它物理网口 → 候选全无时
-「非 LAN 归属的 USB 网卡」；全部取不到则停止统计，累计值保留，**绝不回退 LAN 侧计数器**。
+- **只统计 WAN 侧模组网口**：自动识别防火墙 `wan` 区域与 USB 模组物理网卡的交集（排除 `br-lan`、VLAN 子接口、`lo` 和 LAN 侧网卡）；识别不到时停止统计并保留历史累计，**绝不回退去算 LAN 口**。
+- **来源切换（`usage_source`）**：
 
-来源由 `mt5700d.config.usage_source` 控制，也可在「网络状态 → 本次使用量」里切换：
-
-| 取值 | 数据源 | 粒度 / 代价 |
+| 取值 | 数据源 | 粒度与代价 |
 |:---|:---|:---|
-| `netdev`（默认） | WAN 区域模组物理网口的 `/sys/class/net/<dev>/statistics/{rx,tx}_bytes` | 1 秒，零 AT 负担 |
-| `modem` | 模组 `AT^DSFLOWQRY` 的 DS 累计收发字节（手册 16.12，16 位十六进制） | 2 秒（复用既有状态缓存），速率为 2 秒粒度 |
+| `netdev`（默认） | WAN 区域模组物理网口的 `/sys/class/net/<dev>/statistics/{rx,tx}_bytes` | 1s 差分，零 AT 负担；`netrate` 与后端 `UsageTracker` 同源 |
+| `modem` | 模组 `AT^DSFLOWQRY` DS 累计字节（16 进制解析） | 2s 粒度（复用状态缓存），实时速率与累计用量同口径 |
 
-切换会写入 UCI 并热更新；统计器按 `device` 标签变化自动重新基线，累计值保留。
-`netrate` 在 `modem` 来源下转发到 Rust 后端取同一份 DS 累计值，保证速率与使用量同口径。
-「清零」只重置插件侧累计与基线，不会下发 `AT^DSFLOWCLR` 清除模组全局计数。
-
-DNS 下发同样按「USB 模组网口 + WAN 区域」自动反查承载接口：IPv4 DNS 下发给直接绑定
-模组网口的接口，IPv6 DNS 下发给经 `@别名` 引用它们的接口，不再绑定具体接口名称。
+- 「清零」只重置插件侧基线与累计值，不下发 `AT^DSFLOWCLR` 清模组全局计数；`usage_reset_day`（1–31）控制每月自动清零日（小月自动顺延到月末最后一天）。
+- **持久化**：默认计数状态写入 tmpfs `/tmp/mt5700-usage.json`（重启后重新累计）；在页面开启「持久化」后额外写入 overlay `/etc/mt5700d-usage.json`（最多每 10 分钟落盘一次，保护闪存），重启后恢复。
+- **DNS 下发**：按模组 USB 物理网口 + `wan` 区域反查承载接口，不写死网卡名；IPv6 DNS 只下发给经 `@别名` 引用这些接口的 IPv6 承载接口，且仅在 PDP 确实取得 IPv6 地址时写入（未取到自动清掉旧 v6 DNS）。
 
 ---
 
@@ -524,117 +399,135 @@ DNS 下发同样按「USB 模组网口 + WAN 区域」自动反查承载接口�
 
 ## 🔔 事件通知与远程告警
 
-系统支持将模组硬件事件与链路状态实时外发至远程通道，支持**企业微信机器人**与 **QQ 机器人（官方 API v2）**。
+支持**企业微信机器人 Webhook** 与 **QQ 官方机器人 API v2** 双通道独立开关推送；凭据支持环境变量注入（`QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`），避免 AppSecret 明文落盘 UCI。
 
-### 事件类型与投递机制
+| 事件类型 | 触发源 | 投递策略 |
+|:---|:---|:---|
+| 新短信到达 | URC `+CMTI:`（长短信合并完成后） | 实时优先直发，不受信号类防刷屏间隔限制 |
+| 电话呼入 | URC `RING` | 实时优先直发，包含主叫号码与时间 |
+| 短信存储满 | URC `^SMMEMFULL` | 即时告警，提醒清理避免漏收 |
+| 信号变化 / 网络切换 | 信号巡检（`notify_poll_*`） | 在设定时段（默认全天，间隔默认 300s，变化阈值默认 3 dB）内比对变化推送 |
+| 定时状态简报 | 固定周期定时器 | 按 `notify_timer_interval`（分钟，默认 10）固定周期发送快照，不受信号变化节流影响 |
 
-| 事件类型 | 触发源 | 投递时效 | 机制说明 |
-|:---|:---|:---|:---|
-| **新短信到达** | 模组 URC `+CMTI:` | **即时直发** | 自动提取短信中心时间戳，长短信合并完成后即刻推送。 |
-| **电话呼入** | 模组 URC `RING` | **即时直发** | 上报呼叫方号码与事件时刻。 |
-| **短信存储告警** | 模组 URC `^SMMEMFULL` | **即时直发** | 存储区达到上限时告警，提醒清理避免漏收。 |
-| **信号突变与网络切换** | 后端巡检（`notify_poll_*`） | **受限直发** | 仅在指定巡检时段生效；受 `notify_signal_min_interval` 最小间隔保护。 |
-| **定时状态简报** | 定时器（`notify_timer_interval`） | **周期心跳** | 默认 10 分钟一次，上报当前网络质量快照与短信存储占用。 |
+**防刷屏与时段治理（三层独立机制）**
+1. **通道配额节流（`qq_max_per_minute`，默认 10 条/分钟，同时约束企微与 QQ）**：按间隔排队发送不丢弃（短信与来电等实时事件豁免立即直发），避免触发 QQ 平台频控；设 `0` 不限制。
+2. **信号变化最小间隔（`notify_signal_min_interval`，默认 60 分钟）**：生产者侧闸门，抑制 4G/5G 边缘反复跳水刷屏；被压住的累计变化到点后补推（保留基线不丢失）。
+3. **四类事件独立限频与时段窗（`notify_limit_sms` / `notify_limit_call` / `notify_limit_memory` / `notify_limit_signal`）**：可分别为短信、来电、存储满、信号设置最小间隔与允许推送时段；窗外策略支持 `defer`（延迟到窗口开启补发，仅留最新一条）或 `drop`（丢弃不补陈旧消息）。
 
-### QQ 机器人富文本卡片与防刷屏机制
-
-- **Markdown 卡片模板**：推送新短信、巡检报告与切换提醒时，自动组装为包含二级标题、引用区与状态对比表的 Markdown 富文本卡片；
-- **内嵌跳转键盘**：富文本底部可附带「打开管理页」一键跳转按钮（自动识别 `network.lan.ipaddr` 填充）；
-- **二级防刷屏保护**：
-  1. **信号通知最小间隔 (`notify_signal_min_interval`)**：默认 60 分钟，基线动态保留，彻底解决模组在 4G/5G 覆盖边缘来回跳水导致的频繁轰炸；
-  2. **平台通道节流 (`qq_max_per_minute`)**：默认 10 条/分钟，超额消息进入滑动窗口排队发送，避免撞上 QQ 官方频控封禁。
+QQ 富文本支持 Markdown 卡片（`qq_msg_format=auto` 优先富文本失败回落纯文本）、「打开管理页」内嵌按钮（`qq_keyboard_enabled`，默认关）、自定义菜单（`qq_menu_enabled`）以及 `bind` 自动绑定模式；推送文案可在「服务配置 → 推送文案」自定义（支持 `{sender}` / `{content}` / `{time}` / `{kind}` / `{count}` 占位符与全局前缀 `notify_tpl_prefix`）。
 
 ---
 
 <a id="uci"></a>
 
-## 🛠️ UCI 配置参考 (`/etc/config/mt5700d`)
+## 🛠️ UCI 配置参考（`/etc/config/mt5700d`）
 
-以下为系统核心配置段的典型参考：
+以下列出常用核心配置项及**默认值**（与 `root/etc/config/mt5700d` 一致；完整可选项与注释以安装后的 `/etc/config/mt5700d` 和 LuCI「服务配置」页为准）：
 
 ```ini
 config mt5700d 'config'
-    option enabled '1'                        # 服务总开关：1=启用，0=禁用
-    option connection_type 'SERIAL'           # 通信模式：SERIAL(串口) / TCP(网络调试回环)
-    option serial_port 'auto'                 # 串口绑定：auto(自动探测) / /dev/serial/by-id/* / /dev/ttyUSB*
-    option autodial_enable '1'                # 自动拨号守护总控：1=启用，0=关闭
-    option autodial_mode '1'                  # 拨号工作模式：1=USB网卡模式，2=转以太网口模式
-    option iface_v4 'auto'                    # IPv4 承载接口：auto=自动复用/创建 / 接口名
-    option iface_v6 'auto'                    # IPv6 承载接口：auto=跟随 IPv4 / none / 接口名
-    option manage_interface '1'               # 接口纳管：1=缺失时自动建接口与绑定防火墙，0=纯手动
-    option cellscan_timeout '180'             # 扫频超时保护阈值(秒)
+    option enabled '1'                        # 后端服务总开关
+    option ui_mode 'normal'                   # 界面模式：normal 普通 / minimal 极简（Material Design 3）
+    option wallpaper_enabled '1'              # 背景壁纸开关（仅视觉层）
 
-    # --- RPC 认证密钥（外部 WebSocket 与 LuCI 内部 ubus 相互独立）---
-    option ubus_auth_key ''                   # LuCI 内部 ubus 额外认证密钥（rpcd ucode 注入；留空不校验）
-    option websocket_auth_key ''              # 外部 WebSocket 握手令牌（仅 ws://；留空不校验，配置页可随机生成）
+    # --- AT 连接通道 ---
+    option connection_type 'SERIAL'           # SERIAL（串口 PCUI，默认）/ NETWORK（网络 TCP 备用）
+    option serial_port 'auto'                 # auto 自动探测（优先 PCUI）/ by-id 路径 / ttyUSB* / custom
+    option serial_port_custom '/dev/ttyUSB1'  # serial_port='custom' 时使用的自定义路径
+    option network_host '192.168.8.1'         # NETWORK 模式的模组地址
+    option network_port '20249'               # NETWORK 模式的模组 AT 端口
+    option network_allow_wan '0'              # 是否允许模组网络接口被外网侧访问（安全开关）
 
-    # --- 外部 WebSocket RPC（默认关闭，供外部服务 / 插件接入）---
-    option ws_rpc_enabled '0'                 # 外部 WebSocket RPC 总开关：1=启用，0=关闭（默认）
-    option ws_rpc_port '6767'                 # 监听端口（1~65535，默认 6767）
-    option ws_rpc_scope 'local'               # 监听范围：local=本机 127.0.0.1（默认）/ lan=局域网 0.0.0.0
+    # --- 自动拨号与接口纳管 ---
+    option autodial_enable '1'                # 自动拨号对齐总控
+    option autodial_mode '1'                  # 1=USB 网卡模式 / 2=转网口模式
+    option iface_v4 'auto'                    # IPv4 承载接口：auto 复用或创建 / 手动指定
+    option iface_v6 'auto'                    # IPv6 承载接口：auto 跟随 IPv4 / none / 手动指定
+    option manage_interface '1'               # 1=自动建接口、下发 DNS、绑定 wan 防火墙；0=纯手动
+    option cellscan_timeout '180'             # 全网扫频超时秒数（下限 10）
+    option dns_enable '1'                     # 拨号成功后下发默认 DNS
+    option dns_exclusive '1'                  # 1=peerdns=0 忽略运营商 DNS；0=运营商 DNS 排在自己后面兜底
 
-    # --- 远程事件通知配置 ---
-    option notify_enabled '1'                 # 事件通知总开关
-    option notify_timer_interval '10'         # 定时状态报告推送周期(分钟，默认 10)
-    option notify_signal_min_interval '60'    # 信号变化通知最小间隔(分钟，防刷屏保护)
+    # --- RPC 认证与外部 WebSocket（相互独立）---
+    option ubus_auth_key ''                   # 后端 ubus 对象 mt5700d 额外认证密钥（ucode 自动注入）
+    option ws_rpc_enabled '0'                 # 外部 WebSocket RPC 总开关（默认关闭）
+    option ws_rpc_port '6767'                 # WS 监听端口
+    option ws_rpc_scope 'local'               # local=127.0.0.1 / lan=0.0.0.0
+    option websocket_auth_key ''              # 外部 WS 握手令牌（ws:// 使用；留空不校验）
 
-    # 企业微信通道
-    option wechat_enabled '0'                 # 企业微信推送开关
-    option wechat_webhook ''                  # 企业微信群机器人 Webhook 地址
+    # --- 通知推送与频率控制 ---
+    option notify_enabled '1'                 # 通知总开关（关闭后仅写本地通知日志）
+    option notify_sms '1'                     # 新短信推送开关
+    option notify_call '1'                    # 来电推送开关
+    option notify_memory_full '1'             # 存储满推送开关
+    option notify_signal '1'                  # 信号类推送开关
+    option notify_timer_interval '10'         # 定时简报周期（分钟，1-1440）
+    option notify_signal_min_interval '60'    # 信号变化通知最小间隔（分钟）
+    option qq_max_per_minute '10'             # 平台主动消息节流条数/分钟（同时作用于企微与 QQ）
 
-    # QQ 官方机器人通道 (API v2)
-    option qq_enabled '0'                     # QQ 机器人推送开关
-    option qq_app_id ''                       # 开放平台 AppID
-    option qq_app_secret ''                   # 开放平台 AppSecret
-    option qq_target_type 'c2c'               # 目标类型：c2c(单聊) / group(群聊) / channel(频道)
-    option qq_target_id ''                    # 接收者 OpenID
-    option qq_msg_format 'auto'               # 消息格式：auto(Markdown优先) / text
-    option qq_keyboard_enabled '1'            # 是否附带内嵌跳转键盘
-    option qq_max_per_minute '10'             # 官方主动消息每分钟节流阈值
+    option wechat_enabled '0'                 # 企业微信通道开关
+    option wechat_webhook ''                  # 企业微信群机器人 Webhook
+    option wechat_msg_format 'text'           # text / markdown / markdown_v2
+
+    option qq_enabled '0'                     # QQ 机器人通道开关
+    option qq_app_id ''                       # 可用环境变量 QQ_BOT_APP_ID 注入
+    option qq_app_secret ''                   # 建议留空用环境变量 QQ_BOT_APP_SECRET 注入
+    option qq_target_type 'group'             # group / c2c / channel / bind（自动绑定）
+    option qq_target_id ''                    # 对应类型的 OpenID / 群 OpenID（bind 模式自动写回）
+    option qq_msg_format 'auto'               # auto（Markdown 优先失败回落）/ markdown / text
+    option qq_keyboard_enabled '0'            # 富文本附带「打开管理页」按钮
+
+    # --- 流量、短信与定时锁频 ---
+    option usage_source 'netdev'              # 流量来源：netdev（sysfs 零 AT）/ modem（AT^DSFLOWQRY）
+    option usage_reset_day '1'                # 每月自动清零日（1~31，小月取月末）
+    option sms_storage 'ME'                   # 默认短信存储区：ME 模组 FLASH / SM SIM 卡
+    option schedule_enabled '0'               # 定时锁频总开关（默认关闭，在「服务配置 → 网络与界面」开启）
+
+    # --- 日志文件（tmpfs 有界裁剪）---
+    option log_plugin_file_enabled '1'         # 业务日志写入插件文件
+    option log_plugin_file '/tmp/mt5700d/plugin.log'
+    option log_plugin_max_bytes '524288'       # 插件日志上限（默认 512 KiB）
+    option log_file '/tmp/mt5700d-notifications.log'  # 通知日志路径（上限默认 256 KiB）
 ```
 
 ---
 
 <a id="compat"></a>
 
-## 📋 OpenWrt 版本兼容性与架构支持
+## 📋 OpenWrt 兼容性与硬件架构
 
-| OpenWrt 版本 | 对应分支 | 包管理器 | 产物格式 | 支持状态 | 运行说明 |
+CI（`build-openwrt.yml`）使用 6 个官方构建矩阵：3 档硬件架构 × 2 个 OpenWrt 版本（`25.12.x` 产 `.apk`、`24.10.x` 产 `.ipk`），每个矩阵同时产出标准与 Deck 两套单包。
+
+| OpenWrt 版本 | 构建来源 / 分支 | 包管理器 | 产物格式 | 支持状态 | 说明 |
 |:---|:---|:---:|:---:|:---:|:---|
-| **25.12.x** | SNAPSHOT (25.x) | `apk` | `.apk` | ✅ **官方 CI 构建发布** | 覆盖三档硬件架构；iStoreOS 25.x 完美兼容 |
-| **24.10.x** | `openwrt-24.10` | `opkg` | `.ipk` | ✅ **官方 CI 构建发布** | 长期支持版，当前生产主力推荐 |
-| **23.05.x** | `openwrt-23.05` | `opkg` | `.ipk` | ⚠️ 依赖满足，建议验证 | `luci-base` 自本代起内置 `rpcd-mod-ucode`，具备加载环境 |
-| ≤ 22.03 | `openwrt-22.03` 及更早 | `opkg` | `.ipk` | ❌ **开箱不可用** | 默认缺少 `rpcd-mod-ucode` 运行环境，无法注册 RPC 接口 |
+| **25.12.x** | CI 25.12 构建环境 | `apk` | `.apk` | ✅ **CI 直接构建发布** | 3 档架构齐全；iStoreOS 25.x 请按 `/etc/apk/arch` 选 `aarch64_generic` 或对应架构 |
+| **24.10.x** | CI `24.10` 构建环境 | `opkg` | `.ipk` | ✅ **CI 直接构建发布** | 3 档架构齐全，生产主力版本 |
+| **23.05.x** | 社区依赖推导 | `opkg` | `.ipk`（自行适配） | ⚠️ 未纳入 CI 构建 | 需宿主具备 `rpcd-mod-ucode` 与 ucode 运行时，建议先验证 |
+| ≤ 22.03 | — | `opkg` | — | ❌ **不可用** | 默认缺少 ucode / `rpcd-mod-ucode` 环境；仅支持 ucode 版 LuCI 渲染链，不支持纯 Lua LuCI |
 
-### 硬件架构覆盖
-
-- **`x86_64`**：软路由、工控机、PVE / ESXi / Hyper-V 虚拟机；
-- **`aarch64_cortex-a53`**：MediaTek Filogic (MT7981 / MT7986 / MT7988)、Qualcommax 等固件；
-- **`aarch64_generic`**：Arm SystemReady (armsr / armv8)、通用 64 位 ARM 路由及 iStoreOS。
+**CI 预编译架构**：`x86_64`（软路由/虚拟机）、`aarch64_cortex-a53`（MT798x Filogic 等 Cortex-A53 平台）、`aarch64_generic`（armsr / 通用 ARMv8 固件）。安装前请以目标设备的 `/etc/apk/arch` 或 `OPENWRT_ARCH` 为准。
 
 ---
 
 <a id="tests"></a>
 
-## 🧪 本地测试与质量保证
+## 🧪 本地测试与质量门禁
 
-仓库配备了完善的前后端零依赖静态单测与端到端模拟用例，提交代码前可按以下命令进行验证：
+提交代码前建议执行与 CI 一致的门禁检查：
 
 ```sh
-# 1. 静态语法与代码规范检查 (无外部依赖，秒级完成)
+# 1. 零依赖静态检查（JS 语法 / JSON 合法性 / LF 与 BOM / 路由完整性）与全部 Node 单元测试
 node tests/static-check.js
 for f in tests/*-test.js; do node "$f" || exit 1; done
 
-# 2. Rust 后端编译、单元测试与 Clippy（生产段与测试段都必须 0 告警）
+# 2. Rust 后端编译测试与 Clippy 零告警（生产与测试段均检查）
 (cd src/rust && cargo test --locked && cargo clippy --all-targets -- -D warnings)
 
-# 3. 模组与 RPC 全链路端到端模拟测试 (mock-modem + 真实后端 + 测试回环 RPC，生产 RPC 走 ubus)
+# 3. 全链路模拟端到端测试（mock-modem + 真实 Rust 后端 + 测试 RPC 回环）
 sh tests/mock-modem/run-e2e.sh
 ```
 
-CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell 语法/shellcheck（error 级）→ `cargo test` → `cargo clippy -D warnings` → mock 模组 e2e。
-
-外部 WebSocket RPC 的配置/协议/文档契约由 `tests/ws-rpc-config-test.js` 与 `src/rust/src/ws_rpc.rs` 的单元测试、真实 axum WebSocket 集成测试共同覆盖；接口与帧格式详见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
+CI 门禁链：`static-check` → Node 单测 → Shell 语法 / shellcheck（error 级）→ `cargo test` → `cargo clippy -D warnings` → mock 模组端到端测试。外部 WebSocket 协议与配置契约由 `tests/ws-rpc-config-test.js` 及 `ws_rpc.rs` 单元 / 集成测试共同覆盖。
 
 ---
 
@@ -643,52 +536,43 @@ CI 门禁与本地一致：`static-check` → 零依赖 Node 单测 → Shell �
 ## ❓ 常见问题排错 (FAQ)
 
 <details>
-<summary><b>1. 为什么安装后打开页面提示「后端未就绪 / 连接被拒绝」？</b></summary>
+<summary><b>1. 打开页面提示「后端未就绪 / 连接失败」？</b></summary>
 
-请按以下顺序排查：
-1. 检查后端服务是否正常运行：`service mt5700d status` 或 `ubus call service list '{"name":"mt5700d"}'`；
-2. 检查后端 ubus 对象是否已注册：`ubus list | grep mt5700d`，并可直接验证 `ubus call mt5700d at '{"cmd":"ATI"}'`（RPC 走 rpcd 进程内 ubus 直调，不再依赖 `nc` 或 TCP 端口；对象缺失时查 `logread -e mt5700d` 确认后端是否已连上 ubusd）；
-3. 检查串口是否被其他进程（如 QModem、minicom、chat 等）独占抢占；
-4. 确认系统是否存在 `rpcd-mod-ucode` 插件（OpenWrt 23.05+ 默认提供）。
-
+1. 检查服务与进程：`service mt5700d status`；查看 ubus 对象是否注册：`ubus list | grep mt5700`（应看到后端 `mt5700d`）。
+2. 直调后端测试 AT 通道：`ubus call mt5700d at '{"cmd":"ATI"}'`。若失败，检查模组是否插好、`serial_port` 探测是否找到 PCUI 口、串口是否被 QModem / minicom / chat 等进程抢占。
+3. 确认 `rpcd` 已加载 ucode 插件并重启生效：`/etc/init.d/rpcd restart`，再清 LuCI 缓存 `rm -f /tmp/luci-indexcache.* /tmp/luci-modulecache/*`。
 </details>
 
 <details>
-<summary><b>2. 为什么提示「有 IP 地址却无法上网」？</b></summary>
+<summary><b>2. 模组显示有 IP 地址，但局域网终端无法上网？</b></summary>
 
-1. 检查防火墙 NAT 区域：在终端执行 `uci show firewall | grep 'network=.*MT5700M'`，确认 `MT5700M` 承载接口已正确登记入 `wan` 防火墙区域；
-2. 执行一键接口与防火墙自愈脚本：`/etc/init.d/mt5700d ensure_interfaces`；
-3. 查看当前 nftables 规则是否包含模组接口：`nft list chain inet fw4 srcnat`。
-
+1. 确认承载接口登记到了 `wan` 防火墙区域：`uci show firewall | grep 'network=.*MT5700M'`。
+2. 手动触发一次接口与防火墙编排（后端 CLI 别名）：`/etc/init.d/mt5700d ensure_interfaces`，再执行 `service mt5700d restart` 或重插模组触发重拨。
+3. 检查 NAT 规则是否生效：`nft list chain inet fw4 srcnat`。若你显式设置了 `manage_interface='0'`，防火墙和接口需自行维护。
 </details>
 
 <details>
-<summary><b>3. 外部 WebSocket RPC 无法连接/被拒绝？</b></summary>
+<summary><b>3. 外部 WebSocket RPC 连不上或鉴权失败？</b></summary>
 
-1. 确认配置已启用并提交：`uci show mt5700d | grep ws_rpc`，`ws_rpc_enabled='1'`；保存后重启服务 `service mt5700d restart`；
-2. 检查监听是否建立：`netstat -lnt 2>/dev/null | grep -E ':(6767)\b'`；`local` 只监听 `127.0.0.1`，跨设备访问需把 `ws_rpc_scope` 改为 `lan`（并确认防火墙放行该 TCP 端口）；
-3. 若返回 401：说明已配置 `websocket_auth_key`，请确认握手携带 `?token=<websocket_auth_key>` 或 `Authorization: Bearer <websocket_auth_key>`（该令牌与 LuCI 内部 `ubus_auth_key` 独立，可在配置页手动输入或「随机生成」）；留空则不校验外部连接，`lan` 监听时强烈建议设置；
-4. 查看后端日志：`logread -e mt5700d | tail`，端口占用/权限不足会在启动时记录 `外部 WebSocket RPC 启动失败`，但不影响 LuCI 正常使用；
-5. 协议、帧格式与客户端示例见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
-
+1. 确认已启用并生效：`uci show mt5700d | grep ws_rpc`，修改后重启服务 `service mt5700d restart`。
+2. 检查端口监听：默认仅 `local` 绑 `127.0.0.1:6767`（跨设备访问需在「调制解调器连接」或 UCI 设 `ws_rpc_scope='lan'`，并放行路由器防火墙对应 TCP 端口）。
+3. 若返回 401：检查是否配置了 `websocket_auth_key`，握手需带 `?token=<密钥>` 或请求头 `Authorization: Bearer <密钥>`。注意它与 `ubus_auth_key` 是两套独立密钥。`lan` 模式下留空令牌不会拒绝连接（仅记日志告警），请主动设置。
+4. 浏览器跨端口连接受 Origin 白名单约束：默认同源及 LuCI `uhttpd` 的 `listen_http` / `listen_https` 端口（如 80/443）访问 `6767` 会被放行，其他来源站点页面会被拦截。完整帧格式见 [`docs/ws-rpc-api.md`](docs/ws-rpc-api.md)。
 </details>
 
 <details>
-<summary><b>4. 为什么与 QModem 互不兼容？</b></summary>
+<summary><b>4. 「定时锁频」页面提示「功能未启用」？</b></summary>
 
-MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件均需要独占该串口下发业务控制指令。若两者同时常驻，会造成指令交叉穿插、回执匹配错位（如将短消息应答当成拨号应答）甚至引起模组通信通道死锁。使用本插件无需配合 QModem。
-
+定时锁频总开关默认是关闭的（`schedule_enabled='0'`），为避免用户配好规则后意外锁频。请到 **「服务配置 → 网络与界面」**（或 UCI 执行 `uci set mt5700d.config.schedule_enabled='1' && uci commit mt5700d`）开启总开关并保存，再返回「定时锁频」页即可显示完整时段编排表单。
 </details>
 
 <details>
-<summary><b>5. 为什么安装后 LuCI 里看不到菜单，手动输入地址也报错？</b></summary>
+<summary><b>5. 安装后 LuCI 看不到菜单或手动输地址报错？</b></summary>
 
-插件是纯 ucode：菜单由 `menu.d/*.json` 经 `dispatcher.uc` 渲染，RPC 由 `rpcd/ucode/mt5700.uc` 注册。宿主 LuCI 没有 ucode 运行时（仅 Lua 的旧版或二次定制固件），或 rpcd 未重载、菜单缓存未清，都会导致菜单不显示。
+本插件 LuCI 菜单基于 `menu.d/*.json` + `dispatcher.uc`，RPC 基于 `rpcd/ucode/mt5700.uc`，**仅兼容带 ucode 运行时的 LuCI（OpenWrt 23.05+），不兼容纯 Lua 版 LuCI**。
 
-1. 自查：`opkg list-installed | grep -E 'rpcd-mod-ucode|ucode'`（`apk` 用 `apk info`）、`ubus list | grep mt5700`；
-2. 缺依赖按软件源包名补装，再执行 `/etc/init.d/rpcd restart` 与 `rm -f /tmp/luci-indexcache.* /tmp/luci-modulecache/*`；
-3. 仅 Lua 架构的固件补包也无法渲染 `menu.d`，请升级固件或换用 OpenWrt / ImmortalWrt 主线（23.05+）。插件只兼容 ucode，不兼容 Lua。
-
+1. 检查依赖：OpenWrt 23.05 需安装 `rpcd-mod-ucode`（`opkg install rpcd-mod-ucode`；`apk` 用 `apk add rpcd-mod-ucode`）。
+2. 重启 `rpcd` 并清缓存：`/etc/init.d/rpcd restart && rm -f /tmp/luci-indexcache.* /tmp/luci-modulecache/*`，然后退出 LuCI 重新登录。
 </details>
 
 ---
@@ -697,36 +581,33 @@ MT5700M 模组只有一个主控制 AT 串口（PC UI）。QModem 与本插件�
 
 ## 📄 许可证与开源声明
 
-本项目遵循 **GNU General Public License v3.0 (GPL-3.0-only)** 开源协议发布，完整条款见根目录 [`LICENSE`](LICENSE)。
+本项目代码遵循 **GNU General Public License v3.0 only (GPL-3.0-only)** 发布，完整条款见根目录 [`LICENSE`](LICENSE)。
 
 <details>
 <summary><b>角色素材与知识产权声明</b></summary>
 
-本项目界面引用了**两部不同作品**的角色形象，均不在 GPL-3.0-only 授权范围内：
+界面装饰使用了**两部不同作品**的角色形象，**不包含在 GPL-3.0-only 授权范围内**：
 
-- **英雄区头像**（`mascot.png`）：《异环》（NTE / Neverness to Everness）的「薄荷」（Mint），
-  著作权归苏州幻塔网络科技有限公司（Hotta Studio）/ 完美世界游戏。
-- **PC / 移动端背景**（`bg/character-{pc,mobile}-{dark,light}.webp`）：《蔚蓝档案》（Blue Archive）
-  的「阿罗娜 / 彩奈」（Arona，浅色）与「普拉娜」（Plana，深色），
-  权利标注 `© NEXON Games Co., Ltd. & Yostar, Inc.`（国服含上海悠星网络科技有限公司）。
+- **英雄区头像**（`mascot.png`）：《异环》（NTE / Neverness to Everness）的「薄荷」（Mint），著作权归苏州幻塔网络科技有限公司（Hotta Studio）/ 完美世界游戏。
+- **PC / 移动端背景**（`bg/character-{pc,mobile}-{dark,light}.webp`）：《蔚蓝档案》（Blue Archive）的「阿罗娜 / 彩奈」（Arona，浅色）与「普拉娜」（Plana，深色），权利标注 `© NEXON Games Co., Ltd. & Yostar, Inc.`（国服含上海悠星网络科技有限公司）。
 
-- **授权状态**：本仓库尚未取得权利人的书面许可，也未留存可核验的官方开放许可；项目开源或非商业使用的描述均不构成权利人的授权。
-- **保留决定与分发风险**：按维护者决定，上述素材继续保留在界面与安装包内作装饰用途。这不是权利人的授权，也不能仅凭素材与 GPL 代码同包分发就断言其属于 GPLv3 所称的独立聚合。安装包会附带 `ARTWORK-NOTICE.txt` 说明权利归属；若权利人提出异议，将移除或替换。
-- **完整清单**：逐文件尺寸与 SHA-256 指纹、角色识别依据、图稿性质、授权状态与处置要求见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) 第 2 节。背景图为二次创作插画，绘师与原始出处未在仓库内留存，角色身份识别未经权利人确认。
+- **授权状态**：本仓库**尚未取得权利人的书面许可**，也未留存可核验的官方开放许可；项目的开源或非商业使用描述均不构成权利人的授权。
+- **保留决定与分发风险**：按维护者决定，上述素材继续保留在界面与安装包内作装饰用途。这并非权利人授权，也不能仅凭素材与 GPL 代码同包分发就断言其属于 GPLv3 所称的独立聚合。安装包附带 `ARTWORK-NOTICE.txt` 说明权利归属；若权利人提出异议，将移除或替换。
+- **完整清单**：逐文件尺寸、SHA-256 指纹、角色识别依据与处置要求见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) 第 2 节。背景图为二次创作插画，绘师与原始出处未在仓库留存，角色身份识别未经权利人确认。
 
 </details>
 
 <details>
 <summary><b>第三方软件依赖与许可证</b></summary>
 
-Rust 后端依赖各自保留上游许可证。正式 APK / IPK 会附带逐项依赖清单及许可证全文，安装后位于 `/usr/share/licenses/luci-app-mt5700/RUST-DEPENDENCIES.md`；同一目录还包含项目 GPL-3.0 全文、角色素材声明 `ARTWORK-NOTICE.txt`，以及 Mozilla CA 根证书数据所用的 `CDLA-Permissive-2.0` 完整协议。项目代码的 GPL-3.0-only 不会覆盖第三方依赖或角色素材。更多细节见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+Rust 后端依赖各自保留上游许可证。正式安装包附带逐项依赖清单及许可证全文，安装后位于 `/usr/share/licenses/luci-app-mt5700/RUST-DEPENDENCIES.md`；同一目录还包含 GPL-3.0 全文、角色素材声明 `ARTWORK-NOTICE.txt` 以及 `webpki-roots` 根证书数据所用的 `CDLA-Permissive-2.0` 协议全文。项目代码的 GPL-3.0-only 不覆盖第三方依赖或角色素材。更多细节见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 </details>
 
 <details>
 <summary><b>商标与指称使用</b></summary>
 
-`OpenWrt`、`ImmortalWrt`、`LuCI`、`MT5700M` 等商标与标识均归各自权利人所有。本仓库中对相关名称的引用仅用于客观指示运行平台、系统组件及硬件型号，不代表任何形式的官方背书或授权合作。
+`OpenWrt`、`ImmortalWrt`、`LuCI`、`MT5700M` 等商标与标识归各自权利人所有。仓库中对这些名称的引用仅用于客观指示运行平台、系统组件与硬件型号，不代表官方背书或授权合作。
 
 </details>
 
@@ -739,7 +620,7 @@ Copyright (C) 2026 LianXia233
 SPDX-License-Identifier: GPL-3.0-only
 ```
 
-本项目代码依据 **GNU General Public License v3.0 only** 授权。你可以在许可证规定的范围内使用、研究、修改和再分发本项目；具体权利与义务以根目录 [LICENSE](LICENSE) 的完整条款为准。请勿将本项目的 GPL 授权误解为对第三方角色素材、商标或其他独立资产的授权。
+你可以根据 **GPL-3.0-only** 许可条款使用、研究、修改和再分发本项目代码；具体权利义务以根目录 [`LICENSE`](LICENSE) 为准。请勿将代码的 GPL 授权误解为对第三方角色素材、商标或其他独立资产的授权。
 
 <div align="center">
 

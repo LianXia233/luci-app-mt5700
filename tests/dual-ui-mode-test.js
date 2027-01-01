@@ -794,8 +794,7 @@ check('任务要求语义全覆盖',
 		'htdocs/luci-static/resources/mt5700d/icons.js',
 		'htdocs/luci-static/resources/mt5700d/md3.css',
 		'scripts/gen-dual-ui-icons.js',
-		'tests/dual-ui-mode-test.js',
-		'docs/dual-ui-mode-inventory.md'
+		'tests/dual-ui-mode-test.js'
 	];
 	check('全部新增文本文件 LF 行尾',
 		newFiles.every(function (f) { return read(path.join(root, f)).indexOf('\r\n') < 0; }));
