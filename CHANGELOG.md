@@ -6,7 +6,7 @@
 12 个原生 LuCI 视图 · Rust / Tokio 常驻后端 · 标准 + Deck 双前端单包交付
 
 <p align="center">
-  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8"><img src="https://img.shields.io/badge/Release-v2.4.8-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.9"><img src="https://img.shields.io/badge/Release-v2.4.9-2563eb?style=flat-square&logo=github" alt="Latest Release" /></a>
   <a href="https://github.com/LianXia233/luci-app-mt5700/blob/main/docs/ws-rpc-api.md"><img src="https://img.shields.io/badge/WS%20Protocol-1-7c3aed?style=flat-square" alt="WS Protocol" /></a>
   <a href="#recent-overview"><img src="https://img.shields.io/badge/%E8%BF%AD%E4%BB%A3%E8%B7%A8%E5%BA%A6-104%20Days%20(2026.09.15%20%E8%B5%B7)-0891b2?style=flat-square" alt="Timespan" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-ea580c?style=flat-square" alt="License" /></a>
@@ -17,11 +17,11 @@
 ---
 
 > [!TIP]
-> **最新正式版：[v2.4.8](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8)（2027-01-01）**
+> **最新正式版：[v2.4.9](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.9)（2027-01-02）**
 >
-> **全量依赖升级与 HTTP 客户端迁移（ureq 3）**：Rust 后端依赖全部升级到最新 —— `ureq 2 → 3.6.1`（全局单例 Agent：连接池 + keep-alive、10s 全局超时，QQ 扫码轮询不再反复 TLS 握手；TLS 走 ring provider，维持纯 Rust 无 C/cmake 约束）、`tokio-tungstenite 0.30`、`aes-gcm 0.11`，`cargo update` 范围升级 64 包；`ubus` / `netlink-sys` 按既有策略保持精确锁定。WS 协议版本 `protocol` 保持 `1`，RPC 接口不变，不涉及模组射频写逻辑变更。
+> **状态页飞行模式与通知双端体验优化**：完整识别 `CFUN=0/4` 飞行模式与无模组状态并统一射频关闭占位；首轮 CFUN 预探针 + 同步门控杜绝飞行模式射频预取拖慢首屏；Rust 后端无模组快速失败与前端离线状态机；网络状态药丸与顶部徽标动态化；toast 与悬浮提示条重构为浅色/暗色毛玻璃卡片堆栈（PC 右上/让位底部居中、移动端底部安全区避让与限高滚动），零布局位移。WS 协议版本 `protocol` 保持 `1`，不涉及模组射频写逻辑与 IMEI 改动。
 >
-> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.8) · [阅读详细发布说明](docs/release-notes/v2.4.8.md) · [跳转至 v2.4.8 完整变更](#v2-4-8)
+> [下载安装包（标准 / Deck 双前端）](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.9) · [阅读详细发布说明](docs/release-notes/v2.4.9.md) · [跳转至 v2.4.9 完整变更](#v2-4-9)
 
 <a id="recent-overview"></a>
 ## 🧭 版本导航
@@ -30,6 +30,7 @@
 
 | 版本 | 发布日期 | 核心主题 | 发布说明 |
 | :--- | :---: | :--- | :--- |
+| **[v2.4.9](#v2-4-9)** | 2027-01-02 | 状态页飞行模式 / 无模组快速失败 / 通知双端毛玻璃堆栈重构 | [v2.4.9.md](docs/release-notes/v2.4.9.md) |
 | **[v2.4.8](#v2-4-8)** | 2027-01-01 | 全量依赖升级与 HTTP 客户端迁移（ureq 3 / ring provider） | [v2.4.8.md](docs/release-notes/v2.4.8.md) |
 | **[v2.4.7](#v2-4-7)** | 2026-12-31 | 网络设置页 PC / 移动端排版优化 | [v2.4.7.md](docs/release-notes/v2.4.7.md) |
 | [v2.4.6](#v2-4-6) | 2027-01-01 | 模组设置页 IMEI 复制修复（HTTP 非安全上下文剪贴板降级） | [v2.4.6.md](docs/release-notes/v2.4.6.md) |
@@ -77,10 +78,16 @@
 
 ---
 
+<a id="v2-4-9"></a>
 <a id="status-flight-offline"></a>
-## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败 / 移动端与 PC 双端通知兼容（2027-01-02）
+## ✨ v2.4.9 · 状态页飞行模式 / 无模组快速失败 / 通知双端毛玻璃堆栈重构（正式版）
 
-- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py`；效果截图由脚本输出到临时目录并仅作为 PR 附件展示，不提交到仓库。安装包版本保持 `2.4.8`。
+**发布日期**：2027-01-02 · **源码标签**：[v2.4.9](https://github.com/LianXia233/luci-app-mt5700/tree/v2.4.9) · **版本对比**：[v2.4.8...v2.4.9](https://github.com/LianXia233/luci-app-mt5700/compare/v2.4.8...v2.4.9) · **Release**：[下载页](https://github.com/LianXia233/luci-app-mt5700/releases/tag/v2.4.9) · **手写说明**：[v2.4.9.md](docs/release-notes/v2.4.9.md) · **合并 PR**：[#80](https://github.com/LianXia233/luci-app-mt5700/pull/80)
+
+> [!NOTE]
+> v2.4.9 为正式版：整合 PR #80 全部改动（合并提交 `6181b79`，修复与发版提交 `e757919`、`00eda0a`）。WS 协议版本 `protocol` 保持 `1`，`events` 新增向后兼容的 `modem_connected` 字段；不触发模组射频写逻辑或 IMEI 修改。
+
+- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700,compat}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`、`AGENTS.md` 与 po 模板；新增 `tests/modem-offline-test.js`、`tests/flight-prefetch-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py`。
 
 ### 🐛 飞行模式下的状态判断与显示
 
@@ -103,6 +110,7 @@
 - **悬浮提示条堆栈化**（`ui.js` / `global.css`）：`degradedNotice` 与 `modemNotice` 统一挂载到 `document.body` 下的 `#mt5700-notice-stack` fixed 纵向堆栈（脱离文档流，且不受页面根容器 `transform` 影响 fixed 定位）；采用「图标 + 标题 + 流内复制/关闭按钮」头部行加正文滚动区，移除 `padding-right: 96px` 挤压正文的写法；同一页面重复调用幂等复用原节点与回调，手动关闭后复用同一节点。
 - **双端定位与互相避让**：`placeNotice` 继续按吸顶头部与可见页签栏下沿计算堆栈 `top` 并按视口剩余高度设置 `max-height`（极矮视口最低 96px）；PC toast 默认右上堆栈，出现顶部提示条时给 `<body>` 标记 `mt5700-has-float-notice` 并自动让位到底部居中（避开右下角界面模式悬浮按钮）；移动端 toast 恒在底部安全区上方（`bottom: calc(12px + env(safe-area-inset-bottom, 0px))`，左右 12px），单条正文限高收紧至 `min(30vh, 250px)`、与提示条并存时收紧至 `min(24vh, 200px)`，且 `layoutToastStack()` 给整栈设置动态 `max-height`（以提示条下沿 + 12px 为顶界），极端多条长文本只在堆栈内滚动、绝不顶穿提示条。
 - **移动端触控与 minimal 模式**：移动端 toast 按钮 ≥36px、提示条按钮 ≥38px；提示条移动端左右 12px 贴边；`md3.css` 极简模式同步适配新堆栈底部安全区、inverse-surface / inverse-on-surface 对比色与无横向偏移的进出场动画。
+- **`AGENTS.md` 新增「前端与 UI 双端兼容规范」**：强制后续所有前端 / UI 改动 PC 与移动端同步设计、实现与双端实测验收，明确触控尺寸、零位移、堆栈避让、缓存版本戳与测试门禁要求。
 - **提示条与 toast 文案国际化**（Codex 复审 P2）：`ui.js` 提示条标题、复制/关闭按钮的 `aria-label`、`title`、按钮文字与“已复制/复制失败”反馈统一经 `trNoticeText()` 调用 `Mt5700.tr`（LuCI `_`），并将相关共享文案 msgid 同步收录进 `po/templates/luci-app-mt5700.pot` 与 `po/zh_Hans/luci-app-mt5700.po`。
 
 ### 🛡️ 无模组状态与防护（不拖死 LuCI）
@@ -114,8 +122,8 @@
 
 ### 🔧 版本戳与测试
 
-- `MT5700_CSS_VERSION` 升至 `2.46.23`、`GLOBAL_CSS_VERSION` 升至 `1.1.3`、`MT5700_MD3_CSS_VERSION` 升至 `1.5.2`；`terminal-command-test.js`、`ui-review-responsive-test.js`、`usage-source-test.js` 版本断言同步。
-- 新增 `tests/flight-prefetch-test.js`（12 项行为测试：CFUN 未完成前不组批不抢发单条、5s 预算、飞行模式 batch 剔除全部 `FLIGHT_SKIP`、预探结果保留 `at_ms` 供 `atCommand` 消费、后续轮切入 CFUN=4 同样剔除、预探 reject 容错清理 `prefetchPending`）；`mobile-notice-test.js` 扩展至 42 项（含零依赖 DOM 桩真实执行 `api.toast` 验证单堆栈挂载、去重、4 条限流、角色区分、关闭/自动消失清理监听与 DOM）；`global-css-test.js`、`ui-lifecycle-test.js`、`ui-review-responsive-test.js` 同步为全局 fixed 堆栈 + 页面零位移断言（不降低覆盖）。
+- `PKG_VERSION` / `MT5700_UI_VERSION` / `Cargo.toml` / `Cargo.lock` 升至 `2.4.9`；`MT5700_CSS_VERSION` 升至 `2.46.23`、`GLOBAL_CSS_VERSION` 升至 `1.1.3`、`MT5700_MD3_CSS_VERSION` 升至 `1.5.2`；`terminal-command-test.js`、`ui-review-responsive-test.js`、`usage-source-test.js` 版本断言同步。
+- 新增 `tests/flight-prefetch-test.js`（12 项行为测试：CFUN 未完成前不组批不抢发单条、5s 预算、飞行模式 batch 剔除全部 `FLIGHT_SKIP`、预探结果保留 `at_ms` 供 `atCommand` 消费、后续轮切入 CFUN=4 同样剔除、预探 reject 容错清理 `prefetchPending`）；`mobile-notice-test.js` 扩展至 43 项（含零依赖 DOM 桩真实执行 `api.toast` 验证单堆栈挂载、去重、4 条限流、角色区分、关闭/自动消失清理监听与 DOM）；`global-css-test.js`、`ui-lifecycle-test.js`、`ui-review-responsive-test.js` 同步为全局 fixed 堆栈 + 页面零位移断言（不降低覆盖）。
 - 保留 `tests/modem-offline-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 等既有回归；全量 Node `*-test.js` 与 `static-check.js` 共 43 个脚本全部通过。实机前端热更新预览已完成 PC / 移动端通知与飞行模式（浏览器侧模拟 CFUN=0，模组不改飞行模式）截图验收；不改动模组写配置或 IMEI。
 
 ---
