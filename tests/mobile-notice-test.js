@@ -77,6 +77,17 @@ check('PC 有顶部提示条时 toast 让位到底部居中', (function () {
 	return !!m && m[0].indexOf('top: auto !important;') >= 0 && m[0].indexOf('bottom: calc(22px + env(safe-area-inset-bottom, 0px))') >= 0
 		&& m[0].indexOf('margin-left: auto !important;') >= 0;
 })());
+check('提示条标题、aria-label、title 与按钮文字全部经过 trNoticeText()（Codex 复审 P2）',
+	uiJs.indexOf('function trNoticeText(s)') >= 0 &&
+	uiJs.indexOf("'aria-label': trNoticeText('复制提示内容')") >= 0 &&
+	uiJs.indexOf("'title': trNoticeText('复制提示内容')") >= 0 &&
+	uiJs.indexOf("trNoticeText('复制')") >= 0 &&
+	uiJs.indexOf("'aria-label': trNoticeText('关闭提示')") >= 0 &&
+	uiJs.indexOf("'title': trNoticeText('关闭提示')") >= 0 &&
+	uiJs.indexOf("trNoticeText('已复制')") >= 0 &&
+	uiJs.indexOf("trNoticeText('复制失败')") >= 0 &&
+	uiJs.indexOf('trNoticeText(title)') >= 0);
+
 check('ui.js 维护提示条标记并触发 toast 位置重算',
 	uiJs.indexOf("document.body.classList.add('mt5700-has-float-notice')") > 0
 	&& uiJs.indexOf("document.body.classList.remove('mt5700-has-float-notice')") > 0

@@ -231,6 +231,20 @@ var Ui = (function () {
 		}
 	}
 
+	/* 共享提示条文案统一走 trNoticeText（调用 Mt5700.tr / LuCI _），
+	 * 保证非中文 locale 下标题、aria-label、title 与按钮文字均可本地化。 */
+	function trNoticeText(s) {
+		if (typeof s !== 'string' || s === '') return s;
+		if (typeof window !== 'undefined' && window.Mt5700
+			&& typeof window.Mt5700.tr === 'function') {
+			try { return window.Mt5700.tr(s); } catch (e0) { /* fallback */ }
+		}
+		if (typeof _ === 'function') {
+			try { return _(s); } catch (e1) { /* fallback */ }
+		}
+		return s;
+	}
+
 	/* 提示条复制：优先复用 Mt5700.copyText（含非 HTTPS 的 execCommand 降级），
 	 * 不可用时退回 navigator.clipboard；按钮文字短暂反馈结果。 */
 	function copyNoticeText(text, btn) {
@@ -238,7 +252,7 @@ var Ui = (function () {
 		var resetTimer = btn ? (btn.__mt5700CopyTimer || null) : null;
 		function feedback(label) {
 			if (!btn) return;
-			var orig = btn.getAttribute('data-label') || btn.textContent || '复制';
+			var orig = btn.getAttribute('data-label') || btn.textContent || trNoticeText('复制');
 			btn.setAttribute('data-label', orig);
 			btn.textContent = label;
 			if (btn.__mt5700CopyTimer) clearTimeout(btn.__mt5700CopyTimer);
@@ -250,16 +264,16 @@ var Ui = (function () {
 		if (resetTimer) clearTimeout(resetTimer);
 		if (typeof window !== 'undefined' && window.Mt5700
 			&& typeof window.Mt5700.copyText === 'function') {
-			window.Mt5700.copyText(value, function () { feedback('已复制'); }, function () { feedback('复制失败'); });
+			window.Mt5700.copyText(value, function () { feedback(trNoticeText('已复制')); }, function () { feedback(trNoticeText('复制失败')); });
 			return;
 		}
 		try {
 			if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-				navigator.clipboard.writeText(value).then(function () { feedback('已复制'); }, function () { feedback('复制失败'); });
+				navigator.clipboard.writeText(value).then(function () { feedback(trNoticeText('已复制')); }, function () { feedback(trNoticeText('复制失败')); });
 				return;
 			}
 		} catch (e) { /* ignore */ }
-		feedback('复制失败');
+		feedback(trNoticeText('复制失败'));
 	}
 
 	function noticeIconSvg(danger) {
@@ -271,18 +285,18 @@ var Ui = (function () {
 	function buildNoticeBanner(extraClass, role, live, title, textValue, copyText, onCopyText, danger) {
 		var icon = E('span', { 'class': 'mt5700-float-notice-icon', 'aria-hidden': 'true' });
 		icon.innerHTML = noticeIconSvg(danger);
-		var titleEl = E('strong', { 'class': 'mt5700-float-notice-title' }, title);
+		var titleEl = E('strong', { 'class': 'mt5700-float-notice-title' }, trNoticeText(title));
 		var copyBtn = E('button', {
 			'class': 'mt5700-float-notice-copy',
 			'type': 'button',
-			'aria-label': '复制提示内容',
-			'title': '复制提示内容'
-		}, '复制');
+			'aria-label': trNoticeText('复制提示内容'),
+			'title': trNoticeText('复制提示内容')
+		}, trNoticeText('复制'));
 		var dismiss = E('button', {
 			'class': 'mt5700-float-notice-x',
 			'type': 'button',
-			'aria-label': '关闭提示',
-			'title': '关闭提示'
+			'aria-label': trNoticeText('关闭提示'),
+			'title': trNoticeText('关闭提示')
 		}, '×');
 		var actions = E('div', { 'class': 'mt5700-float-notice-actions' }, [copyBtn, dismiss]);
 		var head = E('div', { 'class': 'mt5700-float-notice-head' }, [icon, titleEl, actions]);
