@@ -77,6 +77,49 @@
 
 ---
 
+<a id="status-flight-offline"></a>
+## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败 / 移动端与 PC 双端通知兼容（2027-01-02）
+
+- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py`；效果截图由脚本输出到临时目录并仅作为 PR 附件展示，不提交到仓库。安装包版本保持 `2.4.8`。
+
+### 🐛 飞行模式下的状态判断与显示
+
+- **问题**：`AT+CFUN=0/4`（射频关闭）时页面仍把缓存/空读数当作正常、搜索中或异常显示，信号强度卡片与网络状态卡片照常输出旧遥测，药丸仍写死「已连接」。
+- **CFUN 探测**：`updateNetworkInfo` 每轮先发 `AT+CFUN?`（并加入 `ROUND_CMDS` 预取首条），`parseCfunResult` 解析 `+CFUN: <n>` 写入 `state.cfun`；`isFlightMode()` 判定 `0/4`，`isModemOffline()` 判定无模组，两者优先于 SIM 未就绪与 RSRP 分档。
+- **信号卡片**：新增 `CELLULAR_LEVELS/LABELS` 的 `airplane` / `no-modem` 状态与飞机角标 SVG（`mt5700.js`）；飞行模式或离线时四格图标切飞机/斜线状态，`#sig-rsrp-display`、RSRP/RSRQ/SINR、制式角标、8 格 SSB 波束矩阵全部改为占位（`—` / 未检测到模组 / 飞行模式·射频已关闭），趋势采样跳过，避免把旧读数当实时值。
+- **网络状态卡片 / 标签页 / 载波聚合**：新增 `clearRadioState()` 与 `renderRadioOffUI()` 清空旧无线遥测；`renderTabsUI()` 在射频关闭时把运营商、频段组合、网络制式、IP/IPv6、CA 状态、拓扑节点副标题、设备/SIM/APN 页签全部改为占位；`renderCarriersAdv()` 输出飞行/离线占位；载波聚合与分量载波遥测不再拿旧缓存冒充。
+- **首轮 CFUN 预探针与防抢发门控（Codex PR #80 P2）**：`prefetchRound()` 组批前先调用 `probeCfunForPrefetch()` 单发 `AT+CFUN?`（5s 预算），同步登记 `prefetchPending` 后再按最新 `state.cfun` 挑选批量命令；预探结果写入 `prefetch['AT+CFUN?']`（含 `at_ms`）供 `updateNetworkInfo` 消费，不重复下发。首轮即飞行模式时不再把 12 条 `FLIGHT_SKIP_CMDS` 混进 batch、不再拖满整批超时；非首轮切入 `CFUN=4` 也在本轮组批前剔除射频命令。`atCommand` 另加飞行模式兜底：命中 `FLIGHT_SKIP_CMDS` 时本地返回 `cause:'flight-mode'`，不向模组下发。
+- **AT ERROR 不误判后端故障**：`rpc.js` 的 `sendCommand` 仅对携带 `cause` 的通道层失败（timeout、no-reply 等）调用 `noteCommandFailure`；模组正常应答 `ERROR` 无 `cause`，不再累计熔断——避免飞行模式下几条 ERROR 把页面误判成「后端未就绪」并弹出降级提示。
+
+### 🎨 网络状态药丸动态显示（不再写死「已连接」）
+
+- 新增 `NET_STATUS_PILL` 映射与 `computeNetStatusKey()`（优先级：离线 → `no-modem`、`CFUN=0/4` → `airplane`、SIM 异常 → `sim-error`、注册检测中 → `init`、含「已注册」→ `connected`、被拒绝/未知 → `denied`、未注册 → `no-service`），`renderNetStatusPill()` 同步更新 `#net-status-text` 文本、`data-status` 与背景/前景/描边配色；初始 HTML 为「检测中...」。
+- hero 顶部徽标同步状态：`renderHeroBadge()` 在无模组时显示红色「未检测到模组」、飞行模式显示灰色「飞行模式」、后端降级/断连显示橙色「后端未就绪」、正常恢复绿色「在线」；`network_status.js` 订阅 `onConnectionStateChange` 并在 `Ui.onLeave` 注销，防止单例回调堆积。
+
+### 🎨 全局通知 / 报错双端重构（毛玻璃卡片 + 独立堆栈 + 零布局位移）
+
+- **Toast 堆栈与卡片结构**（样式统一收敛到 `global.css`，从 `mt5700.css` 迁移不重复定义）：新增挂在 `document.body` 下的 `#mt5700-toast-stack` 固定纵向 flex 堆栈，多条通知不再叠在同一坐标；卡片改为「左侧语义色条 + 图标与标题/工具头部行 + 独立限高滚动正文」双层结构，告别整块纯红/纯绿大色块，复制/关闭按钮在 flex 头部内占位、绝不 absolute 压住正文；支持浅色/暗色毛玻璃与 `prefers-reduced-motion`。
+- **去重、限流与计时可靠性**：相同内容 + 类型的 toast 去重并复用原卡片重计时；同时最多保留 4 条（超出立即淘汰最老条目）；长文本限高滚动，错误/警告基数 4.2s、常规 3.2s、最长 20s；桌面保留悬停/聚焦暂停并修复 `focusout` 焦点仍在卡片内部时误恢复计时；触摸设备改为 `touchstart` 按住暂停、`touchend`/`touchcancel` 抬起恢复并保留点击外部恢复，既不误触常驻也不永久停住；手动/自动关闭清理 document `pointerdown` 监听与空堆栈 DOM。
+- **悬浮提示条堆栈化**（`ui.js` / `global.css`）：`degradedNotice` 与 `modemNotice` 统一挂载到 `document.body` 下的 `#mt5700-notice-stack` fixed 纵向堆栈（脱离文档流，且不受页面根容器 `transform` 影响 fixed 定位）；采用「图标 + 标题 + 流内复制/关闭按钮」头部行加正文滚动区，移除 `padding-right: 96px` 挤压正文的写法；同一页面重复调用幂等复用原节点与回调，手动关闭后复用同一节点。
+- **双端定位与互相避让**：`placeNotice` 继续按吸顶头部与可见页签栏下沿计算堆栈 `top` 并按视口剩余高度设置 `max-height`（极矮视口最低 96px）；PC toast 默认右上堆栈，出现顶部提示条时给 `<body>` 标记 `mt5700-has-float-notice` 并自动让位到底部居中（避开右下角界面模式悬浮按钮）；移动端 toast 恒在底部安全区上方（`bottom: calc(12px + env(safe-area-inset-bottom, 0px))`，左右 12px），单条正文限高收紧至 `min(30vh, 250px)`、与提示条并存时收紧至 `min(24vh, 200px)`，且 `layoutToastStack()` 给整栈设置动态 `max-height`（以提示条下沿 + 12px 为顶界），极端多条长文本只在堆栈内滚动、绝不顶穿提示条。
+- **移动端触控与 minimal 模式**：移动端 toast 按钮 ≥36px、提示条按钮 ≥38px；提示条移动端左右 12px 贴边；`md3.css` 极简模式同步适配新堆栈底部安全区、inverse-surface / inverse-on-surface 对比色与无横向偏移的进出场动画。
+- **提示条与 toast 文案国际化**（Codex 复审 P2）：`ui.js` 提示条标题、复制/关闭按钮的 `aria-label`、`title`、按钮文字与“已复制/复制失败”反馈统一经 `trNoticeText()` 调用 `Mt5700.tr`（LuCI `_`），并将相关共享文案 msgid 同步收录进 `po/templates/luci-app-mt5700.pot` 与 `po/zh_Hans/luci-app-mt5700.po`。
+
+### 🛡️ 无模组状态与防护（不拖死 LuCI）
+
+- **后端快速失败**（`rpcserver.rs`）：`run_command` 在 `AT 通道未连接` 且非 `AT^CELLSCAN=STATE` 时直接返回 `{success:false, error:'未检测到模组：…', cause:'modem-offline'}`，不再进入 AT 队列等待超时；`batch` 在无模组时整批立即失败（不逐条排队 24 次）；新增 `modem_offline_response()`；`at_failure_cause()` 将「未连接 / 没有找到任何候选串口 / 候选串口都没有正常应答」统一归类为 `modem-offline`；`events` 响应增加 `modem_connected` 布尔字段（不改变既有 `seq/events` 结构）。
+- **前端离线状态机**（`rpc.js`）：新增 `modemOffline`/`modemOfflineError`/`modemProbeAfter`、`noteModemOffline()` / `noteModemOnline()`（状态翻转时通知订阅者，**不**触发熔断/降级）、`probeModem()` 单探针（8s 探测窗口、并发合并、`AT+CFUN?` 5000ms 超时）；`sendCommand` / `sendBatch` / `lockFreq` / `sms` 在离线窗口内本地短路返回 `cause:'modem-offline'`，不向 rpcd 发请求；`healthCheck` / `pollEvents` 收到 `modem_connected=true` 自动恢复；新增 `onModemStateChange` / `offModemStateChange` 供页面订阅。
+- **status 页降级形态**（`network_status.js`）：`refreshAll` 在连接态为 degraded/error/disconnected 时直接返回；离线时仅渲染占位并调用 `probeModem()`，探测窗口内 0 个 AT 请求、窗口到期单条探针，恢复后立即重刷；`Ui.startup` 接入后端探活、降级提示条与 `modemNotice`，首屏不再直接 `refreshAll()`；无模组时所有卡片（信号、网络拓扑、标签页、载波聚合、SSB）统一显示「未检测到模组」或占位。
+- **兼容性**：`modem_connected` 为新增字段，旧版前端忽略无影响；`cause=modem-offline` 仅用于无模组语义，已有 `modem_offline` 相关 Rust 单元测试与 `offline-e2e.js` 端到端回归。
+
+### 🔧 版本戳与测试
+
+- `MT5700_CSS_VERSION` 升至 `2.46.23`、`GLOBAL_CSS_VERSION` 升至 `1.1.3`、`MT5700_MD3_CSS_VERSION` 升至 `1.5.2`；`terminal-command-test.js`、`ui-review-responsive-test.js`、`usage-source-test.js` 版本断言同步。
+- 新增 `tests/flight-prefetch-test.js`（12 项行为测试：CFUN 未完成前不组批不抢发单条、5s 预算、飞行模式 batch 剔除全部 `FLIGHT_SKIP`、预探结果保留 `at_ms` 供 `atCommand` 消费、后续轮切入 CFUN=4 同样剔除、预探 reject 容错清理 `prefetchPending`）；`mobile-notice-test.js` 扩展至 42 项（含零依赖 DOM 桩真实执行 `api.toast` 验证单堆栈挂载、去重、4 条限流、角色区分、关闭/自动消失清理监听与 DOM）；`global-css-test.js`、`ui-lifecycle-test.js`、`ui-review-responsive-test.js` 同步为全局 fixed 堆栈 + 页面零位移断言（不降低覆盖）。
+- 保留 `tests/modem-offline-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 等既有回归；全量 Node `*-test.js` 与 `static-check.js` 共 43 个脚本全部通过。实机前端热更新预览已完成 PC / 移动端通知与飞行模式（浏览器侧模拟 CFUN=0，模组不改飞行模式）截图验收；不改动模组写配置或 IMEI。
+
+---
+
 <a id="v2-4-8"></a>
 ## 🔧 v2.4.8 · 全量依赖升级与 HTTP 客户端迁移（正式版）
 

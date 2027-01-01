@@ -1695,25 +1695,10 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--mt5700-space-sm);
-}/* ---------- Toast ---------- */
-.mt5700-toast {
-  position: fixed;
-  top: var(--mt5700-space-lg);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 10000;
-  padding: 12px 24px;
-  border-radius: var(--mt5700-radius-md);
-  font-size: var(--mt5700-font-size-sm);
-  font-weight: 500;
-  box-shadow: var(--mt5700-sh-float);
-  animation: mt5700-toast-in 0.3s ease;
-  white-space: nowrap;
-}@keyframes mt5700-toast-in {from { opacity: 0; transform: translateX(-50%) translateY(-10px); }to { opacity: 1; transform: translateX(-50%) translateY(0); }
-}.mt5700-toast-success { background: var(--mt5700-success); color: white; }.mt5700-toast-error { background: var(--mt5700-danger); color: white; }.mt5700-toast-warning { background: var(--mt5700-warning); color: white; }.mt5700-toast-info { background: var(--mt5700-accent); color: white; }.mt5700-toast-hide {
-  animation: mt5700-toast-out 0.3s ease forwards;
-}@keyframes mt5700-toast-out {to { opacity: 0; transform: translateX(-50%) translateY(-10px); }
-}/* ---------- Empty / Error ---------- */
+}/* ---------- Toast ----------
+ * 跨页面通知样式统一迁移至 global.css（由 mt5700.js 全视图注入），
+ * 此处不再重复定义，避免双份规则与缓存版本错位。 */
+/* ---------- Empty / Error ---------- */
 .mt5700-empty {
   display: flex;
   flex-direction: column;
@@ -3550,11 +3535,12 @@ html.at-dark .mt-usage-cell.source .mt-usage-auto select.mt-usage-source option 
   opacity: 0.16;
   transition: opacity 0.2s ease;
 }.cellular .bar.active { opacity: 1; }/* 每种状态使用独立颜色 */
-.cellular[data-state="none"], .cellular[data-state="disconnected"] { color: var(--mt5700-text-muted); }.cellular[data-state="weak"] { color: var(--mt5700-amber); }.cellular[data-state="medium"] { color: #eab308; }.cellular[data-state="strong"] { color: #65a30d; }.cellular[data-state="full"] { color: var(--mt5700-green); }.cellular[data-state="searching"] { color: var(--mt5700-cyan); }.cellular[data-state="connecting"] { color: var(--mt5700-accent); }.cellular[data-state="error"] { color: var(--mt5700-danger); }.cellular .overlay {
+.cellular[data-state="none"], .cellular[data-state="disconnected"] { color: var(--mt5700-text-muted); }.cellular[data-state="weak"] { color: var(--mt5700-amber); }.cellular[data-state="medium"] { color: #eab308; }.cellular[data-state="strong"] { color: #65a30d; }.cellular[data-state="full"] { color: var(--mt5700-green); }.cellular[data-state="searching"] { color: var(--mt5700-cyan); }.cellular[data-state="connecting"] { color: var(--mt5700-accent); }.cellular[data-state="error"] { color: var(--mt5700-danger); }.cellular[data-state="airplane"] { color: var(--mt5700-text-secondary); }.cellular[data-state="no-modem"] { color: var(--mt5700-danger); }.cellular .overlay {
   opacity: 0;
   pointer-events: none;
 }/* 无信号 / 断开：显示斜杠 */
-.cellular[data-state="none"] .slash, .cellular[data-state="disconnected"] .slash { opacity: 1; }/* 搜索中：信号格依次扫描 */
+.cellular[data-state="none"] .slash, .cellular[data-state="disconnected"] .slash, .cellular[data-state="no-modem"] .slash { opacity: 1; }/* 飞行模式：弱化信号格并显示飞机角标 */
+.cellular[data-state="airplane"] .bar { opacity: 0.1; }.cellular[data-state="airplane"] .airplane-mark { opacity: 1; }/* 搜索中：信号格依次扫描 */
 .cellular[data-state="searching"] .bar {
   animation: signal-search 1.2s ease-in-out infinite;
 }.cellular[data-state="searching"] .bar:nth-child(2) { animation-delay: .15s; }.cellular[data-state="searching"] .bar:nth-child(3) { animation-delay: .3s; }.cellular[data-state="searching"] .bar:nth-child(4) { animation-delay: .45s; }/* 连接中：右上角圆点轻柔闪烁 */

@@ -73,12 +73,13 @@ check('移动端表单输入 16px 防聚焦缩放且覆盖抽屉输入',
 check('placeNotice 同时测量页签条下沿并处理极矮视口',
 	/ui\.js/.test('ui.js') && uiJs.indexOf("'#tabmenu, nav#vt-tabs, .vt-tabs, ul.tabs, ul.cbi-tabmenu, .at-tabmenu-float'") > 0
 	&& /Math\.max\(top,\s*candidates\[k\]\s*\+\s*10\)/.test(uiJs)
-	&& /top\s*>\s*vh\s*-\s*96/.test(uiJs));
-check('global.css 提示条覆盖关闭 translateX(-50%) 关键帧位移并窄屏贴边 16px',
-	/html body \.mt5700-float-notice\s*\{[^}]*transform:\s*none\s*!important;[^}]*animation:\s*none\s*!important;/.test(globalCss)
-	&& /@media \(max-width:\s*768px\)\s*\{\s*html body \.mt5700-float-notice\s*\{\s*left:\s*16px\s*!important;[\s\S]*?right:\s*16px\s*!important;/.test(globalCss));
-check('global.css 基础提示条宽度契约字符串仍保留（global-css-test 门禁）',
-	globalCss.indexOf('width: min(720px, calc(100vw - 24px)) !important;') > 0);
+	&& /top\s*>\s*vh\s*-\s*120/.test(uiJs));
+check('提示条由 fixed 堆栈承载且动画不带横向 -50% 位移，窄屏左右 12px 贴边',
+	/#mt5700-notice-stack\s*\{[^}]*position:\s*fixed;[^}]*display:\s*flex;/.test(globalCss)
+	&& /@keyframes mt5700-notice-drop\s*\{\s*from\s*\{[^}]*translateY\(-8px\)/.test(globalCss)
+	&& /@media \(max-width:\s*768px\)\s*\{[\s\S]*?#mt5700-notice-stack\s*\{\s*left:\s*12px\s*!important;\s*right:\s*12px\s*!important;/.test(globalCss));
+check('提示条宽度受视口约束（min(480px, 100vw - 40px)）',
+	globalCss.indexOf('width: min(480px, calc(100vw - 40px));') > 0);
 
 /* ---------- 5) 配置抽屉与版本/行尾 ---------- */
 check('配置抽屉移动端取消按钮有边界底色、按钮最小高 46px、标题预留 46px',
@@ -89,11 +90,11 @@ check('配置分组标题有强调边、嵌套 cfg-box 有独立层次',
 	/\.mt5700-cfg-title\{[^}]*border-left:3px solid/.test(commonJs)
 	&& /\.mt5700-cfg-box \.mt5700-cfg-box\{/.test(commonJs)
 	&& /html\.at-dark \.mt5700-cfg-title/.test(commonJs));
-check('MT5700_CSS_VERSION 已递增到 2.46.20', /var MT5700_CSS_VERSION = '2\.46\.20';/.test(mtJs));
+check('MT5700_CSS_VERSION 已递增到 2.46.23', /var MT5700_CSS_VERSION = '2\.46\.23';/.test(mtJs));
 check('极简手机顶栏一体收口：外层白底圆角条 + 透明触发器 + 同中心线滑杆按钮',
 	mtCss.indexOf('html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs') > 0
 	&& /body\.at-tabmenu-mobile #mt-uimode-settings \.mt-uimode-fab\[aria-expanded="true"\][\s\S]{0,260}rgba\(124, 58, 237, 0\.12\)/.test(mtCss));
-check('GLOBAL_CSS_VERSION 已递增到 1.1.0', /var GLOBAL_CSS_VERSION = '1\.1\.0';/.test(mtJs));
+check('GLOBAL_CSS_VERSION 已递增到 1.1.3', /var GLOBAL_CSS_VERSION = '1\.1\.3';/.test(mtJs));
 
 const uimodeSrc = fs.readFileSync(path.join(libDir, 'uimode.js'), 'utf8')
 	.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');

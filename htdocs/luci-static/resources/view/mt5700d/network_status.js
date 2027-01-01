@@ -40,7 +40,9 @@
 		searching: 'var(--mt5700-cyan)',
 		connecting: 'var(--mt5700-accent)',
 		disconnected: 'var(--mt5700-text-muted)',
-		error: 'var(--mt5700-danger)'
+		error: 'var(--mt5700-danger)',
+		airplane: 'var(--mt5700-text-secondary)',
+		'no-modem': 'var(--mt5700-text-muted)'
 	};
 
 	/* HTML 转义：凡是要拼进 innerHTML 的动态文本（模组 AT 上报、运营商名、
@@ -99,6 +101,8 @@ return L.view.extend({
 			ambrDown: 0,
 			ambrUp: 0,
 			networkStatus: '检测中...',
+			/* 功能模式（AT+CFUN?）：0/4 = 射频关闭（飞行模式），1 = 全功能；null = 尚未读取 */
+			cfun: null,
 			operator: '读取中...',
 			apn: '',
 			pdpType: '',
@@ -213,9 +217,9 @@ return L.view.extend({
 					svgIcon('globe'),
 					E('span', {}, '网络状态')
 				]),
-				E('span', { 'class': 'mt-pill-tag', 'id': 'net-status-pill', 'style': 'background:var(--mt5700-green-pale); color:var(--mt5700-green);' }, [
+				E('span', { 'class': 'mt-pill-tag', 'id': 'net-status-pill', 'data-status': 'init', 'style': 'background:var(--mt5700-cyan-pale); color:var(--mt5700-cyan);' }, [
 					E('span', { 'class': 'mt-beacon-dot' }),
-					E('span', { 'id': 'net-status-text' }, '已连接')
+					E('span', { 'id': 'net-status-text' }, '检测中...')
 				])
 			]),
 			/* 链路拓扑：SIM 卡 → 蜂窝基站 → 数据网络。
@@ -686,6 +690,27 @@ return L.view.extend({
 			var grid = document.querySelector('.mt-ssb-grid');
 			if (!grid) return;
 			var ssb = state.ssb;
+			var radioOff = (typeof isModemOffline === 'function' && isModemOffline())
+				|| (typeof isFlightMode === 'function' && isFlightMode());
+			if (radioOff) {
+				for (var r = 0; r < 8; r++) {
+					var rcell = grid.children[r];
+					if (!rcell) continue;
+					var rval = document.getElementById('ssb-val-' + r);
+					var rtier = document.getElementById('ssb-tier-' + r);
+					rcell.setAttribute('data-state', 'none');
+					rcell.setAttribute('data-best', '0');
+					if (rcell.style && typeof rcell.style.removeProperty === 'function') rcell.style.removeProperty('--ssb-color');
+					if (rval) rval.textContent = '—';
+					if (rtier) rtier.textContent = isModemOffline() ? '无模组' : '射频关闭';
+				}
+				var rsum = document.getElementById('ssb-summary');
+				if (rsum) {
+					rsum.textContent = isModemOffline() ? '未检测到模组' : '飞行模式 · 射频已关闭';
+					rsum.removeAttribute('title');
+				}
+				return;
+			}
 			var beams = (ssb && ssb.beams) || [];
 			var measured = 0;
 			var bestIdx = -1;
@@ -897,11 +922,35 @@ return L.view.extend({
 			searching: { text: '正在搜索网络', color: 'var(--mt5700-cyan)', bg: 'var(--mt5700-cyan-pale)' },
 			connecting: { text: '正在连接网络', color: 'var(--mt5700-accent)', bg: 'var(--mt5700-accent-pale)' },
 			disconnected: { text: '网络已断开', color: 'var(--mt5700-text-muted)', bg: 'rgba(148, 163, 184, 0.15)' },
-			error: { text: '信号读取异常', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.15)' }
+			error: { text: '信号读取异常', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.15)' },
+			airplane: { text: '飞行模式 · 射频已关闭', color: 'var(--mt5700-text-secondary)', bg: 'rgba(148, 163, 184, 0.18)' },
+			'no-modem': { text: '未检测到模组', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.14)' }
 		};
+
+		/* 模组链路是否离线（后端在跑但未探测到 USB 模组 / AT 通道重连中）。
+		 * 数据源是 ATClient 的单例状态；测试沙箱没有 Mt5700d 时安全回落 false。 */
+		function isModemOffline() {
+			if (state.modemOffline) return true;
+			try {
+				return !!(typeof Mt5700d !== 'undefined' && Mt5700d.client
+					&& typeof Mt5700d.client.isModemOffline === 'function'
+					&& Mt5700d.client.isModemOffline());
+			} catch (e) { return false; }
+		}
+
+		/* 是否处于飞行模式 / 射频关闭：CFUN=0（最低功能）或 CFUN=4（仅飞行模式）。
+		 * CFUN 由每轮 AT+CFUN? 实时读取，未读到（null）不判飞行模式。 */
+		function isFlightMode() {
+			var v = state.cfun;
+			if (v === null || v === undefined || v === '') return false;
+			var n = Number(v);
+			return n === 0 || n === 4;
+		}
 
 		/*
 		 * 真实数据 → 四格信号图标状态。判定优先级（顺序即语义）：
+		 *   0) 未检测到模组 → no-modem；飞行模式（CFUN=0/4）→ airplane：
+		 *      射频关闭时旧读数 / 空读数都不代表信号质量，必须先于 RSRP 分档判断；
 		 *   1) SIM 未就绪（明确非"正常"且非"检测中"）→ disconnected
 		 *   2) **已有 RSRP 读数 → 直接按电平分档**：信号本身正常时绝不显示异常，
 		 *      不受 HFREQINFO / HCSQ 等辅助遥测命令偶发失败的影响；
@@ -916,6 +965,9 @@ return L.view.extend({
 			var rsrp = (raw !== null && raw !== undefined && raw !== '' && !isNaN(raw)) ? Number(raw) : null;
 			var reg = String(state.networkStatus || '');
 			var sim = String(state.simStatus || '');
+
+			if (isModemOffline()) return 'no-modem';
+			if (isFlightMode()) return 'airplane';
 
 			if (sim !== '' && sim.indexOf('检测中') < 0 && sim.indexOf('正常') < 0) return 'disconnected';
 
@@ -960,18 +1012,19 @@ return L.view.extend({
 			var rsrp = c.rsrp;
 			var rsrq = c.rsrq;
 			var sinr = c.sinr;
+			var radioOff = isModemOffline() || isFlightMode();
 
 			var elRsrp = document.getElementById('sig-rsrp-display');
-			if (elRsrp) elRsrp.textContent = (rsrp != null && !isNaN(rsrp)) ? rsrp : '-';
+			if (elRsrp) elRsrp.textContent = radioOff ? '—' : ((rsrp != null && !isNaN(rsrp)) ? rsrp : '-');
 
 			var elSubRsrp = document.getElementById('sig-sub-rsrp');
-			if (elSubRsrp) elSubRsrp.textContent = (rsrp != null && !isNaN(rsrp)) ? rsrp + ' dBm' : '-';
+			if (elSubRsrp) elSubRsrp.textContent = radioOff ? '—' : ((rsrp != null && !isNaN(rsrp)) ? rsrp + ' dBm' : '-');
 
 			var elSubRsrq = document.getElementById('sig-sub-rsrq');
-			if (elSubRsrq) elSubRsrq.textContent = (rsrq != null && !isNaN(rsrq)) ? rsrq + ' dB' : '-';
+			if (elSubRsrq) elSubRsrq.textContent = radioOff ? '—' : ((rsrq != null && !isNaN(rsrq)) ? rsrq + ' dB' : '-');
 
 			var elSubSinr = document.getElementById('sig-sub-sinr');
-			if (elSubSinr) elSubSinr.textContent = (sinr != null && !isNaN(sinr)) ? sinr + ' dB' : '-';
+			if (elSubSinr) elSubSinr.textContent = radioOff ? '—' : ((sinr != null && !isNaN(sinr)) ? sinr + ' dB' : '-');
 
 			/* 信号图标状态与品质文案同源判定，保证图形与文字完全一致 */
 			var sigState = computeCellularState();
@@ -989,9 +1042,13 @@ return L.view.extend({
 			 * （原来写死 '5G'，4G 下也显示 5G，与真实制式不符）。 */
 			var elRatTag = document.getElementById('sig-rat-tag');
 			if (elRatTag) {
-				var primCarrier = (state.carriers && state.carriers[0]) || {};
-				var ratTxt = ratBadgeText(c.sysMode || primCarrier.sysMode);
-				elRatTag.textContent = ratTxt || '—';
+				if (radioOff) {
+					elRatTag.textContent = '—';
+				} else {
+					var primCarrier = (state.carriers && state.carriers[0]) || {};
+					var ratTxt = ratBadgeText(c.sysMode || primCarrier.sysMode);
+					elRatTag.textContent = ratTxt || '—';
+				}
 			}
 
 			/* 更新四格信号图标（状态取自真实数据） */
@@ -1020,19 +1077,22 @@ return L.view.extend({
 			var numSinr = (sinr != null && sinr !== '' && !isNaN(sinr)) ? Number(sinr) : null;
 
 			/* 每轮轮询落一个点；缺读数写 null，由绘图按断点如实断开，
-			   而不是把缺口连成一条并不存在的平滑线。 */
-			var sample = {
-				time: timeStr,
-				rsrp: hasRsrp ? Number(rsrp) : null,
-				rsrq: numRsrq,
-				sinr: numSinr
-			};
-			var lastPt = sigHistory[sigHistory.length - 1];
-			if (lastPt && lastPt.time === timeStr) {
-				sigHistory[sigHistory.length - 1] = sample;   /* 同一秒内重复刷新则覆盖，避免重影 */
-			} else {
-				sigHistory.push(sample);
-				if (sigHistory.length > MAX_SIG_POINTS) sigHistory.shift();
+			   而不是把缺口连成一条并不存在的平滑线。
+			   飞行模式 / 无模组时射频根本没有信号，不往趋势里灌空点或旧值。 */
+			if (!radioOff) {
+				var sample = {
+					time: timeStr,
+					rsrp: hasRsrp ? Number(rsrp) : null,
+					rsrq: numRsrq,
+					sinr: numSinr
+				};
+				var lastPt = sigHistory[sigHistory.length - 1];
+				if (lastPt && lastPt.time === timeStr) {
+					sigHistory[sigHistory.length - 1] = sample;   /* 同一秒内重复刷新则覆盖，避免重影 */
+				} else {
+					sigHistory.push(sample);
+					if (sigHistory.length > MAX_SIG_POINTS) sigHistory.shift();
+				}
 			}
 			renderSignalTrendChart();
 		}
@@ -1703,24 +1763,165 @@ return L.view.extend({
 			}
 		}
 
+		/* 网络状态卡右上角状态药丸：只跟真实状态走（不再写死「已连接」）。 */
+		var NET_STATUS_PILL = {
+			connected: { text: '已连接', color: 'var(--mt5700-green)', bg: 'var(--mt5700-green-pale)', border: 'rgba(16, 185, 129, 0.3)' },
+			'no-service': { text: '未驻网', color: 'var(--mt5700-amber)', bg: 'rgba(245, 158, 11, 0.15)', border: 'rgba(245, 158, 11, 0.3)' },
+			denied: { text: '注册被拒', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.15)', border: 'rgba(239, 68, 68, 0.3)' },
+			'sim-error': { text: 'SIM 未就绪', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.15)', border: 'rgba(239, 68, 68, 0.3)' },
+			airplane: { text: '飞行模式', color: 'var(--mt5700-text-secondary)', bg: 'rgba(148, 163, 184, 0.18)', border: 'rgba(148, 163, 184, 0.35)' },
+			'no-modem': { text: '未检测到模组', color: 'var(--mt5700-danger)', bg: 'rgba(239, 68, 68, 0.15)', border: 'rgba(239, 68, 68, 0.3)' },
+			init: { text: '检测中...', color: 'var(--mt5700-cyan)', bg: 'var(--mt5700-cyan-pale)', border: 'rgba(56, 189, 248, 0.3)' }
+		};
+
+		function computeNetStatusKey() {
+			if (isModemOffline()) return 'no-modem';
+			if (isFlightMode()) return 'airplane';
+			var sim = String(state.simStatus || '');
+			if (sim !== '' && sim.indexOf('检测中') < 0 && sim.indexOf('正常') < 0) return 'sim-error';
+			var reg = String(state.networkStatus || '');
+			if (reg === '' || reg.indexOf('检测中') >= 0 || reg.indexOf('等待状态') >= 0) return 'init';
+			if (reg.indexOf('已注册') >= 0) return 'connected';
+			if (reg.indexOf('注册被拒绝') >= 0 || reg.indexOf('未知') >= 0) return 'denied';
+			if (reg.indexOf('未注册') >= 0) return 'no-service';
+			return 'init';
+		}
+
+		function renderNetStatusPill() {
+			var pill = document.getElementById('net-status-pill');
+			var text = document.getElementById('net-status-text');
+			if (!pill || !text) return;
+			var key = computeNetStatusKey();
+			var ui = NET_STATUS_PILL[key] || NET_STATUS_PILL.init;
+			if (text.textContent !== ui.text) text.textContent = ui.text;
+			pill.setAttribute('data-status', key);
+			if (pill.style) {
+				pill.style.background = ui.bg;
+				pill.style.color = ui.color;
+				pill.style.borderColor = ui.border;
+			}
+			renderHeroBadge(key);
+		}
+
+		/* hero 顶部徽标随模组/射频状态同步：无模组或飞行模式时不能再显示绿色的「在线」，
+		 * 否则与下方卡片的「未检测到模组 / 飞行模式」自相矛盾。样式覆盖写在行内并带
+		 * important，压过 mt5700.css 里 !important 的紫色胶囊与绿色圆点；恢复在线时
+		 * 清掉行内覆盖，回到样式表默认外观。 */
+		function renderHeroBadge(key) {
+			if (typeof document === 'undefined') return;
+			var badge = document.querySelector('.mt5700-hero-badge');
+			if (!badge) return;
+			var spans = badge.querySelectorAll('span');
+			if (spans.length < 2) return;
+			var dot = spans[0], label = spans[spans.length - 1];
+			if (!key) key = computeNetStatusKey();
+			if (key !== 'no-modem' && key !== 'airplane') {
+				var connState = '';
+				try { connState = (Mt5700d && Mt5700d.client && Mt5700d.client.state) || ''; } catch (e) { connState = ''; }
+				if (connState === 'degraded' || connState === 'error' || connState === 'disconnected') key = 'backend-down';
+			}
+			if (key === 'backend-down') {
+				if (label.textContent !== '后端未就绪') label.textContent = '后端未就绪';
+				badge.style.setProperty('background', 'rgba(245, 158, 11, 0.16)', 'important');
+				badge.style.setProperty('color', 'var(--mt5700-amber)', 'important');
+				badge.style.setProperty('border-color', 'rgba(245, 158, 11, 0.35)', 'important');
+				dot.style.setProperty('background', 'var(--mt5700-amber)', 'important');
+				dot.style.setProperty('box-shadow', 'none', 'important');
+			} else if (key === 'no-modem') {
+				if (label.textContent !== '未检测到模组') label.textContent = '未检测到模组';
+				badge.style.setProperty('background', 'rgba(239, 68, 68, 0.14)', 'important');
+				badge.style.setProperty('color', 'var(--mt5700-danger)', 'important');
+				badge.style.setProperty('border-color', 'rgba(239, 68, 68, 0.32)', 'important');
+				dot.style.setProperty('background', 'var(--mt5700-danger)', 'important');
+				dot.style.setProperty('box-shadow', 'none', 'important');
+			} else if (key === 'airplane') {
+				if (label.textContent !== '飞行模式') label.textContent = '飞行模式';
+				badge.style.setProperty('background', 'rgba(148, 163, 184, 0.18)', 'important');
+				badge.style.setProperty('color', 'var(--mt5700-text-secondary)', 'important');
+				badge.style.setProperty('border-color', 'rgba(148, 163, 184, 0.32)', 'important');
+				dot.style.setProperty('background', 'var(--mt5700-text-secondary)', 'important');
+				dot.style.setProperty('box-shadow', 'none', 'important');
+			} else {
+				if (label.textContent !== '在线') label.textContent = '在线';
+				badge.style.removeProperty('background');
+				badge.style.removeProperty('color');
+				badge.style.removeProperty('border-color');
+				dot.style.removeProperty('background');
+				dot.style.removeProperty('box-shadow');
+			}
+		}
+
+		/*
+		 * 射频关闭（飞行模式）或未检测到模组时，清空一切无线遥测展示源：
+		 * 旧读数 / 缓存值不能继续冒充当前信号与驻网状态。清空后由各渲染函数
+		 * 按 offline / flight 统一输出占位（— / 未检测到模组 / 飞行模式）。
+		 */
+		function clearRadioState() {
+			var keepAtMs = (state.cell && state.cell.at_ms != null) ? state.cell.at_ms : null;
+			state.cell = {
+				mcc: '', mnc: '', lac: '', cid: '', channel: '', pci: '',
+				rsrp: null, rsrq: null, sinr: null, sysMode: '', at_ms: keepAtMs
+			};
+			state.rawHfreq = [];
+			state.carriers = [];
+			state.hfreqSuccess = null;
+			state.secondaryNR = [];
+			state.secondaryLTE = [];
+			state.secondarySuccess = null;
+			state.secondaryATStatus = { monssc: null, cascell: null };
+			state.caStatus = { state: 'none', lastSuccessTime: 0 };
+			state.ssb.ok = false;
+			state.ssb.queried = false;
+			state.ssb.pci = null;
+			state.ssb.beams = [null, null, null, null, null, null, null, null];
+			state.networkStatus = '检测中...';
+			state.operator = '';
+			state.diag = { reg: null, tx: null, nrTx: [], endc: null, addrs: [] };
+			state.dhcpv4 = { ipv4Address: '', gateway: '', primaryDNS: '', secondaryDNS: '' };
+			state.dhcpv6 = { ipv6Address: '' };
+			state.flow = { currentConnectTime: '' };
+			state.mcs = { dlMod: '', ulMod: '', dlMcs: null, ulMcs: null, dlCw: null, ulCw: null, tm: '' };
+		}
+
+		function renderRadioOffUI() {
+			clearRadioState();
+			syncCarriers();
+			renderSignalUI();
+			renderTabsUI();
+			renderCarriersAdv();
+			refreshSsbMatrix();
+			if (typeof renderDiagAdv === 'function') renderDiagAdv();
+		}
+
 		function renderTabsUI() {
 			var c = state.cell;
 			var prim = (state.carriers && state.carriers[0]) || {};
 			var primRat = Mt5700.ratLabel(c.sysMode || prim.sysMode);
 			var bandCombo = getBandCombinationStr();
 			var duration = state.flow.currentConnectTime || '—';
+			var offlineNow = isModemOffline();
+			var flightNow = !offlineNow && isFlightMode();
+			var radioOff = offlineNow || flightNow;
+			var radioOffHint = offlineNow ? '未检测到模组' : '飞行模式 · 射频已关闭';
+
+			/* 状态药丸按真实状态更新（连接/未驻网/飞行模式/无模组/检测中） */
+			renderNetStatusPill();
 
 			// 更新 Card 2 中的简要信息（严禁回退假运营商）
 			var opEl = document.getElementById('net-val-operator');
-			if (opEl) opEl.textContent = state.operator || '—';
+			if (opEl) opEl.textContent = radioOff ? '—' : (state.operator || '—');
 
 			var bandEl = document.getElementById('net-val-band');
-			if (bandEl) bandEl.textContent = bandCombo;
+			if (bandEl) bandEl.textContent = radioOff ? '—' : bandCombo;
 
 			var caEl = document.getElementById('net-val-ca');
 			if (caEl) {
 				var caSt = state.caStatus || {};
-				if (caSt.state === 'pending') {
+				if (offlineNow) {
+					caEl.textContent = '—';
+				} else if (flightNow) {
+					caEl.textContent = '已关闭';
+				} else if (caSt.state === 'pending') {
 					caEl.textContent = '待刷新...';
 				} else if (caSt.state === 'error') {
 					caEl.textContent = '未知 (待刷新)';
@@ -1742,40 +1943,47 @@ return L.view.extend({
 			var ipEl = document.getElementById('net-val-ip');
 			if (ipEl) {
 				var pdpIpv4 = (state.diag.addrs || []).filter(function (a) { return a.family === 'IPv4'; })[0];
-			var curIp = state.dhcpv4.ipv4Address || (pdpIpv4 ? pdpIpv4.address : '—');
-				ipEl.textContent = curIp;
+				var curIp = state.dhcpv4.ipv4Address || (pdpIpv4 ? pdpIpv4.address : '—');
+				ipEl.textContent = radioOff ? '—' : curIp;
 			}
 
 			/* 链路拓扑三节点的副标题与两个新增信息格（全部复用既有 state，不新增命令） */
 			var nodeSim = document.getElementById('net-node-sim');
-			if (nodeSim) nodeSim.textContent = state.operator || '—';
+			if (nodeSim) {
+				nodeSim.textContent = offlineNow ? '未检测到模组'
+					: (flightNow ? (state.simStatus || '—') : (state.operator || '—'));
+			}
 
 			var nodeTower = document.getElementById('net-node-tower-title');
 			if (nodeTower) {
 				var ratShort = ratBadgeText(c.sysMode || prim.sysMode);
-				nodeTower.textContent = ratShort ? (ratShort + ' 基站') : '蜂窝基站';
+				nodeTower.textContent = (!radioOff && ratShort) ? (ratShort + ' 基站') : '蜂窝基站';
 			}
 
 			var nodeBand = document.getElementById('net-node-band');
-			if (nodeBand) nodeBand.textContent = bandCombo;
+			if (nodeBand) nodeBand.textContent = offlineNow ? '未检测到模组' : (flightNow ? '射频已关闭' : bandCombo);
 
 			var nodeStack = document.getElementById('net-node-stack');
-			if (nodeStack) nodeStack.textContent = pdpStackText();
+			if (nodeStack) nodeStack.textContent = radioOff ? '—' : pdpStackText();
 
 			var ratCell = document.getElementById('net-val-rat');
 			if (ratCell) {
-				var rawRat = String(c.sysMode || prim.sysMode || '').toUpperCase();
-				var shortRat = ratBadgeText(c.sysMode || prim.sysMode);
-				if (!shortRat) ratCell.textContent = '—';
-				else if (rawRat === 'NR' || rawRat === 'LTE') ratCell.textContent = shortRat + ' ' + rawRat;
-				else ratCell.textContent = shortRat;
+				if (radioOff) {
+					ratCell.textContent = '—';
+				} else {
+					var rawRat = String(c.sysMode || prim.sysMode || '').toUpperCase();
+					var shortRat = ratBadgeText(c.sysMode || prim.sysMode);
+					if (!shortRat) ratCell.textContent = '—';
+					else if (rawRat === 'NR' || rawRat === 'LTE') ratCell.textContent = shortRat + ' ' + rawRat;
+					else ratCell.textContent = shortRat;
+				}
 			}
 
 			var ipv6Cell = document.getElementById('net-val-ipv6');
 			if (ipv6Cell) {
 				/* 变量名避开下方 APN 分组里已有的 pdpIpv6，避免同函数内重复声明 */
 				var addrIpv6 = (state.diag.addrs || []).filter(function (a) { return a.family === 'IPv6'; })[0];
-				ipv6Cell.textContent = state.dhcpv6.ipv6Address || (addrIpv6 ? addrIpv6.address : '—');
+				ipv6Cell.textContent = radioOff ? '—' : (state.dhcpv6.ipv6Address || (addrIpv6 ? addrIpv6.address : '—'));
 			}
 
 			// Tab 1: 网络信息
@@ -1823,12 +2031,12 @@ return L.view.extend({
 				'</table>';
 
 			// Tab 3: SIM 卡信息 (完整真实显示 IMSI 与 ICCID，真实读取 AT+CPIN?)
-			var simStat = state.simStatus || '读取中...';
+			var simStat = offlineNow ? '未检测到模组' : (state.simStatus || '读取中...');
 			var plmnStr = (c.mcc && c.mnc) ? (c.mcc + ' ' + c.mnc) : '—';
-			var roamStr = '未检测';
-			if (state.diag && state.diag.reg) {
+			var roamStr = flightNow ? '飞行模式（射频已关闭）' : (radioOff ? '—' : '未检测');
+			if (!radioOff && state.diag && state.diag.reg) {
 				roamStr = state.diag.reg.stat === 5 ? '已漫游' : (state.diag.reg.stat === 1 ? '非漫游 (本地网络)' : state.diag.reg.statText);
-			} else if (state.networkStatus) {
+			} else if (!radioOff && state.networkStatus) {
 				roamStr = state.networkStatus.indexOf('漫游') >= 0 ? '已漫游' : '非漫游 (本地网络)';
 			}
 			tabPanes['tab-sim'].innerHTML =
@@ -1862,12 +2070,54 @@ return L.view.extend({
 				'  <tr><td>网关地址</td><td>' + esc(gw) + '</td></tr>' +
 				'  <tr><td>DNS 服务器</td><td>' + esc(dns) + '</td></tr>' +
 				'</table>';
+
+			/* 射频关闭 / 无模组：四个页签统一输出真实占位，不保留过期驻网信息 */
+			if (radioOff) {
+				tabPanes['tab-net'].innerHTML =
+					'<table class="mt-info-table">' +
+					'  <tr><td>模组 / 射频状态</td><td>' + esc(radioOffHint) + '</td></tr>' +
+					'  <tr><td>网络制式</td><td>—</td></tr>' +
+					'  <tr><td>频段组合</td><td>—</td></tr>' +
+					'  <tr><td>运营商</td><td>—</td></tr>' +
+					'  <tr><td>数据连接</td><td>—</td></tr>' +
+					'</table>';
+				tabPanes['tab-apn'].innerHTML =
+					'<table class="mt-info-table">' +
+					'  <tr><td>数据连接</td><td>' + esc(radioOffHint) + '</td></tr>' +
+					'  <tr><td>APN 接入点</td><td>—</td></tr>' +
+					'  <tr><td>本机 IPv4</td><td>—</td></tr>' +
+					'  <tr><td>本机 IPv6</td><td>—</td></tr>' +
+					'</table>';
+				if (offlineNow) {
+					var offHtml =
+						'<table class="mt-info-table">' +
+						'  <tr><td>模组状态</td><td>未检测到模组</td></tr>' +
+						'  <tr><td>说明</td><td>未发现可用的 USB 模组，或 AT 通道正在重连；插入模组后页面会自动恢复。</td></tr>' +
+						'</table>';
+					tabPanes['tab-dev'].innerHTML = offHtml;
+					tabPanes['tab-sim'].innerHTML = offHtml;
+				}
+			}
 		}
 
 		/* ---------- 载波聚合渲染 (折叠面板内部，严格根据设备上报真实数据) ---------- */
 		function renderCarriersAdv() {
 			if (!carrierBox) return;
 			carrierBox.innerHTML = '';
+			if (isModemOffline()) {
+				carrierBox.innerHTML =
+					'<div style="padding:14px 16px; background:rgba(239,68,68,0.05); border-radius:10px; border:1px dashed rgba(239,68,68,0.28); font-size:12.5px; text-align:center; color:var(--mt5700-text-secondary);">' +
+					'  <span class="mt-pill-tag" style="background:rgba(239,68,68,0.15); color:#ef4444; margin-right:8px;">未检测到模组</span> 未发现可用的 USB 模组，载波聚合信息暂不可用' +
+					'</div>';
+				return;
+			}
+			if (isFlightMode()) {
+				carrierBox.innerHTML =
+					'<div style="padding:14px 16px; background:rgba(148,163,184,0.06); border-radius:10px; border:1px dashed rgba(148,163,184,0.3); font-size:12.5px; text-align:center; color:var(--mt5700-text-secondary);">' +
+					'  <span class="mt-pill-tag" style="background:rgba(148,163,184,0.18); color:var(--mt5700-text-secondary); margin-right:8px;">飞行模式</span> 射频已关闭，载波聚合与分量载波遥测暂停' +
+					'</div>';
+				return;
+			}
 			var list = state.carriers || [];
 			var caSt = state.caStatus || { state: 'pending' };
 
@@ -2455,57 +2705,78 @@ return L.view.extend({
 		}
 	}
 
+		/* 解析 AT+CFUN? 的功能模式；拿不到返回 null，不覆盖既有结论 */
+		function parseCfunResult(res) {
+			if (!res || res.success !== true || !res.data) return null;
+			var m = String(res.data).match(/\+CFUN:\s*(\d+)/);
+			if (!m) return null;
+			var v = parseInt(m[1], 10);
+			return isNaN(v) ? null : v;
+		}
+
 		function updateNetworkInfo() {
 			var serving = null;
 
-			return atCommand('AT^MONSC').then(function (monsc) {
-				serving = (monsc.success && monsc.data) ? Mt5700d.parseMONSC(monsc.data) : null;
-				return atCommand('AT^HFREQINFO?');
-			}).then(function (hfreq) {
-				state.hfreqSuccess = hfreq.success;
-				/* 本轮信号采样的权威时刻取后端 nettime（应答自带 at_ms），
-				 * 供趋势图横轴打点；不取浏览器时钟，避免手机时区/系统时间偏差。 */
-				state.cell.at_ms = (hfreq && hfreq.at_ms != null) ? hfreq.at_ms : null;
-				state.rawHfreq = (hfreq.success && hfreq.data) ? Mt5700d.parseHFREQINFO(hfreq.data) : [];
-				if (serving) {
-					state.cell.mcc = serving.mcc; state.cell.mnc = serving.mnc;
-					state.cell.lac = serving.lac; state.cell.cid = serving.cid;
-					state.cell.channel = serving.channel; state.cell.pci = serving.pci;
-					if (serving.rsrp != null) state.cell.rsrp = serving.rsrp;
-					if (serving.rsrq != null) state.cell.rsrq = serving.rsrq;
-					if (serving.sinr != null) state.cell.sinr = serving.sinr;
-					if (serving.sysMode) state.cell.sysMode = serving.sysMode;
-				}
-				var needHcsq = state.cell.rsrp == null || state.cell.rsrq == null || state.cell.sinr == null;
-				if (!needHcsq) return null;
-				return atCommand('AT^HCSQ?').then(function (hcsq) {
-					var hcsqData = (hcsq.success && hcsq.data) ? Mt5700d.parseHCSQ(hcsq.data) : null;
-					if (hcsqData) {
-						if (state.cell.rsrp == null) state.cell.rsrp = hcsqData.rsrp;
-						if (state.cell.rsrq == null) state.cell.rsrq = hcsqData.rsrq;
-						if (state.cell.sinr == null) state.cell.sinr = hcsqData.sinr;
-						if (!state.cell.sysMode && (hcsqData.networkMode === 'NR' || hcsqData.networkMode === 'LTE')) {
-							state.cell.sysMode = hcsqData.networkMode;
-						}
-					}
+			/* 先读功能模式：飞行模式（CFUN=0/4）下射频已关，后续无线遥测都不再
+			 * 具有意义；也避免旧读数被当成「正在搜索/已注册」继续展示。 */
+			return atCommand('AT+CFUN?').then(function (cfunRes) {
+				var cfun = parseCfunResult(cfunRes);
+				if (cfun !== null) state.cfun = cfun;
+
+				if (isModemOffline() || isFlightMode()) {
+					renderRadioOffUI();
 					return null;
+				}
+
+				return atCommand('AT^MONSC').then(function (monsc) {
+					serving = (monsc.success && monsc.data) ? Mt5700d.parseMONSC(monsc.data) : null;
+					return atCommand('AT^HFREQINFO?');
+				}).then(function (hfreq) {
+					state.hfreqSuccess = hfreq.success;
+					/* 本轮信号采样的权威时刻取后端 nettime（应答自带 at_ms），
+					 * 供趋势图横轴打点；不取浏览器时钟，避免手机时区/系统时间偏差。 */
+					state.cell.at_ms = (hfreq && hfreq.at_ms != null) ? hfreq.at_ms : null;
+					state.rawHfreq = (hfreq.success && hfreq.data) ? Mt5700d.parseHFREQINFO(hfreq.data) : [];
+					if (serving) {
+						state.cell.mcc = serving.mcc; state.cell.mnc = serving.mnc;
+						state.cell.lac = serving.lac; state.cell.cid = serving.cid;
+						state.cell.channel = serving.channel; state.cell.pci = serving.pci;
+						if (serving.rsrp != null) state.cell.rsrp = serving.rsrp;
+						if (serving.rsrq != null) state.cell.rsrq = serving.rsrq;
+						if (serving.sinr != null) state.cell.sinr = serving.sinr;
+						if (serving.sysMode) state.cell.sysMode = serving.sysMode;
+					}
+					var needHcsq = state.cell.rsrp == null || state.cell.rsrq == null || state.cell.sinr == null;
+					if (!needHcsq) return null;
+					return atCommand('AT^HCSQ?').then(function (hcsq) {
+						var hcsqData = (hcsq.success && hcsq.data) ? Mt5700d.parseHCSQ(hcsq.data) : null;
+						if (hcsqData) {
+							if (state.cell.rsrp == null) state.cell.rsrp = hcsqData.rsrp;
+							if (state.cell.rsrq == null) state.cell.rsrq = hcsqData.rsrq;
+							if (state.cell.sinr == null) state.cell.sinr = hcsqData.sinr;
+							if (!state.cell.sysMode && (hcsqData.networkMode === 'NR' || hcsqData.networkMode === 'LTE')) {
+								state.cell.sysMode = hcsqData.networkMode;
+							}
+						}
+						return null;
+					});
+				}).then(function () {
+					syncCarriers();
+					renderSignalUI();
+					renderTabsUI();
+					renderCarriersAdv();
+				}).catch(function (e) {
+					/*
+					 * 这里无法判断是哪一步失败（MONSC / HFREQINFO / HCSQ / 渲染），
+					 * 因此不再无条件把 hfreqSuccess 置 false —— 那样会让「信号正常、
+					 * 只是辅助遥测偶发失败」的情况被误判成信号读取异常。
+					 * HFREQINFO 自身的成败已在上一级 then 中如实记录。
+					 */
+					syncCarriers();
+					renderCarriersAdv();
+					renderTabsUI();
+					console.warn('Network info update error:', e);
 				});
-			}).then(function () {
-				syncCarriers();
-				renderSignalUI();
-				renderTabsUI();
-				renderCarriersAdv();
-			}).catch(function (e) {
-				/*
-				 * 这里无法判断是哪一步失败（MONSC / HFREQINFO / HCSQ / 渲染），
-				 * 因此不再无条件把 hfreqSuccess 置 false —— 那样会让「信号正常、
-				 * 只是辅助遥测偶发失败」的情况被误判成信号读取异常。
-				 * HFREQINFO 自身的成败已在上一级 then 中如实记录。
-				 */
-				syncCarriers();
-				renderCarriersAdv();
-				renderTabsUI();
-				console.warn('Network info update error:', e);
 			});
 		}
 
@@ -2535,6 +2806,7 @@ return L.view.extend({
 		}
 
 		function loadSecondary() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCommand('AT^MONSSC').then(function (monssc) {
 				state.secondaryNR = (monssc.success && monssc.data) ? Parse.parseMonsscAll(String(monssc.data)) : [];
 				state.secondarySuccess = monssc.success;
@@ -2556,6 +2828,7 @@ return L.view.extend({
 		}
 
 		function loadDiagnostics() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCommand('AT^LENDC?').then(function (lendc) {
 				state.diag.endc = (lendc.success && lendc.data) ? Parse.parseLendc(lendc.data) : null;
 				return atCommand('AT+C5GREG?');
@@ -2587,6 +2860,7 @@ return L.view.extend({
 		var SSB_POLL_EVERY = 3;
 
 		function loadSSB() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			ssbPollTick++;
 			/* 已经拿到过数据就按节流间隔走；从未成功过则每轮都试，尽快给出真值 */
 			if (ssbPollTick % SSB_POLL_EVERY !== 1 && state.ssb.lastSuccessTime > 0) {
@@ -2613,6 +2887,7 @@ return L.view.extend({
 		}
 
 		function getPSReg() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCommand('AT+CGREG?').then(function (res) {
 				if (res.success && res.data) {
 					var stat = null;
@@ -2626,6 +2901,7 @@ return L.view.extend({
 		}
 
 		function getOperator() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCached('AT^EONS=2').then(function (res) {
 				if (res.success && res.data) {
 					var str = Mt5700d.extractATData(res.data, '^EONS');
@@ -2636,6 +2912,7 @@ return L.view.extend({
 		}
 
 		function getDHCP() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCommand('AT^DHCP?').then(function (v4) {
 				if (v4.success && v4.data) {
 					var str = Mt5700d.extractATData(v4.data, '^DHCP');
@@ -2656,6 +2933,7 @@ return L.view.extend({
 		}
 
 		function getFlow() {
+			if (isModemOffline() || isFlightMode()) return Promise.resolve();
 			return atCommand('AT^DSFLOWQRY').then(function (res) {
 				if (res.success && res.data) {
 					var str = Mt5700d.extractATData(res.data, '^DSFLOWQRY');
@@ -2866,10 +3144,11 @@ return L.view.extend({
 		 *   - 批量整体失败（通道降级 / 熔断 / 超时）时 sendBatch 返回 null，
 		 *     本函数静默放弃，所有命令自然退回逐条 sendCommand，行为与改动前一致。
 		 *   - 已命中 TTL 缓存的命令不预取，避免白问一遍模组。
+		 *   - 组批前先单探一次 AT+CFUN?，确认飞行模式后再跳过射频查询。
 		 *   - AT^TRANSMODE? 在纯 NR SA 下本来就不下发，这里同步跳过。
 		 */
 		var ROUND_CMDS = [
-			'AT^MONSC', 'AT^HFREQINFO?', 'AT^MONSSC', 'AT^CASCELLINFO?',
+			'AT+CFUN?', 'AT^MONSC', 'AT^HFREQINFO?', 'AT^MONSSC', 'AT^CASCELLINFO?',
 			'ATI', 'AT+CPIN?', 'AT+CIMI', 'AT^ICCID?', 'AT+CGMR',
 			'AT+CGDCONT?', 'AT+CGREG?', 'AT^EONS=2', 'AT^DHCP?', 'AT^DSFLOWQRY',
 			'AT^CHIPTEMP?', 'AT^MCS=1', 'AT^MCS=0', 'AT^TRANSMODE?',
@@ -2880,47 +3159,92 @@ return L.view.extend({
 		 * refreshAll 是同步起跑的，不等的话首轮每个任务都会抢在批量返回前
 		 * 各发一条单命令，同一批命令被问两遍、反而比不合批更慢。 */
 		var prefetchPending = null;
-		function prefetchRound() {
-			var cmds = [];
-			for (var i = 0; i < ROUND_CMDS.length; i++) {
-				var c = ROUND_CMDS[i];
-				var ttl = ttlFor(c);
-				var hit = atTtlCache[c];
-				if (ttl && hit && (Date.now() - hit.at) < ttl) continue;
-				if (c === 'AT^TRANSMODE?' && !tmQueryUseful()) continue;
-				cmds.push(c);
-			}
-			if (cmds.length < 2) return Promise.resolve();
-			var p = Mt5700d.client.sendBatch(cmds).then(function (items) {
-				if (!items) return;
-				for (var j = 0; j < items.length; j++) {
-					var it = items[j];
-					if (!it || !it.cmd) continue;
-					/* at_ms 必须一起存：预取是本页取数的主干路径，丢掉时刻会让
-					 * 消费方（如 HFREQINFO 的 at_ms）拿到 null，趋势图横轴退化成
-					 * 「—1」「—2」占位。与 sendCommand 路径保持同一份字段。 */
-					if (it.success) {
-						prefetch[it.cmd] = { success: true, data: it.data, at_ms: it.at_ms };
-					} else {
-						prefetch[it.cmd] = { success: false, error: it.error, cause: it.cause, at_ms: it.at_ms };
-					}
+		/* 飞行模式（射频关闭）下这些查询没有意义或会等超时，预取时直接跳过 */
+		var FLIGHT_SKIP_CMDS = {
+			'AT^MONSC': 1, 'AT^HFREQINFO?': 1, 'AT^MONSSC': 1, 'AT^CASCELLINFO?': 1,
+			'AT^LENDC?': 1, 'AT+C5GREG?': 1, 'AT^TXPOWER?': 1, 'AT^NTXPOWER?': 1,
+			'AT+CGPADDR': 1, 'AT^TRANSMODE?': 1, 'AT^DSFLOWQRY': 1, 'AT^DHCP?': 1,
+			'AT+CGREG?': 1
+		};
+		/* 首轮 state.cfun 尚未知时，先用单条 AT+CFUN? 预探（5s 上限）再决定
+		 * 批量命令列表：否则飞行模式首轮会把 FLIGHT_SKIP_CMDS 混进 batch，
+		 * 所有调用方都在等 prefetchPending，只能拖满整批超时才渲染。
+		 * 预探结果写入 prefetch 供 updateNetworkInfo 直接消费，不重复下发；
+		 * 非首轮也先读 CFUN，可在本轮切入飞行模式时立即剔除射频命令。 */
+		function probeCfunForPrefetch() {
+			if (isModemOffline()) return Promise.resolve();
+			return Mt5700d.client.sendCommand('AT+CFUN?', 5000).then(function (res) {
+				var cfun = parseCfunResult(res);
+				if (cfun !== null) state.cfun = cfun;
+				if (res) {
+					prefetch['AT+CFUN?'] = {
+						success: res.success === true, data: res.data,
+						error: res.error, cause: res.cause, at_ms: res.at_ms
+					};
 				}
+			}).catch(function () {
+				/* 预探失败不阻断本轮：保留上次 cfun 结论，批量/逐条路径自行容错 */
+			});
+		}
+		function prefetchRound() {
+			/* 同步创建并登记 prefetchPending，保证紧随其后的 tasks 不会
+			 * 在 CFUN 预探尚未完成时抢发单条查询（否则同一批命令被问两遍）。 */
+			var p = probeCfunForPrefetch().then(function () {
+				var cmds = [];
+				var flight = isFlightMode();
+				for (var i = 0; i < ROUND_CMDS.length; i++) {
+					var c = ROUND_CMDS[i];
+					/* AT+CFUN? 已由预探针结果放入 prefetch，不再混入批量 */
+					if (c === 'AT+CFUN?') continue;
+					if (flight && FLIGHT_SKIP_CMDS[c]) continue;
+					var ttl = ttlFor(c);
+					var hit = atTtlCache[c];
+					if (ttl && hit && (Date.now() - hit.at) < ttl) continue;
+					if (c === 'AT^TRANSMODE?' && !tmQueryUseful()) continue;
+					cmds.push(c);
+				}
+				if (cmds.length < 2) return;
+				return Mt5700d.client.sendBatch(cmds).then(function (items) {
+					if (!items) return;
+					for (var j = 0; j < items.length; j++) {
+						var it = items[j];
+						if (!it || !it.cmd) continue;
+						/* at_ms 必须一起存：预取是本页取数的主干路径，丢掉时刻会让
+						 * 消费方（如 HFREQINFO 的 at_ms）拿到 null，趋势图横轴退化成
+						 * 「—1」「—2」占位。与 sendCommand 路径保持同一份字段。 */
+						if (it.success) {
+							prefetch[it.cmd] = { success: true, data: it.data, at_ms: it.at_ms };
+						} else {
+							prefetch[it.cmd] = { success: false, error: it.error, cause: it.cause, at_ms: it.at_ms };
+						}
+					}
+				});
 			}).catch(function () {
 				/* 预取失败不影响主流程：下面逐条发送会拿到同样的错误 */
 			});
-			prefetchPending = p;
-			return p.then(function () {
-				if (prefetchPending === p) prefetchPending = null;
+			var tracked = p.then(function () {
+				if (prefetchPending === tracked) prefetchPending = null;
+			}, function () {
+				if (prefetchPending === tracked) prefetchPending = null;
 			});
+			prefetchPending = tracked;
+			return tracked;
 		}
 
 		/* 本页所有 AT 查询的唯一入口：优先消费本轮预取结果，用掉即删，
 		 * 保证下一轮不会把上一轮的旧值当成新数据。 */
+		function flightSkipResult() {
+			return { success: false, data: '', cause: 'flight-mode' };
+		}
 		function atCommand(cmd) {
 			var hit = prefetch[cmd];
 			if (hit) {
 				delete prefetch[cmd];
 				return Promise.resolve(hit);
+			}
+			/* 双保险：已确认飞行模式时，除预取本身外，任何调用方直接请求射频命令也不下发到模组 */
+			if (isFlightMode() && FLIGHT_SKIP_CMDS[cmd]) {
+				return Promise.resolve(flightSkipResult());
 			}
 			if (prefetchPending) {
 				return prefetchPending.then(function () {
@@ -2929,6 +3253,7 @@ return L.view.extend({
 						delete prefetch[cmd];
 						return late;
 					}
+					if (isFlightMode() && FLIGHT_SKIP_CMDS[cmd]) return flightSkipResult();
 					return Mt5700d.client.sendCommand(cmd);
 				});
 			}
@@ -3138,6 +3463,20 @@ return L.view.extend({
 		var refreshing = false;
 		function refreshAll() {
 			if (refreshing) return Promise.resolve();
+			var client = Mt5700d.client || {};
+			/* 后端未就绪 / 熔断中：什么都不发，等 Ui.startup 的恢复回调重新触发 */
+			if (client.state === 'degraded' || client.state === 'error' || client.state === 'disconnected') {
+				return Promise.resolve();
+			}
+			/* 无模组：不再每 5s 打 24 条命令，只渲染离线占位并按探测窗口单条探活。
+			 * probeModem 自带 8s 节流，恢复后立即把整轮刷新接回来。 */
+			if (typeof client.isModemOffline === 'function' && client.isModemOffline()) {
+				renderRadioOffUI();
+				if (typeof client.probeModem !== 'function') return Promise.resolve();
+				return client.probeModem().then(function (online) {
+					if (online && !refreshing) return refreshAll();
+				});
+			}
 			refreshing = true;
 			/* 先把本轮固定查询合成一次批量 RPC，再按原顺序跑各任务；
 			 * 各任务取数时会优先消费预取结果，因此顺序语义不变。 */
@@ -3174,8 +3513,23 @@ return L.view.extend({
 		/* 首屏先画一版 SSB 矩阵（尚未查询 → 全部「无信号」）；真实数据到达后由 loadSSB 刷新 */
 		refreshSsbMatrix();
 
-		// 初始触发
-		refreshAll();
+		/* 后端连接状态变化时同步 hero 徽标：降级/断连时不能再显示绿色「在线」，
+		 * 与页面上的降级提示条保持一致；离场时按同一引用注销，避免单例回调堆积。 */
+		if (Mt5700d.client && typeof Mt5700d.client.onConnectionStateChange === 'function') {
+			var onConnBadge = function () { renderHeroBadge(); };
+			Mt5700d.client.onConnectionStateChange(onConnBadge);
+			Ui.onLeave(function () {
+				if (typeof Mt5700d.client.offConnectionStateChange === 'function') {
+					Mt5700d.client.offConnectionStateChange(onConnBadge);
+				}
+			});
+		}
+
+		/* 统一启动入口：接入 connect() 探活与后端降级提示，后端恢复后自动重新拉取；
+		 * 首次连接是乐观放行，onReady 立即执行，不影响首屏速度。 */
+		Ui.startup(body, function () {
+			refreshAll();
+		});
 
 		// 定时自动刷新 (每 5 秒刷新一次遥测数据)
 		/* Ui.interval 的签名是 (ms, fn)：参数顺序写反会让 setInterval 把 5000

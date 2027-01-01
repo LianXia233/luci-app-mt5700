@@ -75,9 +75,10 @@ check('at.css 版本号已递增到 1.15.0 及以上',
 
 /* ---------- 3) global.css 内容 ---------- */
 check('含提示条根类 .mt5700-float-notice', globalCss.indexOf('.mt5700-float-notice {') > 0);
-check('提示条为 fixed 悬浮（不吃文档流）',
-	/\.mt5700-float-notice \{[\s\S]*?position: fixed !important;/.test(globalCss));
-check('提示条宽度受视口约束', /width: min\(720px, calc\(100vw - 24px\)\) !important;/.test(globalCss));
+check('提示条堆栈为 fixed 悬浮且子项不脱离 flex 流（不吃文档流也不互相重叠）',
+	/#mt5700-notice-stack \{[\s\S]*?position: fixed;[\s\S]*?display: flex;[\s\S]*?flex-direction: column;/.test(globalCss)
+	&& /\.mt5700-float-notice \{[\s\S]*?position: relative !important;/.test(globalCss));
+check('提示条宽度受视口约束', /width: min\(480px, calc\(100vw - 40px\)\);/.test(globalCss));
 check('提示条含关闭按钮样式', globalCss.indexOf('.mt5700-float-notice-x') > 0);
 check('提示条含暗色主题变体', globalCss.indexOf('html.at-dark .mt5700-float-notice') > 0);
 check('提示条含 reduced-motion 兜底', /prefers-reduced-motion[\s\S]{0,80}mt5700-float-notice/.test(globalCss));

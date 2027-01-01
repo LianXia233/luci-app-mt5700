@@ -235,3 +235,55 @@ msgstr "按夜间/日间时段自动切换锁频策略，UCI 驱动后端守护�
 
 msgid "FOTA 在线升级：版本检测、下载进度与升级确认"
 msgstr "FOTA 在线升级：版本检测、下载进度与升级确认"
+
+#: shared: notification
+msgid "复制"
+msgstr "复制"
+
+#: shared: notification
+msgid "复制提示内容"
+msgstr "复制提示内容"
+
+#: shared: notification
+msgid "复制通知内容"
+msgstr "复制通知内容"
+
+#: shared: notification
+msgid "关闭提示"
+msgstr "关闭提示"
+
+#: shared: notification
+msgid "关闭通知"
+msgstr "关闭通知"
+
+#: shared: notification
+msgid "已复制"
+msgstr "已复制"
+
+#: shared: notification
+msgid "复制失败"
+msgstr "复制失败"
+
+#: shared: notification
+msgid "操作成功"
+msgstr "操作成功"
+
+#: shared: notification
+msgid "操作失败"
+msgstr "操作失败"
+
+#: shared: notification
+msgid "警告"
+msgstr "警告"
+
+#: shared: notification
+msgid "提示"
+msgstr "提示"
+
+#: shared: notification
+msgid "模组后端未就绪"
+msgstr "模组后端未就绪"
+
+#: shared: notification
+msgid "未检测到模组"
+msgstr "未检测到模组"

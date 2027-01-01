@@ -188,6 +188,19 @@ function ATClient() {
 	this.backendKnownDown = false;
 	this.backendDownCause = '';
 	this.backendDownError = '';
+	/*
+	 * 模组链路状态：后端进程在跑，但 USB 模组未插入 / 串口未探测到 / 正在重连。
+	 * 与「后端未就绪」严格区分：此时 RPC 链路是通的，只是 AT 命令会快速返回
+	 * cause=modem-offline。置位后 modemProbeInterval 内所有 AT 请求本地短路，
+	 * 到期由 probeModem 发一条 AT+CFUN? 单探针，避免 status 页每 5s 一轮
+	 * 20+ 条命令把 rpcd worker 占满（无模组拖死 LuCI 的根因）。
+	 */
+	this.modemOffline = false;
+	this.modemOfflineError = '';
+	this.modemProbeAfter = 0;
+	this.modemProbeInterval = 8000;
+	this.modemProbeInFlight = null;
+	this.modemCallbacks = [];
 	this.configReady = this.loadConfig();
 }
 
@@ -258,7 +271,11 @@ ATClient.prototype.healthCheck = function () {
 			return { status: 'offline', error: resp.error || 'Rust 后端未就绪', cause: resp.cause || '' };
 		}
 		self.markBackendUp();
-		/* events 正常应答形如 { events: [...], seq: N }；只要拿到对象就说明后端活了 */
+		/* events 正常应答形如 { events: [...], seq: N, modem_connected: bool }；
+		 * 只要拿到对象就说明后端活了。modem_connected=true 时顺手清除无模组标记
+		 * （重连/恢复后不等下一轮命令就能退出降级）；false 不直接判离线，
+		 * 避免后端刚启动、串口还在探测的瞬间误报「未检测到模组」。 */
+		if (resp.modem_connected === true) self.noteModemOnline();
 		return { status: 'ok' };
 	}).catch(function (err) {
 		var msg = (err && err.message) || '探活失败';
@@ -285,6 +302,48 @@ ATClient.prototype.markBackendUp = function () {
 	this.backendKnownDown = false;
 	this.backendDownCause = '';
 	this.backendDownError = '';
+};
+
+/* ---------- 模组在线状态（无模组降级） ---------- */
+
+ATClient.prototype.isModemOffline = function () {
+	return !!this.modemOffline;
+};
+
+ATClient.prototype.modemOfflineText = function () {
+	return this.modemOfflineError || '未检测到模组：USB 模组未连接，或 AT 通道正在重连';
+};
+
+ATClient.prototype.emitModemState = function () {
+	for (var i = 0; i < this.modemCallbacks.length; i++) {
+		try { this.modemCallbacks[i](this.modemOffline, this.modemOfflineError); } catch (e) { /* 回调异常不影响主流程 */ }
+	}
+};
+
+ATClient.prototype.onModemStateChange = function (cb) {
+	if (this.modemCallbacks.indexOf(cb) < 0) this.modemCallbacks.push(cb);
+	cb(this.modemOffline, this.modemOfflineError);
+};
+
+ATClient.prototype.offModemStateChange = function (cb) {
+	var i = this.modemCallbacks.indexOf(cb);
+	if (i >= 0) this.modemCallbacks.splice(i, 1);
+};
+
+ATClient.prototype.noteModemOffline = function (error) {
+	var was = this.modemOffline;
+	this.modemOffline = true;
+	if (error) this.modemOfflineError = String(error);
+	this.modemProbeAfter = Date.now() + this.modemProbeInterval;
+	if (!was) this.emitModemState();
+};
+
+ATClient.prototype.noteModemOnline = function () {
+	var was = this.modemOffline;
+	this.modemOffline = false;
+	this.modemOfflineError = '';
+	this.modemProbeAfter = 0;
+	if (was) this.emitModemState();
 };
 
 /*
@@ -434,6 +493,7 @@ ATClient.prototype.pollEvents = function () {
 		/* 在途守卫保证响应按序到达，seq 回退只可能来自后端重启
 		 * （环形缓冲已空），接受回退才能重新对齐新进程的事件流。 */
 		self.eventSeq = seq;
+		if (resp.modem_connected === true) self.noteModemOnline();
 		if (self.firstPoll) {
 			// 首次连接只对齐序号，不重放服务启动前的事件（与事件流语义一致）
 			self.firstPoll = false;
@@ -541,11 +601,30 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 				cause: 'circuit-open'
 			});
 		}
+		/* 已确认无模组：探测窗口内直接本地失败，连 RPC 都不发 */
+		if (self.modemOffline && Date.now() < self.modemProbeAfter) {
+			return Promise.resolve({
+				success: false,
+				error: self.modemOfflineText(),
+				cause: 'modem-offline'
+			});
+		}
 		var budget = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : self.commandTimeout;
 		return withTimeout(rpcAt(command), budget,
 			'命令执行超时（模组可能正忙或正在重连，请稍后重试）').then(function (resp) {
 			resp = resp || {};
 			if (resp.success === false) {
+				/* 模组未连接：是「无模组」而不是通道故障，不进熔断计数，
+				 * 只置无模组标记并按探测窗口节流后续请求 */
+				if (resp.cause === 'modem-offline') {
+					self.noteModemOffline(resp.error);
+					return {
+						success: false,
+						error: resp.error || self.modemOfflineText(),
+						cause: 'modem-offline',
+						at_ms: resp.at_ms
+					};
+				}
 				/* ucode 侧熔断标记生效时，同步到前端，让后续请求立即短路 */
 				if (resp.cause === 'circuit-open') {
 					self.markBackendDown('circuit-open', resp.error);
@@ -564,7 +643,11 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 						}, 2000);
 					});
 				}
-				self.noteCommandFailure(resp.cause);
+				/* 只有携带 cause 的失败才是通道/后端层问题（timeout、no-reply 等）；
+				 * 模组正常应答 ERROR（无 cause）属于业务结果，不能计入熔断——
+				 * 否则飞行模式/射频关闭下几条 ERROR 就会被误判成「后端未就绪」
+				 * 并弹出降级提示，而真实通道完全正常。 */
+				if (resp.cause) self.noteCommandFailure(resp.cause);
 				/* 失败应答同样带 at_ms（后端无条件注入）：终端要把「哪一刻发出的
 				 * 命令失败了」如实写进历史，丢掉它只会让失败用例显示「时间未知」。
 				 * 客户端侧失败（熔断 / 超时）没有后端时刻，保持 undefined 是刻意的。 */
@@ -575,6 +658,7 @@ ATClient.prototype.sendCommand = function (command, timeoutMs, retried) {
 					at_ms: resp.at_ms
 				};
 			}
+			self.noteModemOnline();
 			self.noteCommandSuccess();
 			self.markBackendUp();
 			/* at_ms：后端 nettime 权威时刻（NTP 优先）。要把命令应答当业务时间
@@ -616,6 +700,10 @@ ATClient.prototype.sendBatch = function (commands, timeoutMs) {
 	if (self.circuitOpenUntil > Date.now() || self.backendKnownDown) {
 		return Promise.resolve(null);
 	}
+	/* 无模组探测窗口内整批短路：页面据此走离线占位，不逐条发命令 */
+	if (self.modemOffline && Date.now() < self.modemProbeAfter) {
+		return Promise.resolve(null);
+	}
 	if (!commands || !commands.length) {
 		return Promise.resolve([]);
 	}
@@ -623,17 +711,25 @@ ATClient.prototype.sendBatch = function (commands, timeoutMs) {
 	return withTimeout(rpcAtBatch(commands), budget, '批量查询超时').then(function (resp) {
 		resp = resp || {};
 		if (resp.success === false || !resp.items) {
+			if (resp.cause === 'modem-offline') {
+				self.noteModemOffline(resp.error);
+				return null;
+			}
 			if (resp.cause === 'circuit-open') {
 				self.markBackendDown('circuit-open', resp.error);
 			}
 			self.noteCommandFailure(resp.cause);
 			return null;
 		}
-		self.noteCommandSuccess();
-		self.markBackendUp();
 		var out = [];
+		var sawOffline = false;
+		var offlineErr = '';
 		for (var i = 0; i < resp.items.length; i++) {
 			var it = resp.items[i] || {};
+			if (it.cause === 'modem-offline') {
+				sawOffline = true;
+				if (it.error) offlineErr = it.error;
+			}
 			out.push({
 				cmd: it.cmd || commands[i],
 				success: it.success !== false,
@@ -646,10 +742,61 @@ ATClient.prototype.sendBatch = function (commands, timeoutMs) {
 				at_ms: it.at_ms
 			});
 		}
+		if (sawOffline) self.noteModemOffline(offlineErr);
+		else {
+			self.noteModemOnline();
+			self.noteCommandSuccess();
+			self.markBackendUp();
+		}
 		return out;
 	}).catch(function () {
 		return null;
 	});
+};
+
+/*
+ * 无模组恢复探测：只发一条最轻的 AT+CFUN?，成功即清除无模组标记。
+ * 返回 Promise<boolean>（是否已恢复）。探测窗口内不发请求，天然节流；
+ * 即使 status 页每 5s 调一次，实际也只会约每 8~10s 打后端一次。
+ */
+ATClient.prototype.probeModem = function () {
+	var self = this;
+	if (self.state === 'degraded' || self.state === 'error' || self.state === 'disconnected') {
+		return Promise.resolve(false);
+	}
+	if (self.circuitOpenUntil > Date.now() || self.backendKnownDown) {
+		return Promise.resolve(false);
+	}
+	if (self.modemProbeInFlight) return self.modemProbeInFlight;
+	if (self.modemOffline && Date.now() < self.modemProbeAfter) {
+		return Promise.resolve(false);
+	}
+	var p = withTimeout(rpcAt('AT+CFUN?'), 5000, '模组探测超时').then(function (resp) {
+		self.modemProbeInFlight = null;
+		resp = resp || {};
+		if (resp.success === true) {
+			self.noteModemOnline();
+			self.noteCommandSuccess();
+			self.markBackendUp();
+			return true;
+		}
+		if (resp.cause === 'modem-offline') {
+			self.noteModemOffline(resp.error);
+			return false;
+		}
+		if (resp.cause === 'circuit-open') {
+			self.markBackendDown('circuit-open', resp.error);
+		}
+		/* 其它失败：模组可能在线但暂未回应，不判无模组，短暂退避后再试 */
+		self.modemProbeAfter = Date.now() + 4000;
+		return false;
+	}).catch(function () {
+		self.modemProbeInFlight = null;
+		self.modemProbeAfter = Date.now() + 4000;
+		return false;
+	});
+	self.modemProbeInFlight = p;
+	return p;
 };
 
 /*
@@ -723,6 +870,12 @@ ATClient.prototype.lockFreq = function (params) {
 			cause: 'circuit-open', radioRecovered: false
 		});
 	}
+	if (self.modemOffline && Date.now() < self.modemProbeAfter) {
+		return Promise.resolve({
+			success: false, error: self.modemOfflineText(),
+			cause: 'modem-offline', radioRecovered: false
+		});
+	}
 	/* 形参顺序必须与 rpcLockFreq / mt5700.uc 的 args 声明严格一致。 */
 	var req = rpcLockFreq(
 		params.kind,
@@ -741,14 +894,17 @@ ATClient.prototype.lockFreq = function (params) {
 				self.markBackendDown('circuit-open', resp.error);
 			}
 			if (resp.success === true) {
+				self.noteModemOnline();
 				self.noteCommandSuccess();
 				self.markBackendUp();
 				return resp;
 			}
-			self.noteCommandFailure(resp.cause);
+			if (resp.cause === 'modem-offline') self.noteModemOffline(resp.error);
+			else self.noteCommandFailure(resp.cause);
 			return {
 				success: false,
 				error: resp.error || resp.failedDetail || '锁频应用失败',
+				cause: resp.cause,
 				failedAt: resp.failedAt,
 				failedDetail: resp.failedDetail,
 				radioRecovered: !!resp.radioRecovered,
@@ -792,6 +948,13 @@ ATClient.prototype.sms = function (action, params, retried) {
 			cause: 'circuit-open'
 		});
 	}
+	if (self.modemOffline && Date.now() < self.modemProbeAfter) {
+		return Promise.resolve({
+			success: false,
+			error: self.modemOfflineText(),
+			cause: 'modem-offline'
+		});
+	}
 	var budget = SMS_ACTION_TIMEOUT_MS[action] || self.commandTimeout;
 	/*
 	 * 形参顺序必须与上面 `rpcSms` 的 params 声明、ucode 的 args 声明
@@ -828,6 +991,10 @@ ATClient.prototype.sms = function (action, params, retried) {
 		.then(function (resp) {
 			resp = resp || {};
 			if (resp.success === false) {
+				if (resp.cause === 'modem-offline') {
+					self.noteModemOffline(resp.error);
+					return { success: false, error: resp.error || self.modemOfflineText(), cause: 'modem-offline' };
+				}
 				if (resp.cause === 'circuit-open') {
 					self.markBackendDown('circuit-open', resp.error);
 				}
@@ -842,6 +1009,7 @@ ATClient.prototype.sms = function (action, params, retried) {
 				self.noteCommandFailure(resp.cause);
 				return { success: false, error: resp.error || '短信操作失败', cause: resp.cause };
 			}
+			self.noteModemOnline();
 			self.noteCommandSuccess();
 			self.markBackendUp();
 			return { success: true, result: resp };
@@ -867,6 +1035,8 @@ ATClient.prototype.sms = function (action, params, retried) {
  * 才能保证「后端异常时页面一定给出提示」。
  */
 ATClient.prototype.noteCommandFailure = function (cause) {
+	/* 模组未连接不是通道/后端故障，由 noteModemOffline 单独节流，不计入熔断 */
+	if (cause === 'modem-offline') return;
 	if (cause === 'not-listening' || cause === 'not-connected' || cause === 'circuit-open') {
 		this.failStreak = this.failThreshold;
 	} else {

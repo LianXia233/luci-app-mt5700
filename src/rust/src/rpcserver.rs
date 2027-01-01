@@ -73,10 +73,33 @@ pub struct AtCommandResponse {
 /// 外层应答超时都属于「没等到响应」，与模组明确回了 ERROR 是两回事，
 /// 前端要按「查询超时」呈现，不能写成「AT ERROR」。
 fn at_failure_cause(err: &str) -> Option<String> {
-    if err.contains("超时") {
+    // 模组未连接（无 USB 模组 / 串口探测失败 / AT 通道重连中）单独归类：
+    // 这不是“模组没回”或“AT ERROR”，前端据此进入「未检测到模组」形态并节流轮询，
+    // 绝不能按普通失败累计熔断（那会把 rpcd worker 一起拖死）。
+    if err.contains("未连接")
+        || err.contains("没有找到任何候选串口")
+        || err.contains("候选串口都没有正常应答")
+    {
+        Some("modem-offline".to_string())
+    } else if err.contains("超时") {
         Some("timeout".to_string())
     } else {
         None
+    }
+}
+
+/// 模组未连接时的统一快速失败应答。
+///
+/// 无模组 / 串口探测失败 / 重连退避期间，AT 命令不该再进入排队闸白等
+/// （QUEUE_WAIT_TIMEOUT 8s + COMMAND_TIMEOUT 2s + 余量 3s）。status 页每 5s
+/// 一轮 20 多条命令，逐条等满预算会把 rpcd worker 与 AT 队列一起占满，
+/// 表现就是整个 LuCI 转圈甚至 ERR_CONNECTION_RESET。
+fn modem_offline_response() -> AtCommandResponse {
+    AtCommandResponse {
+        success: false,
+        data: None,
+        error: Some("未检测到模组：USB 模组未连接，或 AT 通道正在重连".to_string()),
+        cause: Some("modem-offline".to_string()),
     }
 }
 
@@ -483,7 +506,16 @@ impl RpcServer {
             "events" => {
                 let since = req.params.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
                 let (seq, events) = self.hub.bus.since(since);
-                serde_json::json!({ "id": id, "result": { "seq": seq, "events": events } })
+                // modem_connected 让前端探活/事件轮询顺带获知模组链路是否在，
+                // 用于无模组时进入节流降级并在恢复后立即退出（不改变既有字段）。
+                serde_json::json!({
+                    "id": id,
+                    "result": {
+                        "seq": seq,
+                        "events": events,
+                        "modem_connected": self.client.connected(),
+                    }
+                })
             }
             // 短信业务：列表/发送/删除/容量/存储/短信中心/前台优先会话。
             //
@@ -737,6 +769,20 @@ impl RpcServer {
                 }
                 if list.len() > 32 {
                     return serde_json::json!({ "id": id, "error": { "code": -32602, "message": "一次最多 32 条命令" } });
+                }
+                // 无模组时整批直接快速失败：绝不能逐条执行 32 次、每次都进排队闸。
+                // 返回 success:false + cause:modem-offline，与单条 at 同一语义；
+                // ucode batch 会把非 success 的 reply 原样透传给前端。
+                if !self.client.connected() {
+                    log_debug!(Cat::At, "模组未连接，批量查询快速失败（{} 条）", list.len());
+                    return serde_json::json!({
+                        "id": id,
+                        "result": {
+                            "success": false,
+                            "error": "未检测到模组：USB 模组未连接，或 AT 通道正在重连",
+                            "cause": "modem-offline",
+                        }
+                    });
                 }
                 let mut items: Vec<serde_json::Value> = Vec::with_capacity(list.len());
                 for cmd in list {
@@ -1304,6 +1350,13 @@ impl RpcServer {
         // AT+SCHED? / AT+SCHED= 同样不是真命令，用来读写定时锁频配置。
         if let Some(resp) = self.handle_schedule_command(command).await {
             return resp;
+        }
+
+        // 模组链路未建立时立即失败，不进 AT 排队闸、不耗 8s+2s 预算。
+        // AT^CELLSCAN=STATE 是纯本地状态查询，模组离线时仍允许读取。
+        if !self.client.connected() && !Self::is_cell_scan_state(command) {
+            log_debug!(Cat::At, "模组未连接，快速失败: {}", command.trim());
+            return modem_offline_response();
         }
 
         // 扫频要跑几分钟，单独走异步通路。
@@ -1877,6 +1930,32 @@ mod at_failure_cause_tests {
         assert_eq!(at_failure_cause("串口已断开"), None);
         assert_eq!(at_failure_cause("正在扫频，模组暂时无法响应其它命令，请先取消扫频"), None);
         assert_eq!(at_failure_cause(""), None);
+    }
+
+    #[test]
+    fn 模组未连接归为_modem_offline() {
+        // 无模组 / 串口探测失败 / 重连中：前端据此进入「未检测到模组」形态，
+        // 不能当成 timeout 或普通 AT ERROR 反复重试。
+        assert_eq!(at_failure_cause("AT 通道未连接").as_deref(), Some("modem-offline"));
+        assert_eq!(
+            at_failure_cause("未检测到模组：USB 模组未连接，或 AT 通道正在重连").as_deref(),
+            Some("modem-offline")
+        );
+        assert_eq!(
+            at_failure_cause("没有找到任何候选串口（已尝试 /dev/serial/by-id 与 ttyUSB/ttyACM/ttyAP/ttyS/ttyAMA）")
+                .as_deref(),
+            Some("modem-offline")
+        );
+        assert_eq!(at_failure_cause("候选串口都没有正常应答 AT").as_deref(), Some("modem-offline"));
+    }
+
+    #[test]
+    fn 无模组快速失败应答结构稳定() {
+        let r = super::modem_offline_response();
+        assert!(!r.success);
+        assert_eq!(r.cause.as_deref(), Some("modem-offline"));
+        assert!(r.error.as_deref().unwrap_or("").contains("未检测到模组"));
+        assert!(r.data.is_none());
     }
 
     #[test]
