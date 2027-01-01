@@ -122,15 +122,19 @@ function makeEnv() {
 	Ui.startup(env.body, function () { });
 	check('降级态 startup 注册 2 个回调（startup 自身 + 提示条）',
 		Mt5700d.client.stateCallbacks.length === 2, '实际 ' + Mt5700d.client.stateCallbacks.length);
-	check('降级态下提示条已插入页面', env.body.children.length === 1,
-		'实际 ' + env.body.children.length);
+	check('降级态下提示条已插入 document.body 的 fixed 堆栈', env.documentStub.body.children.length === 1
+		&& env.documentStub.body.children[0].children.length === 1,
+		'实际全局容器子节点数 ' + env.documentStub.body.children.length);
+	check('提示条脱离文档流，页面根节点子节点数保持 0（零布局位移）', env.body.children.length === 0,
+		'实际页面根节点子节点数 ' + env.body.children.length);
 
 	env.fire('hashchange');
 	await tick();
 	check('离场后回调归零', Mt5700d.client.stateCallbacks.length === 0,
 		'实际 ' + Mt5700d.client.stateCallbacks.length);
-	check('离场后提示条一并摘除', env.body.children.length === 0,
-		'实际 ' + env.body.children.length);
+	check('离场后提示条一并摘除且空堆栈清空', env.body.children.length === 0
+		&& env.documentStub.body.children[0].children.length === 0,
+		'实际提示条堆栈子节点数 ' + env.documentStub.body.children[0].children.length);
 
 	for (let i = 0; i < 5; i++) {
 		Ui.startup(env.body, function () { });

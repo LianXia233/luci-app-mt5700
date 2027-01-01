@@ -88,7 +88,7 @@
 - **CFUN 探测**：`updateNetworkInfo` 每轮先发 `AT+CFUN?`（并加入 `ROUND_CMDS` 预取首条），`parseCfunResult` 解析 `+CFUN: <n>` 写入 `state.cfun`；`isFlightMode()` 判定 `0/4`，`isModemOffline()` 判定无模组，两者优先于 SIM 未就绪与 RSRP 分档。
 - **信号卡片**：新增 `CELLULAR_LEVELS/LABELS` 的 `airplane` / `no-modem` 状态与飞机角标 SVG（`mt5700.js`）；飞行模式或离线时四格图标切飞机/斜线状态，`#sig-rsrp-display`、RSRP/RSRQ/SINR、制式角标、8 格 SSB 波束矩阵全部改为占位（`—` / 未检测到模组 / 飞行模式·射频已关闭），趋势采样跳过，避免把旧读数当实时值。
 - **网络状态卡片 / 标签页 / 载波聚合**：新增 `clearRadioState()` 与 `renderRadioOffUI()` 清空旧无线遥测；`renderTabsUI()` 在射频关闭时把运营商、频段组合、网络制式、IP/IPv6、CA 状态、拓扑节点副标题、设备/SIM/APN 页签全部改为占位；`renderCarriersAdv()` 输出飞行/离线占位；载波聚合与分量载波遥测不再拿旧缓存冒充。
-- **减少无效 AT 轮询**：`FLIGHT_SKIP_CMDS` 在飞行模式下跳过 `AT^MONSC` / `AT^HFREQINFO?` / `AT^C5GREG?` / `AT+CGPADDR` 等 12 条无意义查询；`loadSecondary` / `loadDiagnostics` / `loadSSB` / `getPSReg` / `getOperator` / `getDHCP` / `getFlow` 入口统一加射频关闭守卫。
+- **首轮 CFUN 预探针与防抢发门控（Codex PR #80 P2）**：`prefetchRound()` 组批前先调用 `probeCfunForPrefetch()` 单发 `AT+CFUN?`（5s 预算），同步登记 `prefetchPending` 后再按最新 `state.cfun` 挑选批量命令；预探结果写入 `prefetch['AT+CFUN?']`（含 `at_ms`）供 `updateNetworkInfo` 消费，不重复下发。首轮即飞行模式时不再把 12 条 `FLIGHT_SKIP_CMDS` 混进 batch、不再拖满整批超时；非首轮切入 `CFUN=4` 也在本轮组批前剔除射频命令。`atCommand` 另加飞行模式兜底：命中 `FLIGHT_SKIP_CMDS` 时本地返回 `cause:'flight-mode'`，不向模组下发。
 - **AT ERROR 不误判后端故障**：`rpc.js` 的 `sendCommand` 仅对携带 `cause` 的通道层失败（timeout、no-reply 等）调用 `noteCommandFailure`；模组正常应答 `ERROR` 无 `cause`，不再累计熔断——避免飞行模式下几条 ERROR 把页面误判成「后端未就绪」并弹出降级提示。
 
 ### 🎨 网络状态药丸动态显示（不再写死「已连接」）
@@ -96,21 +96,13 @@
 - 新增 `NET_STATUS_PILL` 映射与 `computeNetStatusKey()`（优先级：离线 → `no-modem`、`CFUN=0/4` → `airplane`、SIM 异常 → `sim-error`、注册检测中 → `init`、含「已注册」→ `connected`、被拒绝/未知 → `denied`、未注册 → `no-service`），`renderNetStatusPill()` 同步更新 `#net-status-text` 文本、`data-status` 与背景/前景/描边配色；初始 HTML 为「检测中...」。
 - hero 顶部徽标同步状态：`renderHeroBadge()` 在无模组时显示红色「未检测到模组」、飞行模式显示灰色「飞行模式」、后端降级/断连显示橙色「后端未就绪」、正常恢复绿色「在线」；`network_status.js` 订阅 `onConnectionStateChange` 并在 `Ui.onLeave` 注销，防止单例回调堆积。
 
-### 🎨 全局通知 / 报错完整可读
+### 🎨 全局通知 / 报错双端重构（毛玻璃卡片 + 独立堆栈 + 零布局位移）
 
-- **toast 长文本**（`mt5700.js`/`mt5700.css`）：`api.toast` 改为 flex 布局容器（文本 + 工具按钮），支持换行、限宽 `min(680px, calc(100vw - 32px))`、限高 `min(70vh, 560px)` 内部滚动、不截断；停留时长按文本长度延长（3.2s 起，最长 20s，错误/警告基数 4.2s），悬停/聚焦暂停计时；新增「复制」「关闭」按钮（`mt5700-toast-btn` / `mt5700-toast-close`）。
-- **悬浮提示条**（`global.css`/`ui.js`）：`.mt5700-float-notice` 增加 `max-height`、纵向滚动、`overflow-wrap: anywhere`、加宽与内边距避让复制按钮；`placeNotice` 动态按视口计算 `max-height`，避免长错误超出屏幕；`degradedNotice` 增加复制按钮（`mt5700-float-notice-copy`）；新增 `modemNotice` 无模组红色提示条（`mt5700-modem-notice`），带复制/关闭并监听 `onModemStateChange`，正文自动去掉与标题重复的「未检测到模组：」前缀。
-- **视觉层**：`md3.css` 同步 toast 工具按钮与提示条复制按钮的极简模式配色；`mt5700.css` 增加 `airplane` / `no-modem` 信号图标状态样式。
-
-### 📱 移动端与 PC 双端兼容（通知 / 报错）
-
-- **移动端 toast 改为底部浮层**（`mt5700.css`，`<=768px`）：`top: auto; bottom: calc(14px + env(safe-area-inset-bottom, 0px))`、`max-height: min(46vh, 360px)` 内部滚动、`overscroll-behavior: contain`，复制 / 关闭按钮放大到 32px 触摸目标，`tools` 在滚动时 `position: sticky` 保持可见；新增底部进入/退出动画与 `prefers-reduced-motion` 兜底。
-- **与顶部提示条错开**：存在 `.mt5700-float-notice` 时给 `<body>` 加 `mt5700-has-float-notice`，PC / 横屏的 toast 同样移到底部，避免两条 fixed 通知重叠盖住提示条按钮；提示条全部移除后自动恢复顶部。移动端长 toast 与无模组提示条同时出现时互不遮挡（`status-mobile-no-modem-toast.png`）。
-- **移动端提示条触摸适配**（`global.css`）：`<=768px` 左右 16px 贴边、正文与按钮区留白 `padding-right: 96px`（不再紧贴）、复制/关闭按钮放大到 36px、长文本 `overscroll-behavior: contain` 内部滚动、顶部避开 `safe-area-inset-top`；极矮视口下 `placeNotice` 最低高度由 120px 调到 84px，横屏也不越出屏幕。
-- **提示条互斥**（`ui.js`）：后端未就绪（`state !== connected` / 已知熔断）期间不显示无模组提示条，只保留「模组后端未就绪」，恢复 connected 且模组仍离线再显示；新增的连接回调在离场时注销，避免单例回调堆积。
-- **触摸设备计时修复**（`mt5700.js`）：`hover: none` 设备不再依赖 `mouseenter` / `focus` 暂停计时（会导致 toast 停在屏幕上不消失），改为触摸通知内暂停、`pointerdown` 通知外恢复；桌面端仍保留悬停 / 聚焦暂停。
-- **minimal 模式**（`md3.css`）：底部 toast 的 `bottom` 叠加 `env(safe-area-inset-bottom, 0px)`。
-- **回归测试与移动端截图**：新增 `tests/mobile-notice-test.js`（38 项静态断言）；`render-status-shot.py` 增加移动端 390×844 触摸上下文，新增 `status-mobile-flight.png`、`status-mobile-no-modem.png`、`status-mobile-long-notice.png`、`status-mobile-long-toast.png`、`status-mobile-no-modem-toast.png`。
+- **Toast 堆栈与卡片结构**（样式统一收敛到 `global.css`，从 `mt5700.css` 迁移不重复定义）：新增挂在 `document.body` 下的 `#mt5700-toast-stack` 固定纵向 flex 堆栈，多条通知不再叠在同一坐标；卡片改为「左侧语义色条 + 图标与标题/工具头部行 + 独立限高滚动正文」双层结构，告别整块纯红/纯绿大色块，复制/关闭按钮在 flex 头部内占位、绝不 absolute 压住正文；支持浅色/暗色毛玻璃与 `prefers-reduced-motion`。
+- **去重、限流与计时可靠性**：相同内容 + 类型的 toast 去重并复用原卡片重计时；同时最多保留 4 条（超出立即淘汰最老条目）；长文本限高滚动，错误/警告基数 4.2s、常规 3.2s、最长 20s；桌面保留悬停/聚焦暂停并修复 `focusout` 焦点仍在卡片内部时误恢复计时；触摸设备改为 `touchstart` 按住暂停、`touchend`/`touchcancel` 抬起恢复并保留点击外部恢复，既不误触常驻也不永久停住；手动/自动关闭清理 document `pointerdown` 监听与空堆栈 DOM。
+- **悬浮提示条堆栈化**（`ui.js` / `global.css`）：`degradedNotice` 与 `modemNotice` 统一挂载到 `document.body` 下的 `#mt5700-notice-stack` fixed 纵向堆栈（脱离文档流，且不受页面根容器 `transform` 影响 fixed 定位）；采用「图标 + 标题 + 流内复制/关闭按钮」头部行加正文滚动区，移除 `padding-right: 96px` 挤压正文的写法；同一页面重复调用幂等复用原节点与回调，手动关闭后复用同一节点。
+- **双端定位与互相避让**：`placeNotice` 继续按吸顶头部与可见页签栏下沿计算堆栈 `top` 并按视口剩余高度设置 `max-height`（极矮视口最低 96px）；PC toast 默认右上堆栈，出现顶部提示条时给 `<body>` 标记 `mt5700-has-float-notice` 并自动让位到底部居中（避开右下角界面模式悬浮按钮）；移动端 toast 恒在底部安全区上方（`bottom: calc(12px + env(safe-area-inset-bottom, 0px))`，左右 12px），单条正文限高收紧至 `min(30vh, 250px)`、与提示条并存时收紧至 `min(24vh, 200px)`，且 `layoutToastStack()` 给整栈设置动态 `max-height`（以提示条下沿 + 12px 为顶界），极端多条长文本只在堆栈内滚动、绝不顶穿提示条。
+- **移动端触控与 minimal 模式**：移动端 toast 按钮 ≥36px、提示条按钮 ≥38px；提示条移动端左右 12px 贴边；`md3.css` 极简模式同步适配新堆栈底部安全区、inverse-surface / inverse-on-surface 对比色与无横向偏移的进出场动画。
 
 ### 🛡️ 无模组状态与防护（不拖死 LuCI）
 
@@ -121,10 +113,9 @@
 
 ### 🔧 版本戳与测试
 
-- `MT5700_CSS_VERSION` `2.46.20 → 2.46.22`、`GLOBAL_CSS_VERSION` `1.1.0 → 1.1.2`、`MT5700_MD3_CSS_VERSION` `1.4.0 → 1.5.1`；`tests/terminal-command-test.js`、`tests/ui-review-responsive-test.js`、`tests/usage-source-test.js` 中的版本断言同步。
-- 新增 `tests/modem-offline-test.js`（前端 `rpc.js` 离线状态机 / 节流 / 探针 / 恢复 / AT ERROR 不熔断，17 项）、`tests/mobile-notice-test.js`（移动端底部 toast、提示条避让 / 触摸目标 / 互斥 / 安全区，38 项）；`tests/mock-modem/offline-e2e.js` 接入 `run-e2e.sh` 3c 步（真实后端无模组：`events.modem_connected=false`、单条 AT 与 24 条 batch 0ms 返回 `modem-offline`、伪命令仍可用、SIGTERM 正常退出）。
-- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png` 及 5 张 `status-mobile-*.png` 移动端截图），默认输出到临时目录，不写入仓库。
-- 验证：`cargo test --locked` 654 通过 / 1 失败 / 2 忽略（`atomic_write_preserves_target_on_permission_error` 为 root 环境既有问题，非 root CI 下全绿）、`cargo clippy --all-targets -- -D warnings` 通过、release 构建通过；`run-e2e.sh` 53/53 + SIGTERM 恢复 + 无模组场景全部通过；Node 测试 41/41（含新增 2 个）与 `static-check.js`、`i18n-test.js` 全部通过。
+- `MT5700_CSS_VERSION` 升至 `2.46.23`、`GLOBAL_CSS_VERSION` 升至 `1.1.3`、`MT5700_MD3_CSS_VERSION` 升至 `1.5.2`；`terminal-command-test.js`、`ui-review-responsive-test.js`、`usage-source-test.js` 版本断言同步。
+- 新增 `tests/flight-prefetch-test.js`（12 项行为测试：CFUN 未完成前不组批不抢发单条、5s 预算、飞行模式 batch 剔除全部 `FLIGHT_SKIP`、预探结果保留 `at_ms` 供 `atCommand` 消费、后续轮切入 CFUN=4 同样剔除、预探 reject 容错清理 `prefetchPending`）；`mobile-notice-test.js` 扩展至 42 项（含零依赖 DOM 桩真实执行 `api.toast` 验证单堆栈挂载、去重、4 条限流、角色区分、关闭/自动消失清理监听与 DOM）；`global-css-test.js`、`ui-lifecycle-test.js`、`ui-review-responsive-test.js` 同步为全局 fixed 堆栈 + 页面零位移断言（不降低覆盖）。
+- 保留 `tests/modem-offline-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 等既有回归；全量 Node `*-test.js` 与 `static-check.js` 共 43 个脚本全部通过。实机前端热更新预览已完成 PC / 移动端通知与飞行模式（浏览器侧模拟 CFUN=0，模组不改飞行模式）截图验收；不改动模组写配置或 IMEI。
 
 ---
 

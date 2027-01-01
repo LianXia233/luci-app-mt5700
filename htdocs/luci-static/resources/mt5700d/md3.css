@@ -1209,21 +1209,37 @@ html[data-ui-mode="minimal"] .mt5700-sms-modal .mt5700-modal-title::before { dis
 /* ==========================================================================
    8. Snackbars / Toast / Progress / Loading / Status
    ========================================================================== */
-html[data-ui-mode="minimal"] .mt5700-toast {
+html[data-ui-mode="minimal"] body #mt5700-toast-stack {
   top: auto !important;
   bottom: calc(var(--md-sys-space-6) + env(safe-area-inset-bottom, 0px)) !important;
-  left: 50% !important;
-  transform: translateX(-50%) !important;
-  min-width: 280px;
-  max-width: min(560px, calc(100vw - 32px));
-  padding: 14px 16px !important;
-  border-radius: var(--md-sys-shape-corner-extra-small) !important;
+  left: 0 !important;
+  right: 0 !important;
+  transform: none !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  width: min(440px, calc(100vw - 32px)) !important;
+}
+html[data-ui-mode="minimal"] .mt5700-toast {
+  position: relative !important;
+  top: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  transform: none !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  max-height: none;
+  padding: 12px 14px !important;
+  border: 1px solid var(--md-sys-color-outline-variant) !important;
+  border-radius: 12px !important;
   background: var(--md-sys-color-inverse-surface) !important;
   color: var(--md-sys-color-inverse-on-surface) !important;
-  box-shadow: none !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   white-space: normal !important;
   font-size: 14px !important;
-  line-height: 1.4 !important;
+  line-height: 1.45 !important;
   animation: md3-snackbar-in 200ms var(--md-sys-motion-easing) !important;
 }
 html[data-ui-mode="minimal"] .mt5700-toast-success,
@@ -1233,27 +1249,46 @@ html[data-ui-mode="minimal"] .mt5700-toast-info {
   background: var(--md-sys-color-inverse-surface) !important;
   color: var(--md-sys-color-inverse-on-surface) !important;
 }
+html[data-ui-mode="minimal"] .mt5700-toast-title,
+html[data-ui-mode="minimal"] .mt5700-toast-text { color: var(--md-sys-color-inverse-on-surface) !important; }
+html[data-ui-mode="minimal"] .mt5700-toast-icon {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: var(--md-sys-color-inverse-on-surface) !important;
+}
 html[data-ui-mode="minimal"] .mt5700-toast-hide { animation: md3-snackbar-out 150ms var(--md-sys-motion-easing) forwards !important; }
 html[data-ui-mode="minimal"] .mt5700-toast-btn {
-  border-color: currentColor !important;
-  background: transparent !important;
-  color: inherit !important;
+  border-color: transparent !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: var(--md-sys-color-inverse-on-surface) !important;
+}
+html[data-ui-mode="minimal"] .mt5700-toast-btn:hover {
+  background: rgba(255, 255, 255, 0.2) !important;
+  color: var(--md-sys-color-inverse-on-surface) !important;
 }
 html[data-ui-mode="minimal"] .mt5700-float-notice-copy { color: inherit !important; }
-@keyframes md3-snackbar-in  { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
-@keyframes md3-snackbar-out { to { opacity: 0; transform: translate(-50%, 12px); } }
+@keyframes md3-snackbar-in  { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes md3-snackbar-out { to { opacity: 0; transform: translateY(12px); } }
 
 html[data-ui-mode="minimal"] .mt5700-float-notice {
   background: var(--md-sys-color-error-container) !important;
   color: var(--md-sys-color-on-error-container) !important;
   border: 1px solid var(--md-sys-color-outline-variant) !important;
-  border-radius: var(--md-sys-shape-corner-small) !important;
+  border-radius: var(--md-sys-shape-corner-medium, 12px) !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   animation: none !important;
 }
-html[data-ui-mode="minimal"] .mt5700-float-notice > strong { color: var(--md-sys-color-error) !important; }
+html[data-ui-mode="minimal"] .mt5700-float-notice .mt5700-float-notice-title,
+html[data-ui-mode="minimal"] .mt5700-float-notice .mt5700-float-notice-text,
+html[data-ui-mode="minimal"] .mt5700-float-notice .mt5700-float-notice-icon { color: var(--md-sys-color-on-error-container) !important; }
+html[data-ui-mode="minimal"] .mt5700-float-notice-icon { background: rgba(0, 0, 0, 0.06) !important; }
+html[data-ui-mode="minimal"] .mt5700-float-notice-x,
+html[data-ui-mode="minimal"] .mt5700-float-notice-copy {
+  background: rgba(0, 0, 0, 0.07) !important;
+  border-color: transparent !important;
+  color: var(--md-sys-color-on-error-container) !important;
+}
 
 html[data-ui-mode="minimal"] .mt5700-loading { background: transparent !important; box-shadow: none !important; }
 html[data-ui-mode="minimal"] .mt5700-loading-text { color: var(--md-sys-color-on-surface-variant) !important; font-size: 14px !important; }
@@ -1580,7 +1615,7 @@ html[data-ui-mode="minimal"] .mt-uimode-status.is-error { color: var(--md-sys-co
   html[data-ui-mode="minimal"] .modal-footer { flex-wrap: wrap !important; }
   html[data-ui-mode="minimal"] .mt5700-modal-footer .mt5700-btn,
   html[data-ui-mode="minimal"] .at-modal-actions .at-btn { flex: 1 1 auto !important; }
-  html[data-ui-mode="minimal"] .mt5700-toast { bottom: calc(var(--md-sys-space-4) + env(safe-area-inset-bottom, 0px)) !important; max-width: calc(100vw - 24px) !important; }
+  html[data-ui-mode="minimal"] body #mt5700-toast-stack { bottom: calc(var(--md-sys-space-4) + env(safe-area-inset-bottom, 0px)) !important; width: calc(100vw - 24px) !important; }
   /* 手机端：齿轮按钮从 56 收到 44，并上移避开 LuCI 底部粘性操作栏 */
   html[data-ui-mode="minimal"] .mt-uimode-settings { right: 12px; bottom: 78px; }
   html[data-ui-mode="minimal"] .mt-uimode-fab {

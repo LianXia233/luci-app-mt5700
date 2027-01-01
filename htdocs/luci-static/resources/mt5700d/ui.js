@@ -154,24 +154,42 @@ var Ui = (function () {
 
 	/* ---------- 后端降级提示（统一入口） ---------- */
 
+	/* ---------- 悬浮提示条：统一 fixed 堆栈（脱离文档流、多条不重叠、挂 document.body 避免祖先 transform 影响 fixed） ---------- */
+	var noticeStackEl = null;
+	var noticeStackEventsBound = false;
+
+	function ensureNoticeStack() {
+		if (typeof document === 'undefined' || !document.body) return null;
+		if (!noticeStackEl) {
+			noticeStackEl = E('div', {
+				'id': 'mt5700-notice-stack',
+				'class': 'mt5700-notice-stack'
+			});
+		}
+		if (!noticeStackEl.parentNode) document.body.appendChild(noticeStackEl);
+		if (!noticeStackEventsBound && typeof window !== 'undefined' && window.addEventListener) {
+			noticeStackEventsBound = true;
+			window.addEventListener('resize', function () { placeNotice(); }, { passive: true });
+		}
+		return noticeStackEl;
+	}
+
 	/**
-	 * 把悬浮提示条放到头部与页面页签栏共同下沿之下。
-	 *
-	 * 不能只量吸顶 header：Vantage / Argon 的页签条在 header 下方再占一行，
-	 * 只量 header 会把 fixed 提示条压在 Tab 条上；窄屏下还会盖住移动页签触发器。
-	 * 这里同时遍历可见页签条，取「可见吸顶头部 / 页签条」的最大 bottom + 10px。
-	 * 另外兼容轻量 DOM mock（没有 document.querySelectorAll 或元素无 getBoundingClientRect 时跳过）。
+	 * 把提示条堆栈放到吸顶头部与可见页签栏共同下沿之下，并按视口剩余高度限制卡片高度。
+	 * 不能只看吸顶 header：Vantage / Argon 的页签条在 header 下方再占一行。
 	 */
 	function placeNotice(el) {
-		if (!el) return;
+		var stack = ensureNoticeStack();
+		if (!stack) return;
 		var top = 12;
 		var vw = window.innerWidth || 0;
 		var vh = window.innerHeight || 0;
 		var candidates = [];
 
-		if (typeof document.querySelectorAll === 'function') {
+		if (typeof document.querySelectorAll === 'function' && typeof window !== 'undefined') {
 			var heads = document.querySelectorAll('header, .main-header, .main-header-inner, #topbar, .navbar');
 			for (var i = 0; i < heads.length; i++) {
+				if (!window.getComputedStyle) break;
 				var hcs = window.getComputedStyle(heads[i]);
 				if (hcs.position !== 'fixed' && hcs.position !== 'sticky') continue;
 				if (typeof heads[i].getBoundingClientRect !== 'function') continue;
@@ -183,6 +201,7 @@ var Ui = (function () {
 
 			var strips = document.querySelectorAll('#tabmenu, nav#vt-tabs, .vt-tabs, ul.tabs, ul.cbi-tabmenu, .at-tabmenu-float');
 			for (var j = 0; j < strips.length; j++) {
+				if (!window.getComputedStyle) break;
 				var scs = window.getComputedStyle(strips[j]);
 				if (scs.display === 'none' || scs.visibility === 'hidden') continue;
 				if (typeof strips[j].getBoundingClientRect !== 'function') continue;
@@ -196,14 +215,19 @@ var Ui = (function () {
 		for (var k = 0; k < candidates.length; k++) {
 			top = Math.max(top, candidates[k] + 10);
 		}
-		/* 横屏等极矮视口下给关闭按钮留出可见空间，不推出屏幕底部 */
-		if (vh > 0 && top > vh - 96) top = Math.max(8, vh - 96);
-		el.style.top = top + 'px';
-		/* 长错误文本可能很高：按剩余视口限制高度，超出部分在卡片内滚动，
-		 * 避免 fixed 提示条下半截跑到屏幕外（页面滚动也带不回来）。 */
-		if (vh > 0 && el.style && typeof el.style.setProperty === 'function') {
-			var maxH = Math.max(84, vh - top - 12);
+		/* 横屏等极矮视口下给操作按钮留出可见空间，不推出屏幕底部 */
+		if (vh > 0 && top > vh - 120) top = Math.max(8, vh - 120);
+		stack.style.top = top + 'px';
+
+		if (el && el.style && typeof el.style.setProperty === 'function') {
+			var maxH = Math.max(96, vh - top - 16);
 			el.style.setProperty('max-height', maxH + 'px', 'important');
+		} else if (typeof stack.querySelectorAll === 'function') {
+			var banners = stack.querySelectorAll('.mt5700-float-notice');
+			var maxHAll = Math.max(96, vh - top - 16);
+			for (var b = 0; b < banners.length; b++) {
+				banners[b].style.setProperty('max-height', maxHAll + 'px', 'important');
+			}
 		}
 	}
 
@@ -211,13 +235,19 @@ var Ui = (function () {
 	 * 不可用时退回 navigator.clipboard；按钮文字短暂反馈结果。 */
 	function copyNoticeText(text, btn) {
 		var value = String(text == null ? '' : text);
+		var resetTimer = btn ? (btn.__mt5700CopyTimer || null) : null;
 		function feedback(label) {
 			if (!btn) return;
 			var orig = btn.getAttribute('data-label') || btn.textContent || '复制';
 			btn.setAttribute('data-label', orig);
 			btn.textContent = label;
-			setTimeout(function () { btn.textContent = orig; }, 1500);
+			if (btn.__mt5700CopyTimer) clearTimeout(btn.__mt5700CopyTimer);
+			btn.__mt5700CopyTimer = setTimeout(function () {
+				btn.textContent = orig;
+				btn.__mt5700CopyTimer = null;
+			}, 1500);
 		}
+		if (resetTimer) clearTimeout(resetTimer);
 		if (typeof window !== 'undefined' && window.Mt5700
 			&& typeof window.Mt5700.copyText === 'function') {
 			window.Mt5700.copyText(value, function () { feedback('已复制'); }, function () { feedback('复制失败'); });
@@ -232,9 +262,60 @@ var Ui = (function () {
 		feedback('复制失败');
 	}
 
-	/* 页面存在无模组 / 后端未就绪提示条时给 <body> 加标记：窄屏 toast 本就在底部，
-	 * 桌面/横屏在提示条存在期间也把 toast 移到底部，避免两条通知在顶部重叠、
-	 * 把提示条的复制/关闭按钮盖住。 */
+	function noticeIconSvg(danger) {
+		return danger
+			? '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="currentColor" opacity=".14"/><path d="M10 5.8v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="13.8" r="1" fill="currentColor"/></svg>'
+			: '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.4 18 16.4H2L10 2.4Z" fill="currentColor" opacity=".15" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M10 7.2v4.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="13.8" r=".95" fill="currentColor"/></svg>';
+	}
+
+	function buildNoticeBanner(extraClass, role, live, title, textValue, copyText, onCopyText, danger) {
+		var icon = E('span', { 'class': 'mt5700-float-notice-icon', 'aria-hidden': 'true' });
+		icon.innerHTML = noticeIconSvg(danger);
+		var titleEl = E('strong', { 'class': 'mt5700-float-notice-title' }, title);
+		var copyBtn = E('button', {
+			'class': 'mt5700-float-notice-copy',
+			'type': 'button',
+			'aria-label': '复制提示内容',
+			'title': '复制提示内容'
+		}, '复制');
+		var dismiss = E('button', {
+			'class': 'mt5700-float-notice-x',
+			'type': 'button',
+			'aria-label': '关闭提示',
+			'title': '关闭提示'
+		}, '×');
+		var actions = E('div', { 'class': 'mt5700-float-notice-actions' }, [copyBtn, dismiss]);
+		var head = E('div', { 'class': 'mt5700-float-notice-head' }, [icon, titleEl, actions]);
+		var textEl = E('span', { 'class': 'mt5700-float-notice-text' }, textValue);
+		var body = E('div', { 'class': 'mt5700-float-notice-body' }, [textEl]);
+		var banner = E('div', {
+			'class': 'alert-message warning mt5700-float-notice' + (extraClass ? ' ' + extraClass : ''),
+			'role': role,
+			'aria-live': live
+		}, [head, body]);
+
+		copyBtn.addEventListener('click', function (ev) {
+			if (ev && ev.stopPropagation) ev.stopPropagation();
+			copyNoticeText(onCopyText ? onCopyText() : copyText, copyBtn);
+		});
+		return { banner: banner, textEl: textEl, dismiss: dismiss };
+	}
+
+	function attachNotice(banner) {
+		var stack = ensureNoticeStack();
+		if (!stack) return;
+		if (banner.parentNode !== stack) stack.appendChild(banner);
+		placeNotice(banner);
+		syncFloatNoticeFlag();
+	}
+
+	function detachNotice(banner) {
+		if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+		syncFloatNoticeFlag();
+	}
+
+	/* 页面存在提示条时给 <body> 加标记：PC toast 移到底部居中，移动端本就在底部；
+	 * 同时通知 toast 堆栈立即重算位置，避免两条通知互相遮挡。 */
 	function syncFloatNoticeFlag() {
 		try {
 			if (typeof document === 'undefined' || !document.body || !document.body.classList) return;
@@ -243,115 +324,57 @@ var Ui = (function () {
 			var count = (list && typeof list.length === 'number') ? list.length : 0;
 			if (count > 0) document.body.classList.add('mt5700-has-float-notice');
 			else document.body.classList.remove('mt5700-has-float-notice');
+			if (typeof window !== 'undefined' && window.Mt5700 && typeof window.Mt5700.syncToastPosition === 'function') {
+				window.Mt5700.syncToastPosition();
+			}
 		} catch (e) { /* 测试桩/老环境缺 DOM 能力时忽略 */ }
 	}
 
 	/**
-	 * 在页面顶部插入「后端未就绪」提示条，并在真正恢复后自动移除 + 重新加载数据。
+	 * 在视口右上角显示「后端未就绪」悬浮提示条，并在真正恢复后自动移除 + 重新加载数据。
+	 * 视觉脱离文档流（由 fixed 堆栈承载），出现/消失都不会挤压或推移网页内容。
 	 *
-	 * 背景：connect() 现在「乐观放行 + 后台探活」，后端不可用时会在稍后
-	 * 派发 'degraded' 状态。各页面若不做提示，用户看到的是空控件，
-	 * 会以为页面坏了。这里把「提示 + 自愈」收敛成一个函数，
-	 * 避免 10 个页面各写一份样式与逻辑。
-	 *
-	 * 关键实现约束（实测踩过的坑）：**不能一看到 connected 就移除提示条**。
-	 * connect() 是乐观放行，重连时它会先派发 connecting→connected，
-	 * 探活结论 10s 后才到。若在 connected 时移除，提示条会「闪一下就没了」，
-	 * 而重连只要还失败就会反复出现这个闪烁。因此这里的移除条件是
-	 * 「恢复到 connected 且后端已知可用（未处于熔断/已知不可用状态）」。
-	 *
-	 * 视觉上是一条**视口悬浮**的提示条（`position: fixed`），不占文档流：
-	 * 原来插的是 LuCI 原生 `.alert-message`，在流里会把整页内容整体推下去，
-	 * 探活抖动一次页面就上下跳一次，正在填表时尤其难受。
-	 *
-	 * @param {HTMLElement} body   页面根节点（提示条挂在它里面，随页面一起销毁）
+	 * @param {HTMLElement} body   页面根节点（用于跟踪本页提示条引用）
 	 * @param {Function}    onReady 后端恢复后要执行的数据加载函数
 	 * @returns {HTMLElement|null} 提示条元素
 	 */
 	api.degradedNotice = function (body, onReady) {
 		if (!body || !Mt5700d || !Mt5700d.client) return null;
 
-		/* 幂等：已有提示条就复用它，避免重连抖动导致插入多个 */
-		if (body.__mt5700dDegradedBanner && body.__mt5700dDegradedBanner.parentNode) {
+		/* 幂等：同一页面只创建一套 DOM 和回调；被手动关闭后再度降级可复用原节点 */
+		if (body.__mt5700dDegradedBanner) {
 			return body.__mt5700dDegradedBanner;
 		}
 
 		var err = Mt5700d.client.error || Mt5700d.client.backendDownError
 			|| '正在等待 mt5700d 服务启动，页面会在恢复后自动刷新。';
-		var banner = E('div', {
-			'class': 'alert-message warning mt5700-float-notice',
-			'role': 'status',
-			'aria-live': 'polite'
-		}, [
-			E('strong', {}, '模组后端未就绪：'),
-			E('span', {}, err)
-		]);
-
-		/* 悬浮条一直挂在视野里，给一个「知道了」的出口：
-		 * 只是收起本次提示，后端再降级时会按下面的状态回调重新出现。 */
-		var dismiss = E('button', {
-			'class': 'mt5700-float-notice-x',
-			'type': 'button',
-			'aria-label': '关闭提示',
-			'title': '关闭提示'
-		}, '×');
-		dismiss.addEventListener('click', function () {
-			if (banner.parentNode) banner.parentNode.removeChild(banner);
-			if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
-			syncFloatNoticeFlag();
+		var built = buildNoticeBanner('', 'status', 'polite', '模组后端未就绪', err, err, null, false);
+		var banner = built.banner;
+		built.dismiss.addEventListener('click', function () {
+			detachNotice(banner);
 		});
-		var copyBtn = E('button', {
-			'class': 'mt5700-float-notice-copy',
-			'type': 'button',
-			'aria-label': '复制提示内容',
-			'title': '复制提示内容'
-		}, '复制');
-		copyBtn.addEventListener('click', function () { copyNoticeText(err, copyBtn); });
-		banner.appendChild(copyBtn);
-		banner.appendChild(dismiss);
-
-		body.insertBefore(banner, body.firstChild);
+		attachNotice(banner);
 		body.__mt5700dDegradedBanner = banner;
-		placeNotice(banner);
-		syncFloatNoticeFlag();
 
-		/* 窗口尺寸变化后头部高度会变（移动端横竖屏切换、侧栏折叠），重新量一次 */
-		var onResize = function () {
-			if (!banner.parentNode) {
-				window.removeEventListener('resize', onResize);
-				return;
-			}
-			placeNotice(banner);
-		};
-		window.addEventListener('resize', onResize);
-
-		/* 一次注册、长期生效：依据「后端是否真的可用」决定去留 */
+		/* 一次注册、长期生效：依据「后端是否真的可用」决定去留。
+		 * connect() 乐观放行，不能在刚 connected 时立刻移除，否则提示条会闪烁。 */
 		var onState = function (state) {
 			var genuinelyUp = (state === 'connected' && !Mt5700d.client.backendKnownDown
 				&& Mt5700d.client.circuitOpenUntil <= Date.now());
 			if (genuinelyUp) {
-				if (banner.parentNode) banner.parentNode.removeChild(banner);
+				detachNotice(banner);
 				if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
-				syncFloatNoticeFlag();
 				if (typeof onReady === 'function') onReady();
-			} else if ((state === 'degraded' || state === 'error')
-				&& !banner.parentNode) {
-				/* 又降级了：提示条若已被移除则重新插回（重新量一次头部高度） */
-				body.insertBefore(banner, body.firstChild);
-				placeNotice(banner);
-				syncFloatNoticeFlag();
+			} else if ((state === 'degraded' || state === 'error') && !banner.parentNode) {
+				attachNotice(banner);
 			}
 		};
 		Mt5700d.client.onConnectionStateChange(onState);
 
-		/* 离开本页时把这一条也摘掉：ATClient 是单例，回调数组不清理的话
-		 * 每进一次页面就多一个闭包（连同本页 body 一起留在内存里）。 */
 		api.onLeave(function () {
-			window.removeEventListener('resize', onResize);
 			Mt5700d.client.offConnectionStateChange(onState);
-			if (banner.parentNode) banner.parentNode.removeChild(banner);
+			detachNotice(banner);
 			if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
-			syncFloatNoticeFlag();
 		});
 
 		return banner;
@@ -359,79 +382,25 @@ var Ui = (function () {
 
 	/**
 	 * 模组未连接 / 未插模组提示条。
-	 *
-	 * 与「后端未就绪」是两种不同的降级：后端还在、RPC 通，只是没有可用的
-	 * USB 模组（cause=modem-offline）。此时给出明确的「未检测到模组」提示并
-	 * 提供复制/关闭；模组恢复（客户端探测成功）后自动移除，不刷新页面。
-	 * 依赖 ATClient 的 onModemStateChange；老版本/测试桩没有该接口时安全跳过。
+	 * 与「后端未就绪」互斥：后端真正可用且模组离线时显示，恢复后自动移除。
 	 */
 	api.modemNotice = function (body) {
 		if (!body || !Mt5700d || !Mt5700d.client
 			|| typeof Mt5700d.client.onModemStateChange !== 'function') return null;
-		if (body.__mt5700dModemBanner && body.__mt5700dModemBanner.parentNode) {
-			return body.__mt5700dModemBanner;
-		}
+		if (body.__mt5700dModemBanner) return body.__mt5700dModemBanner;
 
 		var err = Mt5700d.client.modemOfflineError
 			|| '未检测到模组：USB 模组未连接，或 AT 通道正在重连';
-		/* 标题已带「未检测到模组：」，正文去掉同前缀避免出现「未检测到模组：未检测到模组：…」 */
 		function stripModemPrefix(s) {
 			return String(s == null ? '' : s).replace(/^未检测到模组[：:]\s*/, '');
 		}
-		var msgEl = E('span', {}, stripModemPrefix(err));
-		var banner = E('div', {
-			'class': 'alert-message warning mt5700-float-notice mt5700-modem-notice',
-			'role': 'alert',
-			'aria-live': 'assertive'
-		}, [
-			E('strong', {}, '未检测到模组：'),
-			msgEl
-		]);
+		var built = buildNoticeBanner('mt5700-modem-notice', 'alert', 'assertive',
+			'未检测到模组', stripModemPrefix(err), '', function () {
+				return '未检测到模组：' + (built.textEl.textContent || stripModemPrefix(err));
+			}, true);
+		var banner = built.banner;
+		var msgEl = built.textEl;
 
-		var dismiss = E('button', {
-			'class': 'mt5700-float-notice-x',
-			'type': 'button',
-			'aria-label': '关闭提示',
-			'title': '关闭提示'
-		}, '×');
-		var copyBtn = E('button', {
-			'class': 'mt5700-float-notice-copy',
-			'type': 'button',
-			'aria-label': '复制提示内容',
-			'title': '复制提示内容'
-		}, '复制');
-		copyBtn.addEventListener('click', function () {
-			copyNoticeText('未检测到模组：' + (msgEl.textContent || stripModemPrefix(err)), copyBtn);
-		});
-
-		function removeBanner() {
-			if (banner.parentNode) banner.parentNode.removeChild(banner);
-			if (body.__mt5700dModemBanner === banner) body.__mt5700dModemBanner = null;
-			syncFloatNoticeFlag();
-		}
-		dismiss.addEventListener('click', removeBanner);
-		banner.appendChild(copyBtn);
-		banner.appendChild(dismiss);
-
-		function showBanner() {
-			if (!banner.parentNode) {
-				body.insertBefore(banner, body.firstChild);
-				placeNotice(banner);
-				syncFloatNoticeFlag();
-			}
-		}
-
-		var onResize = function () {
-			if (!banner.parentNode) {
-				window.removeEventListener('resize', onResize);
-				return;
-			}
-			placeNotice(banner);
-		};
-		window.addEventListener('resize', onResize);
-
-		/* 后端未真正就绪时让位给「模组后端未就绪」提示条，避免两条 fixed 提示条
-		 * 叠在同一位置互相遮挡；等后端 connected 且模组仍离线时再显示。 */
 		function isBackendDown() {
 			try {
 				var c = Mt5700d.client;
@@ -447,17 +416,18 @@ var Ui = (function () {
 			if (offline && !isBackendDown()) {
 				var next = stripModemPrefix(message || err);
 				if (msgEl.textContent !== next) msgEl.textContent = next;
-				showBanner();
+				attachNotice(banner);
 			} else {
-				removeBanner();
+				detachNotice(banner);
 			}
 		};
+		built.dismiss.addEventListener('click', function () { detachNotice(banner); });
 		body.__mt5700dModemBanner = banner;
 		Mt5700d.client.onModemStateChange(onModem);
 		if (typeof Mt5700d.client.onConnectionStateChange === 'function') {
 			onConn = function () {
 				if (isBackendDown()) {
-					removeBanner();
+					detachNotice(banner);
 					return;
 				}
 				var off = !!(typeof Mt5700d.client.isModemOffline === 'function'
@@ -470,12 +440,12 @@ var Ui = (function () {
 		}
 
 		api.onLeave(function () {
-			window.removeEventListener('resize', onResize);
 			if (onConn && typeof Mt5700d.client.offConnectionStateChange === 'function') {
 				Mt5700d.client.offConnectionStateChange(onConn);
 			}
 			Mt5700d.client.offModemStateChange(onModem);
-			removeBanner();
+			detachNotice(banner);
+			if (body.__mt5700dModemBanner === banner) body.__mt5700dModemBanner = null;
 		});
 
 		return banner;

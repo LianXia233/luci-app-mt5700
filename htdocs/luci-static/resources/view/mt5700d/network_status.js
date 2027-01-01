@@ -3144,6 +3144,7 @@ return L.view.extend({
 		 *   - 批量整体失败（通道降级 / 熔断 / 超时）时 sendBatch 返回 null，
 		 *     本函数静默放弃，所有命令自然退回逐条 sendCommand，行为与改动前一致。
 		 *   - 已命中 TTL 缓存的命令不预取，避免白问一遍模组。
+		 *   - 组批前先单探一次 AT+CFUN?，确认飞行模式后再跳过射频查询。
 		 *   - AT^TRANSMODE? 在纯 NR SA 下本来就不下发，这里同步跳过。
 		 */
 		var ROUND_CMDS = [
@@ -3165,49 +3166,85 @@ return L.view.extend({
 			'AT+CGPADDR': 1, 'AT^TRANSMODE?': 1, 'AT^DSFLOWQRY': 1, 'AT^DHCP?': 1,
 			'AT+CGREG?': 1
 		};
-		function prefetchRound() {
-			var cmds = [];
-			var flight = isFlightMode();
-			for (var i = 0; i < ROUND_CMDS.length; i++) {
-				var c = ROUND_CMDS[i];
-				if (flight && FLIGHT_SKIP_CMDS[c]) continue;
-				var ttl = ttlFor(c);
-				var hit = atTtlCache[c];
-				if (ttl && hit && (Date.now() - hit.at) < ttl) continue;
-				if (c === 'AT^TRANSMODE?' && !tmQueryUseful()) continue;
-				cmds.push(c);
-			}
-			if (cmds.length < 2) return Promise.resolve();
-			var p = Mt5700d.client.sendBatch(cmds).then(function (items) {
-				if (!items) return;
-				for (var j = 0; j < items.length; j++) {
-					var it = items[j];
-					if (!it || !it.cmd) continue;
-					/* at_ms 必须一起存：预取是本页取数的主干路径，丢掉时刻会让
-					 * 消费方（如 HFREQINFO 的 at_ms）拿到 null，趋势图横轴退化成
-					 * 「—1」「—2」占位。与 sendCommand 路径保持同一份字段。 */
-					if (it.success) {
-						prefetch[it.cmd] = { success: true, data: it.data, at_ms: it.at_ms };
-					} else {
-						prefetch[it.cmd] = { success: false, error: it.error, cause: it.cause, at_ms: it.at_ms };
-					}
+		/* 首轮 state.cfun 尚未知时，先用单条 AT+CFUN? 预探（5s 上限）再决定
+		 * 批量命令列表：否则飞行模式首轮会把 FLIGHT_SKIP_CMDS 混进 batch，
+		 * 所有调用方都在等 prefetchPending，只能拖满整批超时才渲染。
+		 * 预探结果写入 prefetch 供 updateNetworkInfo 直接消费，不重复下发；
+		 * 非首轮也先读 CFUN，可在本轮切入飞行模式时立即剔除射频命令。 */
+		function probeCfunForPrefetch() {
+			if (isModemOffline()) return Promise.resolve();
+			return Mt5700d.client.sendCommand('AT+CFUN?', 5000).then(function (res) {
+				var cfun = parseCfunResult(res);
+				if (cfun !== null) state.cfun = cfun;
+				if (res) {
+					prefetch['AT+CFUN?'] = {
+						success: res.success === true, data: res.data,
+						error: res.error, cause: res.cause, at_ms: res.at_ms
+					};
 				}
+			}).catch(function () {
+				/* 预探失败不阻断本轮：保留上次 cfun 结论，批量/逐条路径自行容错 */
+			});
+		}
+		function prefetchRound() {
+			/* 同步创建并登记 prefetchPending，保证紧随其后的 tasks 不会
+			 * 在 CFUN 预探尚未完成时抢发单条查询（否则同一批命令被问两遍）。 */
+			var p = probeCfunForPrefetch().then(function () {
+				var cmds = [];
+				var flight = isFlightMode();
+				for (var i = 0; i < ROUND_CMDS.length; i++) {
+					var c = ROUND_CMDS[i];
+					/* AT+CFUN? 已由预探针结果放入 prefetch，不再混入批量 */
+					if (c === 'AT+CFUN?') continue;
+					if (flight && FLIGHT_SKIP_CMDS[c]) continue;
+					var ttl = ttlFor(c);
+					var hit = atTtlCache[c];
+					if (ttl && hit && (Date.now() - hit.at) < ttl) continue;
+					if (c === 'AT^TRANSMODE?' && !tmQueryUseful()) continue;
+					cmds.push(c);
+				}
+				if (cmds.length < 2) return;
+				return Mt5700d.client.sendBatch(cmds).then(function (items) {
+					if (!items) return;
+					for (var j = 0; j < items.length; j++) {
+						var it = items[j];
+						if (!it || !it.cmd) continue;
+						/* at_ms 必须一起存：预取是本页取数的主干路径，丢掉时刻会让
+						 * 消费方（如 HFREQINFO 的 at_ms）拿到 null，趋势图横轴退化成
+						 * 「—1」「—2」占位。与 sendCommand 路径保持同一份字段。 */
+						if (it.success) {
+							prefetch[it.cmd] = { success: true, data: it.data, at_ms: it.at_ms };
+						} else {
+							prefetch[it.cmd] = { success: false, error: it.error, cause: it.cause, at_ms: it.at_ms };
+						}
+					}
+				});
 			}).catch(function () {
 				/* 预取失败不影响主流程：下面逐条发送会拿到同样的错误 */
 			});
-			prefetchPending = p;
-			return p.then(function () {
-				if (prefetchPending === p) prefetchPending = null;
+			var tracked = p.then(function () {
+				if (prefetchPending === tracked) prefetchPending = null;
+			}, function () {
+				if (prefetchPending === tracked) prefetchPending = null;
 			});
+			prefetchPending = tracked;
+			return tracked;
 		}
 
 		/* 本页所有 AT 查询的唯一入口：优先消费本轮预取结果，用掉即删，
 		 * 保证下一轮不会把上一轮的旧值当成新数据。 */
+		function flightSkipResult() {
+			return { success: false, data: '', cause: 'flight-mode' };
+		}
 		function atCommand(cmd) {
 			var hit = prefetch[cmd];
 			if (hit) {
 				delete prefetch[cmd];
 				return Promise.resolve(hit);
+			}
+			/* 双保险：已确认飞行模式时，除预取本身外，任何调用方直接请求射频命令也不下发到模组 */
+			if (isFlightMode() && FLIGHT_SKIP_CMDS[cmd]) {
+				return Promise.resolve(flightSkipResult());
 			}
 			if (prefetchPending) {
 				return prefetchPending.then(function () {
@@ -3216,6 +3253,7 @@ return L.view.extend({
 						delete prefetch[cmd];
 						return late;
 					}
+					if (isFlightMode() && FLIGHT_SKIP_CMDS[cmd]) return flightSkipResult();
 					return Mt5700d.client.sendCommand(cmd);
 				});
 			}
