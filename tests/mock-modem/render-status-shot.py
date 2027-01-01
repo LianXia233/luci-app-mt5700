@@ -26,7 +26,8 @@ RPC 层返回场景化 mock 数据，足以驱动真实页面的状态机与 DOM
 
 用法：
     python tests/mock-modem/render-status-shot.py [输出目录]
-    默认输出到 docs/images。
+    默认输出到系统临时目录（<tmp>/mt5700-status-shots），不写入仓库；
+    截图仅用于 PR / 文档展示，不提交到版本库。
 """
 
 import json
@@ -40,7 +41,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HTDOCS = ROOT / "htdocs"
-OUT_DIR = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "images"
+OUT_DIR = (pathlib.Path(sys.argv[1]) if len(sys.argv) > 1
+           else pathlib.Path(tempfile.gettempdir()) / "mt5700-status-shots")
 
 OFFLINE_ERR = "未检测到模组：USB 模组未连接，或 AT 通道正在重连"
 LONG_DEGRADED = (

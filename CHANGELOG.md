@@ -80,7 +80,7 @@
 <a id="status-flight-offline"></a>
 ## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败 / 移动端与 PC 双端通知兼容（2027-01-02）
 
-- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 与 `docs/images/status-*.png` 截图。安装包版本保持 `2.4.8`。
+- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py`；效果截图由脚本输出到临时目录并仅作为 PR 附件展示，不提交到仓库。安装包版本保持 `2.4.8`。
 
 ### 🐛 飞行模式下的状态判断与显示
 
@@ -123,7 +123,7 @@
 
 - `MT5700_CSS_VERSION` `2.46.20 → 2.46.22`、`GLOBAL_CSS_VERSION` `1.1.0 → 1.1.2`、`MT5700_MD3_CSS_VERSION` `1.4.0 → 1.5.1`；`tests/terminal-command-test.js`、`tests/ui-review-responsive-test.js`、`tests/usage-source-test.js` 中的版本断言同步。
 - 新增 `tests/modem-offline-test.js`（前端 `rpc.js` 离线状态机 / 节流 / 探针 / 恢复 / AT ERROR 不熔断，17 项）、`tests/mobile-notice-test.js`（移动端底部 toast、提示条避让 / 触摸目标 / 互斥 / 安全区，38 项）；`tests/mock-modem/offline-e2e.js` 接入 `run-e2e.sh` 3c 步（真实后端无模组：`events.modem_connected=false`、单条 AT 与 24 条 batch 0ms 返回 `modem-offline`、伪命令仍可用、SIGTERM 正常退出）。
-- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`docs/images/status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png` 及 5 张 `status-mobile-*.png` 移动端截图）。
+- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png` 及 5 张 `status-mobile-*.png` 移动端截图），默认输出到临时目录，不写入仓库。
 - 验证：`cargo test --locked` 654 通过 / 1 失败 / 2 忽略（`atomic_write_preserves_target_on_permission_error` 为 root 环境既有问题，非 root CI 下全绿）、`cargo clippy --all-targets -- -D warnings` 通过、release 构建通过；`run-e2e.sh` 53/53 + SIGTERM 恢复 + 无模组场景全部通过；Node 测试 41/41（含新增 2 个）与 `static-check.js`、`i18n-test.js` 全部通过。
 
 ---
