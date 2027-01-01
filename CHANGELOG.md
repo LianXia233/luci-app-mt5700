@@ -110,6 +110,7 @@
 - **悬浮提示条堆栈化**（`ui.js` / `global.css`）：`degradedNotice` 与 `modemNotice` 统一挂载到 `document.body` 下的 `#mt5700-notice-stack` fixed 纵向堆栈（脱离文档流，且不受页面根容器 `transform` 影响 fixed 定位）；采用「图标 + 标题 + 流内复制/关闭按钮」头部行加正文滚动区，移除 `padding-right: 96px` 挤压正文的写法；同一页面重复调用幂等复用原节点与回调，手动关闭后复用同一节点。
 - **双端定位与互相避让**：`placeNotice` 继续按吸顶头部与可见页签栏下沿计算堆栈 `top` 并按视口剩余高度设置 `max-height`（极矮视口最低 96px）；PC toast 默认右上堆栈，出现顶部提示条时给 `<body>` 标记 `mt5700-has-float-notice` 并自动让位到底部居中（避开右下角界面模式悬浮按钮）；移动端 toast 恒在底部安全区上方（`bottom: calc(12px + env(safe-area-inset-bottom, 0px))`，左右 12px），单条正文限高收紧至 `min(30vh, 250px)`、与提示条并存时收紧至 `min(24vh, 200px)`，且 `layoutToastStack()` 给整栈设置动态 `max-height`（以提示条下沿 + 12px 为顶界），极端多条长文本只在堆栈内滚动、绝不顶穿提示条。
 - **移动端触控与 minimal 模式**：移动端 toast 按钮 ≥36px、提示条按钮 ≥38px；提示条移动端左右 12px 贴边；`md3.css` 极简模式同步适配新堆栈底部安全区、inverse-surface / inverse-on-surface 对比色与无横向偏移的进出场动画。
+- **Release 说明精简**：`docs/release-notes/v2.4.9.md` 精简为核心亮点与升级提示，不再附带 24 行重复下载链接大表；`build-openwrt.yml` 发布说明改为精简架构速查表 + apk/opkg 安装命令（线上 v2.4.9 Release 正文已同步更新，纯文案维护不改包版本、不重编）。
 - **`AGENTS.md` 新增「前端与 UI 双端兼容规范」**：强制后续所有前端 / UI 改动 PC 与移动端同步设计、实现与双端实测验收，明确触控尺寸、零位移、堆栈避让、缓存版本戳与测试门禁要求。
 - **提示条与 toast 文案国际化**（Codex 复审 P2）：`ui.js` 提示条标题、复制/关闭按钮的 `aria-label`、`title`、按钮文字与“已复制/复制失败”反馈统一经 `trNoticeText()` 调用 `Mt5700.tr`（LuCI `_`），并将相关共享文案 msgid 同步收录进 `po/templates/luci-app-mt5700.pot` 与 `po/zh_Hans/luci-app-mt5700.po`。
 

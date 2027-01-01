@@ -852,40 +852,28 @@ jobs:
           fi
 
           if [ -s "$BODY" ]; then
-            # Release 正文只保留「全部软件包下载链接」表：安装命令、架构选择与切换说明
-            # 统一由资产 ARCH-GUIDE.txt 承载，避免 Release 页面重复冗长命令块。
-            RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-            MIRROR="https://gh.acg2.mom"
-            MIRRORED="${MIRROR}/${RELEASE_URL}"
+            # 精简安装与下载指引：不再拼接 24 行下载链接大表（与页面下方 Assets 列表重复），
+            # 只保留架构速查、安装命令与语言包搭配说明，完整清单与排错指向 Assets / ARCH-GUIDE.txt。
             {
               echo ""
               echo "---"
               echo ""
-              echo "## 全部软件包下载链接"
+              echo "## 安装与下载"
               echo ""
-              echo "每个架构都有 8 个包（2 个前端 × 主包 / 语言包 × apk / ipk），全部列出："
+              echo "全部安装包在下方 **Assets** 列表下载。先执行 \`grep DISTRIB_ARCH /etc/openwrt_release\` 确认架构标识，再按包管理器选择后缀："
               echo ""
-              echo "| 架构 | 包 | apk（加速 / 直连） | ipk（加速 / 直连） |"
+              echo "| 架构标识（DISTRIB_ARCH） | 适用场景 | OpenWrt 24.10 | OpenWrt 25.x / SNAPSHOT |"
               echo "|:--|:--|:--|:--|"
-              for a in x86_64 aarch64_cortex-a53 aarch64_generic; do
-                for pair in \
-                  "luci-app-mt5700:标准主包" \
-                  "luci-i18n-mt5700-zh-cn:标准中文语言包" \
-                  "luci-app-mt5700deck:Deck 主包" \
-                  "luci-i18n-mt5700deck-zh-cn:Deck 中文语言包"; do
-                  p="${pair%%:*}"
-                  label="${pair##*:}"
-                  APK=$(find dist -maxdepth 1 -type f -name "${a}-${p}-*.apk" -print -quit)
-                  IPK=$(find dist -maxdepth 1 -type f -name "${a}-${p}_*.ipk" -print -quit)
-                  acell="-"
-                  icell="-"
-                  [ -n "$APK" ] && acell="[加速](${MIRRORED}/${APK##*/}) · [直连](${RELEASE_URL}/${APK##*/})"
-                  [ -n "$IPK" ] && icell="[加速](${MIRRORED}/${IPK##*/}) · [直连](${RELEASE_URL}/${IPK##*/})"
-                  echo "| ${a} | ${label} | ${acell} | ${icell} |"
-                done
-              done
+              echo "| \`aarch64_cortex-a53\` | H5000M / Filogic 等 Cortex-A53 路由 | \`.ipk\`（opkg） | \`.apk\`（apk） |"
+              echo "| \`aarch64_generic\` | armsr / armv8、iStoreOS aarch64 通用命名 | \`.ipk\`（opkg） | \`.apk\`（apk） |"
+              echo "| \`x86_64\` | x86 软路由 / 虚拟机 | \`.ipk\`（opkg） | \`.apk\`（apk） |"
               echo ""
-              echo "> 架构选择、安装命令、切换步骤与报错排查见资产 \`ARCH-GUIDE.txt\`；下载完整性请核对 \`SHA256SUMS\`。"
+              echo "标准前端升级示例（**主包 + 语言包一起装**；Deck 前端把包名换成 \`mt5700deck\` 系列，二选一）："
+              echo ""
+              echo "- **OpenWrt 24.10（opkg）**：\`opkg install aarch64_cortex-a53-luci-app-mt5700_<版本>.ipk aarch64_cortex-a53-luci-i18n-mt5700-zh-cn_<版本>.ipk\`"
+              echo "- **OpenWrt 25.x / SNAPSHOT（apk）**：\`apk add --allow-untrusted aarch64_cortex-a53-luci-app-mt5700-<版本>.apk aarch64_cortex-a53-luci-i18n-mt5700-zh-cn-<版本>.apk\`"
+              echo ""
+              echo "> 完整 8 类包命名对照、切换步骤与排错见资产 \`ARCH-GUIDE.txt\`；文件完整性请核对 \`SHA256SUMS\`。"
             } >> "$BODY"
           fi
 
