@@ -77,6 +77,47 @@
 
 ---
 
+<a id="status-flight-offline"></a>
+## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败（2027-01-02）
+
+- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 与 `docs/images/status-*.png` 截图。安装包版本保持 `2.4.8`。
+
+### 🐛 飞行模式下的状态判断与显示
+
+- **问题**：`AT+CFUN=0/4`（射频关闭）时页面仍把缓存/空读数当作正常、搜索中或异常显示，信号强度卡片与网络状态卡片照常输出旧遥测，药丸仍写死「已连接」。
+- **CFUN 探测**：`updateNetworkInfo` 每轮先发 `AT+CFUN?`（并加入 `ROUND_CMDS` 预取首条），`parseCfunResult` 解析 `+CFUN: <n>` 写入 `state.cfun`；`isFlightMode()` 判定 `0/4`，`isModemOffline()` 判定无模组，两者优先于 SIM 未就绪与 RSRP 分档。
+- **信号卡片**：新增 `CELLULAR_LEVELS/LABELS` 的 `airplane` / `no-modem` 状态与飞机角标 SVG（`mt5700.js`）；飞行模式或离线时四格图标切飞机/斜线状态，`#sig-rsrp-display`、RSRP/RSRQ/SINR、制式角标、8 格 SSB 波束矩阵全部改为占位（`—` / 未检测到模组 / 飞行模式·射频已关闭），趋势采样跳过，避免把旧读数当实时值。
+- **网络状态卡片 / 标签页 / 载波聚合**：新增 `clearRadioState()` 与 `renderRadioOffUI()` 清空旧无线遥测；`renderTabsUI()` 在射频关闭时把运营商、频段组合、网络制式、IP/IPv6、CA 状态、拓扑节点副标题、设备/SIM/APN 页签全部改为占位；`renderCarriersAdv()` 输出飞行/离线占位；载波聚合与分量载波遥测不再拿旧缓存冒充。
+- **减少无效 AT 轮询**：`FLIGHT_SKIP_CMDS` 在飞行模式下跳过 `AT^MONSC` / `AT^HFREQINFO?` / `AT^C5GREG?` / `AT+CGPADDR` 等 12 条无意义查询；`loadSecondary` / `loadDiagnostics` / `loadSSB` / `getPSReg` / `getOperator` / `getDHCP` / `getFlow` 入口统一加射频关闭守卫。
+- **AT ERROR 不误判后端故障**：`rpc.js` 的 `sendCommand` 仅对携带 `cause` 的通道层失败（timeout、no-reply 等）调用 `noteCommandFailure`；模组正常应答 `ERROR` 无 `cause`，不再累计熔断——避免飞行模式下几条 ERROR 把页面误判成「后端未就绪」并弹出降级提示。
+
+### 🎨 网络状态药丸动态显示（不再写死「已连接」）
+
+- 新增 `NET_STATUS_PILL` 映射与 `computeNetStatusKey()`（优先级：离线 → `no-modem`、`CFUN=0/4` → `airplane`、SIM 异常 → `sim-error`、注册检测中 → `init`、含「已注册」→ `connected`、被拒绝/未知 → `denied`、未注册 → `no-service`），`renderNetStatusPill()` 同步更新 `#net-status-text` 文本、`data-status` 与背景/前景/描边配色；初始 HTML 为「检测中...」。
+- hero 顶部徽标同步状态：`renderHeroBadge()` 在无模组时显示红色「未检测到模组」、飞行模式显示灰色「飞行模式」、后端降级/断连显示橙色「后端未就绪」、正常恢复绿色「在线」；`network_status.js` 订阅 `onConnectionStateChange` 并在 `Ui.onLeave` 注销，防止单例回调堆积。
+
+### 🎨 全局通知 / 报错完整可读
+
+- **toast 长文本**（`mt5700.js`/`mt5700.css`）：`api.toast` 改为 flex 布局容器（文本 + 工具按钮），支持换行、限宽 `min(680px, calc(100vw - 32px))`、限高 `min(70vh, 560px)` 内部滚动、不截断；停留时长按文本长度延长（3.2s 起，最长 20s，错误/警告基数 4.2s），悬停/聚焦暂停计时；新增「复制」「关闭」按钮（`mt5700-toast-btn` / `mt5700-toast-close`）。
+- **悬浮提示条**（`global.css`/`ui.js`）：`.mt5700-float-notice` 增加 `max-height`、纵向滚动、`overflow-wrap: anywhere`、加宽与内边距避让复制按钮；`placeNotice` 动态按视口计算 `max-height`，避免长错误超出屏幕；`degradedNotice` 增加复制按钮（`mt5700-float-notice-copy`）；新增 `modemNotice` 无模组红色提示条（`mt5700-modem-notice`），带复制/关闭并监听 `onModemStateChange`，正文自动去掉与标题重复的「未检测到模组：」前缀。
+- **视觉层**：`md3.css` 同步 toast 工具按钮与提示条复制按钮的极简模式配色；`mt5700.css` 增加 `airplane` / `no-modem` 信号图标状态样式。
+
+### 🛡️ 无模组状态与防护（不拖死 LuCI）
+
+- **后端快速失败**（`rpcserver.rs`）：`run_command` 在 `AT 通道未连接` 且非 `AT^CELLSCAN=STATE` 时直接返回 `{success:false, error:'未检测到模组：…', cause:'modem-offline'}`，不再进入 AT 队列等待超时；`batch` 在无模组时整批立即失败（不逐条排队 24 次）；新增 `modem_offline_response()`；`at_failure_cause()` 将「未连接 / 没有找到任何候选串口 / 候选串口都没有正常应答」统一归类为 `modem-offline`；`events` 响应增加 `modem_connected` 布尔字段（不改变既有 `seq/events` 结构）。
+- **前端离线状态机**（`rpc.js`）：新增 `modemOffline`/`modemOfflineError`/`modemProbeAfter`、`noteModemOffline()` / `noteModemOnline()`（状态翻转时通知订阅者，**不**触发熔断/降级）、`probeModem()` 单探针（8s 探测窗口、并发合并、`AT+CFUN?` 5000ms 超时）；`sendCommand` / `sendBatch` / `lockFreq` / `sms` 在离线窗口内本地短路返回 `cause:'modem-offline'`，不向 rpcd 发请求；`healthCheck` / `pollEvents` 收到 `modem_connected=true` 自动恢复；新增 `onModemStateChange` / `offModemStateChange` 供页面订阅。
+- **status 页降级形态**（`network_status.js`）：`refreshAll` 在连接态为 degraded/error/disconnected 时直接返回；离线时仅渲染占位并调用 `probeModem()`，探测窗口内 0 个 AT 请求、窗口到期单条探针，恢复后立即重刷；`Ui.startup` 接入后端探活、降级提示条与 `modemNotice`，首屏不再直接 `refreshAll()`；无模组时所有卡片（信号、网络拓扑、标签页、载波聚合、SSB）统一显示「未检测到模组」或占位。
+- **兼容性**：`modem_connected` 为新增字段，旧版前端忽略无影响；`cause=modem-offline` 仅用于无模组语义，已有 `modem_offline` 相关 Rust 单元测试与 `offline-e2e.js` 端到端回归。
+
+### 🔧 版本戳与测试
+
+- `MT5700_CSS_VERSION` `2.46.20 → 2.46.21`、`GLOBAL_CSS_VERSION` `1.1.0 → 1.1.1`、`MT5700_MD3_CSS_VERSION` `1.4.0 → 1.5.0`；`tests/terminal-command-test.js`、`tests/ui-review-responsive-test.js`、`tests/usage-source-test.js` 中的版本断言同步。
+- 新增 `tests/modem-offline-test.js`（前端 `rpc.js` 离线状态机 / 节流 / 探针 / 恢复 / AT ERROR 不熔断，17 项）；`tests/mock-modem/offline-e2e.js` 接入 `run-e2e.sh` 3c 步（真实后端无模组：`events.modem_connected=false`、单条 AT 与 24 条 batch 0ms 返回 `modem-offline`、伪命令仍可用、SIGTERM 正常退出）。
+- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`docs/images/status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png`）。
+- 验证：`cargo test --locked` 654 通过 / 1 失败 / 2 忽略（`atomic_write_preserves_target_on_permission_error` 为 root 环境既有问题，非 root CI 下全绿）、`cargo clippy --all-targets -- -D warnings` 通过、release 构建通过；`run-e2e.sh` 53/53 + SIGTERM 恢复 + 无模组场景全部通过；Node 测试 40/40（含新增 1 个）与 `static-check.js`、`i18n-test.js` 全部通过。
+
+---
+
 <a id="v2-4-8"></a>
 ## 🔧 v2.4.8 · 全量依赖升级与 HTTP 客户端迁移（正式版）
 

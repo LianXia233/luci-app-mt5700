@@ -199,6 +199,37 @@ var Ui = (function () {
 		/* 横屏等极矮视口下给关闭按钮留出可见空间，不推出屏幕底部 */
 		if (vh > 0 && top > vh - 96) top = Math.max(8, vh - 96);
 		el.style.top = top + 'px';
+		/* 长错误文本可能很高：按剩余视口限制高度，超出部分在卡片内滚动，
+		 * 避免 fixed 提示条下半截跑到屏幕外（页面滚动也带不回来）。 */
+		if (vh > 0 && el.style && typeof el.style.setProperty === 'function') {
+			var maxH = Math.max(120, vh - top - 12);
+			el.style.setProperty('max-height', maxH + 'px', 'important');
+		}
+	}
+
+	/* 提示条复制：优先复用 Mt5700.copyText（含非 HTTPS 的 execCommand 降级），
+	 * 不可用时退回 navigator.clipboard；按钮文字短暂反馈结果。 */
+	function copyNoticeText(text, btn) {
+		var value = String(text == null ? '' : text);
+		function feedback(label) {
+			if (!btn) return;
+			var orig = btn.getAttribute('data-label') || btn.textContent || '复制';
+			btn.setAttribute('data-label', orig);
+			btn.textContent = label;
+			setTimeout(function () { btn.textContent = orig; }, 1500);
+		}
+		if (typeof window !== 'undefined' && window.Mt5700
+			&& typeof window.Mt5700.copyText === 'function') {
+			window.Mt5700.copyText(value, function () { feedback('已复制'); }, function () { feedback('复制失败'); });
+			return;
+		}
+		try {
+			if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(value).then(function () { feedback('已复制'); }, function () { feedback('复制失败'); });
+				return;
+			}
+		} catch (e) { /* ignore */ }
+		feedback('复制失败');
 	}
 
 	/**
@@ -254,6 +285,14 @@ var Ui = (function () {
 			if (banner.parentNode) banner.parentNode.removeChild(banner);
 			if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
 		});
+		var copyBtn = E('button', {
+			'class': 'mt5700-float-notice-copy',
+			'type': 'button',
+			'aria-label': '复制提示内容',
+			'title': '复制提示内容'
+		}, '复制');
+		copyBtn.addEventListener('click', function () { copyNoticeText(err, copyBtn); });
+		banner.appendChild(copyBtn);
 		banner.appendChild(dismiss);
 
 		body.insertBefore(banner, body.firstChild);
@@ -300,6 +339,98 @@ var Ui = (function () {
 	};
 
 	/**
+	 * 模组未连接 / 未插模组提示条。
+	 *
+	 * 与「后端未就绪」是两种不同的降级：后端还在、RPC 通，只是没有可用的
+	 * USB 模组（cause=modem-offline）。此时给出明确的「未检测到模组」提示并
+	 * 提供复制/关闭；模组恢复（客户端探测成功）后自动移除，不刷新页面。
+	 * 依赖 ATClient 的 onModemStateChange；老版本/测试桩没有该接口时安全跳过。
+	 */
+	api.modemNotice = function (body) {
+		if (!body || !Mt5700d || !Mt5700d.client
+			|| typeof Mt5700d.client.onModemStateChange !== 'function') return null;
+		if (body.__mt5700dModemBanner && body.__mt5700dModemBanner.parentNode) {
+			return body.__mt5700dModemBanner;
+		}
+
+		var err = Mt5700d.client.modemOfflineError
+			|| '未检测到模组：USB 模组未连接，或 AT 通道正在重连';
+		/* 标题已带「未检测到模组：」，正文去掉同前缀避免出现「未检测到模组：未检测到模组：…」 */
+		function stripModemPrefix(s) {
+			return String(s == null ? '' : s).replace(/^未检测到模组[：:]\s*/, '');
+		}
+		var msgEl = E('span', {}, stripModemPrefix(err));
+		var banner = E('div', {
+			'class': 'alert-message warning mt5700-float-notice mt5700-modem-notice',
+			'role': 'alert',
+			'aria-live': 'assertive'
+		}, [
+			E('strong', {}, '未检测到模组：'),
+			msgEl
+		]);
+
+		var dismiss = E('button', {
+			'class': 'mt5700-float-notice-x',
+			'type': 'button',
+			'aria-label': '关闭提示',
+			'title': '关闭提示'
+		}, '×');
+		var copyBtn = E('button', {
+			'class': 'mt5700-float-notice-copy',
+			'type': 'button',
+			'aria-label': '复制提示内容',
+			'title': '复制提示内容'
+		}, '复制');
+		copyBtn.addEventListener('click', function () {
+			copyNoticeText('未检测到模组：' + (msgEl.textContent || stripModemPrefix(err)), copyBtn);
+		});
+
+		function removeBanner() {
+			if (banner.parentNode) banner.parentNode.removeChild(banner);
+			if (body.__mt5700dModemBanner === banner) body.__mt5700dModemBanner = null;
+		}
+		dismiss.addEventListener('click', removeBanner);
+		banner.appendChild(copyBtn);
+		banner.appendChild(dismiss);
+
+		function showBanner() {
+			if (!banner.parentNode) {
+				body.insertBefore(banner, body.firstChild);
+				placeNotice(banner);
+			}
+		}
+
+		var onResize = function () {
+			if (!banner.parentNode) {
+				window.removeEventListener('resize', onResize);
+				return;
+			}
+			placeNotice(banner);
+		};
+		window.addEventListener('resize', onResize);
+
+		var onModem = function (offline, message) {
+			if (offline) {
+				var next = stripModemPrefix(message || err);
+				if (msgEl.textContent !== next) msgEl.textContent = next;
+				showBanner();
+			} else {
+				removeBanner();
+			}
+		};
+		body.__mt5700dModemBanner = banner;
+		Mt5700d.client.onModemStateChange(onModem);
+
+		api.onLeave(function () {
+			window.removeEventListener('resize', onResize);
+			Mt5700d.client.offModemStateChange(onModem);
+			removeBanner();
+		});
+
+		return banner;
+	};
+
+	/**
 	 * 各页面启动时的统一入口：连接 → 降级则提示 → 否则加载数据。
 	 *
 	 * 因为 connect() 采用「乐观放行 + 后台探活」，这里要处理两种情况：
@@ -326,6 +457,9 @@ var Ui = (function () {
 			}
 		};
 		Mt5700d.client.onConnectionStateChange(onState);
+
+		/* 无模组提示：与后端未就绪提示并行管理；客户端没有该接口时自动跳过 */
+		if (typeof Mt5700d.client.onModemStateChange === 'function') api.modemNotice(body);
 
 		/* 页面离场注销：ATClient 是单例，不摘的话每进一次页面就多一个
 		 * 捕获 body/onReady 的闭包，切页次数多了会一直积累。 */

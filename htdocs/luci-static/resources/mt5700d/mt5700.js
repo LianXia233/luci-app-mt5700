@@ -21,15 +21,15 @@
 // 2.46.14 → 2.46.15：极简模式观感与切换面板精修（FAB 高对比滑杆图标、双卡片模式选项、极简卡片层级与桌面激活页签覆盖）。
 // uhttpd 对静态资源恒给 Last-Modified: 1970，样式表失效只能靠这个版本戳，
 // 不递增的话老用户升级后仍是「代码已改、界面未变」。
-var MT5700_CSS_VERSION = '2.46.20';
+var MT5700_CSS_VERSION = '2.46.21';
 // 全局视觉修订层：弹窗文字可见性 + 后端未就绪提示条。
 // 这两项是**插件级组件**，不属于某个页面；本模块被 12 个视图全部 require，
 // 因此在这里注入即可一次覆盖所有页面（含只依赖 mt5700 的服务配置页）。
 // 独立版本号：以后只调这两块样式时不必连带刷新体积更大的 mt5700.css。
-var GLOBAL_CSS_VERSION = '1.1.0';
+var GLOBAL_CSS_VERSION = '1.1.1';
 // 极简模式（Material Design 3）视觉层：只在 data-ui-mode="minimal" 时命中，
 // 全部规则带 html[data-ui-mode="minimal"] 前缀，普通模式零影响。
-var MT5700_MD3_CSS_VERSION = '1.4.0';
+var MT5700_MD3_CSS_VERSION = '1.5.0';
 // 先落主题明暗结论（html.at-dark / at-light），再注入样式，避免首屏明暗闪烁
 if (window.AtTheme) window.AtTheme.apply();
 if (window.AtTheme) window.AtTheme.injectCss('/luci-static/resources/mt5700d/mt5700.css?v=' + MT5700_CSS_VERSION);
@@ -703,16 +703,20 @@ var Mt5700 = (function () {
 	 *   connecting    正在连接网络（右上角圆点闪烁）
 	 *   disconnected  网络已断开（0 格 + 斜杠）
 	 *   error         连接错误（感叹号角标）
+	 *   airplane      飞行模式 / 射频关闭（0 格弱化 + 飞机角标）
+	 *   no-modem      未检测到模组（0 格 + 斜杠）
 	 */
 	var CELLULAR_LEVELS = {
 		none: 0, weak: 1, medium: 2, strong: 3, full: 4,
-		searching: 0, connecting: 0, disconnected: 0, error: 0
+		searching: 0, connecting: 0, disconnected: 0, error: 0,
+		airplane: 0, 'no-modem': 0
 	};
 
 	var CELLULAR_LABELS = {
 		none: '无信号', weak: '弱信号', medium: '中等信号', strong: '强信号', full: '信号满格',
 		searching: '正在搜索网络', connecting: '正在连接网络',
-		disconnected: '网络已断开', error: '网络连接错误'
+		disconnected: '网络已断开', error: '网络连接错误',
+		airplane: '飞行模式（射频已关闭）', 'no-modem': '未检测到模组'
 	};
 
 
@@ -766,6 +770,13 @@ var Mt5700 = (function () {
 				'stroke-width': '1.6', 'stroke-linecap': 'round'
 			}));
 			svg.appendChild(mErr);
+			/* 飞行模式角标：居中飞机剪影（24 视口） */
+			var mPlane = svgEl('g', { 'class': 'overlay airplane-mark' });
+			mPlane.appendChild(svgEl('path', {
+				d: 'M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z',
+				fill: 'currentColor'
+			}));
+			svg.appendChild(mPlane);
 		} else {
 			/* 普通模式：原 SVG 逐字保留 */
 			/* 四格信号柱（高度递增） */
@@ -789,6 +800,14 @@ var Mt5700 = (function () {
 			errMark.appendChild(svgEl('circle', { cx: 25, cy: 7, r: 6, fill: 'currentColor' }));
 			errMark.appendChild(svgEl('path', { d: 'M25 3.8 V7.5 M25 10 V10.1', stroke: '#ffffff', 'stroke-width': '1.6', 'stroke-linecap': 'round' }));
 			svg.appendChild(errMark);
+
+			/* 飞行模式角标：居中飞机剪影（24 图标平移到 32 视口） */
+			var planeMark = svgEl('g', { 'class': 'overlay airplane-mark', transform: 'translate(4 4)' });
+			planeMark.appendChild(svgEl('path', {
+				d: 'M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z',
+				fill: 'currentColor'
+			}));
+			svg.appendChild(planeMark);
 		}
 
 		wrap.appendChild(svg);
@@ -1012,13 +1031,102 @@ var Mt5700 = (function () {
 
 	/* ================= Toast 通知 ================= */
 
+	/*
+	 * 全局 Toast：长文本完整可读（换行 / 限宽 / 限高滚动），错误与警告按内容
+	 * 时长自动停留（3.2s 起步，随字数延长，封顶 20s），悬停或聚焦时暂停计时，
+	 * 右上角提供「复制」与「关闭」按钮。原来 white-space:nowrap + 固定 3s，
+	 * 长报错会被截断且来不及看。
+	 */
 	api.toast = function (message, type) {
 		type = type || 'info';
-		var t = E('div', { 'class': 'mt5700-toast mt5700-toast-' + type }, trText(message));
+		var raw = String(message == null ? '' : message);
+		var text = trText(raw);
+		var isAlert = (type === 'error' || type === 'warning');
+		var t = E('div', {
+			'class': 'mt5700-toast mt5700-toast-' + type,
+			'role': isAlert ? 'alert' : 'status',
+			'aria-live': isAlert ? 'assertive' : 'polite'
+		});
+		t.appendChild(E('div', { 'class': 'mt5700-toast-text' }, text));
+
+		var tools = E('div', { 'class': 'mt5700-toast-tools' });
+		var copyBtn = E('button', {
+			'class': 'mt5700-toast-btn',
+			'type': 'button',
+			'title': '复制通知内容',
+			'aria-label': '复制通知内容'
+		}, '复制');
+		var closeBtn = E('button', {
+			'class': 'mt5700-toast-btn mt5700-toast-close',
+			'type': 'button',
+			'title': '关闭通知',
+			'aria-label': '关闭通知'
+		}, '×');
+		tools.appendChild(copyBtn);
+		tools.appendChild(closeBtn);
+		t.appendChild(tools);
+
+		var timer = null;
+		var hideTimer = null;
+		var closed = false;
+		var startedAt = 0;
+		var remaining = 0;
+
+		function dismiss() {
+			if (closed) return;
+			closed = true;
+			if (timer) { clearTimeout(timer); timer = null; }
+			t.classList.add('mt5700-toast-hide');
+			hideTimer = setTimeout(function () {
+				if (t.parentNode) t.parentNode.removeChild(t);
+			}, 320);
+		}
+		function schedule(ms) {
+			if (closed) return;
+			remaining = ms;
+			startedAt = Date.now();
+			timer = setTimeout(dismiss, ms);
+		}
+		function pauseTimer() {
+			if (closed || !timer) return;
+			clearTimeout(timer);
+			timer = null;
+			remaining = Math.max(600, remaining - (Date.now() - startedAt));
+		}
+		function resumeTimer() {
+			if (closed || timer) return;
+			schedule(remaining || 3000);
+		}
+
+		/* 停留时长：基础 3.2s（错误/警告 4.2s）+ 每字符 55ms，上限 20s */
+		var base = isAlert ? 4200 : 3200;
+		var duration = Math.min(20000, base + Math.round(raw.length * 55));
+
+		copyBtn.addEventListener('click', function (ev) {
+			if (ev && ev.stopPropagation) ev.stopPropagation();
+			pauseTimer();
+			api.copyText(raw, function () {
+				copyBtn.textContent = '已复制';
+				setTimeout(function () { copyBtn.textContent = '复制'; }, 1500);
+			}, function () {
+				copyBtn.textContent = '复制失败';
+				setTimeout(function () { copyBtn.textContent = '复制'; }, 1500);
+			});
+		});
+		closeBtn.addEventListener('click', function (ev) {
+			if (ev && ev.stopPropagation) ev.stopPropagation();
+			dismiss();
+		});
+		if (typeof t.addEventListener === 'function') {
+			t.addEventListener('mouseenter', pauseTimer);
+			t.addEventListener('mouseleave', resumeTimer);
+			t.addEventListener('focusin', pauseTimer);
+			t.addEventListener('focusout', resumeTimer);
+		}
+
 		decorate(t);
 		document.body.appendChild(t);
-		setTimeout(function () { t.classList.add('mt5700-toast-hide'); }, 3000);
-		setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
+		schedule(duration);
 	};
 
 	api.success = function (m) { api.toast(m, 'success'); };

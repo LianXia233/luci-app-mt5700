@@ -127,6 +127,14 @@ if [ "$E2E_RC" -eq 0 ]; then
 	node shutdown-rf-test.js "$RUST_BIN" test-key-123 || E2E_RC=$?
 fi
 
+# 无模组（AT 通道不可用）快速失败回归：events.modem_connected=false、
+# 单条 AT 与 24 条 batch 必须立即返回 cause=modem-offline，不能在 AT 队列里
+# 逐条排满超时把 rpcd worker 占死（无模组拖死 LuCI 的根因）。
+if [ "$E2E_RC" -eq 0 ]; then
+	echo "==> 3c/4 无模组快速失败测试"
+	node offline-e2e.js "$RUST_BIN" test-key-123 || E2E_RC=$?
+fi
+
 echo "==> 4/4 清理"
 cleanup
 trap - EXIT INT TERM

@@ -1234,6 +1234,12 @@ html[data-ui-mode="minimal"] .mt5700-toast-info {
   color: var(--md-sys-color-inverse-on-surface) !important;
 }
 html[data-ui-mode="minimal"] .mt5700-toast-hide { animation: md3-snackbar-out 150ms var(--md-sys-motion-easing) forwards !important; }
+html[data-ui-mode="minimal"] .mt5700-toast-btn {
+  border-color: currentColor !important;
+  background: transparent !important;
+  color: inherit !important;
+}
+html[data-ui-mode="minimal"] .mt5700-float-notice-copy { color: inherit !important; }
 @keyframes md3-snackbar-in  { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
 @keyframes md3-snackbar-out { to { opacity: 0; transform: translate(-50%, 12px); } }
 
@@ -1279,6 +1285,8 @@ html[data-ui-mode="minimal"] .cellular[data-state="full"] { color: var(--md-sys-
 html[data-ui-mode="minimal"] .cellular[data-state="searching"] { color: var(--md-sys-color-secondary) !important; }
 html[data-ui-mode="minimal"] .cellular[data-state="connecting"] { color: var(--md-sys-color-primary) !important; }
 html[data-ui-mode="minimal"] .cellular[data-state="error"] { color: var(--md-sys-color-error) !important; }
+html[data-ui-mode="minimal"] .cellular[data-state="airplane"] { color: var(--md-sys-color-outline) !important; }
+html[data-ui-mode="minimal"] .cellular[data-state="no-modem"] { color: var(--md-sys-color-error) !important; }
 
 /* 极简模式信号塔换用重绘的 MD3 小区图标：统一尺寸与语义色，压过内联 style.color */
 html[data-ui-mode="minimal"] .mt-tower-svg-box { color: var(--md-sys-color-primary) !important; }

@@ -89,11 +89,11 @@ check('配置分组标题有强调边、嵌套 cfg-box 有独立层次',
 	/\.mt5700-cfg-title\{[^}]*border-left:3px solid/.test(commonJs)
 	&& /\.mt5700-cfg-box \.mt5700-cfg-box\{/.test(commonJs)
 	&& /html\.at-dark \.mt5700-cfg-title/.test(commonJs));
-check('MT5700_CSS_VERSION 已递增到 2.46.20', /var MT5700_CSS_VERSION = '2\.46\.20';/.test(mtJs));
+check('MT5700_CSS_VERSION 已递增到 2.46.21', /var MT5700_CSS_VERSION = '2\.46\.21';/.test(mtJs));
 check('极简手机顶栏一体收口：外层白底圆角条 + 透明触发器 + 同中心线滑杆按钮',
 	mtCss.indexOf('html[data-ui-mode="minimal"] body.at-tabmenu-mobile nav#vt-tabs.vt-tabs') > 0
 	&& /body\.at-tabmenu-mobile #mt-uimode-settings \.mt-uimode-fab\[aria-expanded="true"\][\s\S]{0,260}rgba\(124, 58, 237, 0\.12\)/.test(mtCss));
-check('GLOBAL_CSS_VERSION 已递增到 1.1.0', /var GLOBAL_CSS_VERSION = '1\.1\.0';/.test(mtJs));
+check('GLOBAL_CSS_VERSION 已递增到 1.1.1', /var GLOBAL_CSS_VERSION = '1\.1\.1';/.test(mtJs));
 
 const uimodeSrc = fs.readFileSync(path.join(libDir, 'uimode.js'), 'utf8')
 	.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
