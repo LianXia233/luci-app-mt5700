@@ -218,46 +218,78 @@ uci commit mt5700d && service mt5700d restart
 
 ```mermaid
 flowchart TB
-    subgraph UI ["1. Web 表现层 · LuCI"]
-        Views["12 个标准视图 / Deck 界面<br/>状态 · 拨号 · 锁频 · 扫频 · 短信 · 终端..."]
-        RpcJS["mt5700d/rpc.js<br/>L.rpc.declare + events(since)"]
-        Views <--> RpcJS
+    subgraph L1["🌐 Web 表现层 · LuCI"]
+        direction LR
+        Views["<b>12 个标准视图 / Deck 界面</b><br/>状态 · 拨号 · 锁频 · 扫频<br/>短信 · 终端…"]
+        RpcJS["<b>mt5700d/rpc.js</b><br/>L.rpc.declare<br/>events(since) 轮询 · 熔断重连"]
+        Views <-->|"DOM / 状态"| RpcJS
     end
 
-    subgraph MID ["2. 中介代理层 · OpenWrt rpcd / ucode"]
-        RPCD["rpcd 会话鉴权<br/>ACL: luci-app-mt5700.json"]
-        Ucode["ubus 对象 mt5700（mt5700.uc）<br/>参数校验 · 熔断保护 · 方法分发"]
-        Sysfs["sysfs 直读旁路<br/>netrate 速率 / usb 枚举（零 AT）"]
-        RPCD <--> Ucode
-        Ucode -.-> Sysfs
+    subgraph L2["⚡ 中介代理层 · rpcd / ucode"]
+        direction LR
+        RPCD["<b>rpcd 会话鉴权</b><br/>ACL: luci-app-mt5700.json"]
+        Ucode["<b>ubus 对象 mt5700</b><br/>mt5700.uc · 参数校验<br/>熔断保护 · 方法分发"]
+        Sysfs["<b>sysfs 直读旁路</b><br/>netrate 速率 / USB 枚举<br/>零 AT 开销"]
+        RPCD -->|"方法分发"| Ucode
+        Ucode -.->|"直接读取"| Sysfs
     end
 
-    subgraph CORE ["3. Rust / Tokio 常驻核心 · /usr/bin/mt5700d"]
-        UbusObj["ubus 服务对象 mt5700d<br/>ubus_rpc.rs 专用线程 · 并发上限 · 预算超时"]
-        Engines["业务引擎：拨号对账 · 状态缓存 · 短信归档<br/>通知推送 · 流量统计 · 定时锁频与扫频"]
-        PriLock["PriLock 优先级独占队列 + AtClient<br/>Sms &gt; High &gt; Normal &gt; Low &gt; Background"]
-        WS["外部 WebSocket RPC（默认关闭）<br/>127.0.0.1:6767/ws · Snapshot/Delta · /healthz"]
-        UbusObj <--> Engines
-        Engines --> PriLock
+    subgraph L3["🦀 Rust 核心 · mt5700d"]
+        direction LR
+        UbusObj["<b>ubus 服务对象 mt5700d</b><br/>ubus_rpc.rs 专用线程<br/>并发上限 · 预算超时<br/><i>可选 WS RPC · 默认关闭</i>"]
+        Engines["<b>业务引擎与状态机</b><br/>拨号对账 · 状态缓存<br/>短信归档 · 通知推送<br/>流量统计 · 定时锁频与扫频"]
+        PriLock["<b>PriLock + AtClient</b><br/>Sms > High > Normal<br/>> Low > Background<br/>单串口互斥 · SmsMode"]
+        UbusObj <-->|"分发 / 回传"| Engines
+        Engines -->|"AT 事务请求"| PriLock
     end
 
-    subgraph HW ["4. 模组硬件与 Linux 网络数据面"]
-        AT["PCUI AT 串口<br/>ttyUSB1 优先 / by-id · AT 与 URC"]
-        Baseband["MT5700M 基带<br/>SA/NSA 驻网 · PDP · SMS"]
-        NetDev["USB 数传网口<br/>NDIS / NCM / RNDIS (usb0 / eth2)"]
-        Netifd["netifd 承载接口（DHCP + DNS）<br/>MT5700M / MT5700Mv6 或复用现有接口"]
-        FW["fw4 / nftables<br/>wan 区域 NAT 伪装"]
-        LAN["LAN / Wi-Fi 终端 → 互联网"]
-        AT <--> Baseband
-        Baseband <--> NetDev
-        NetDev <--> Netifd <--> FW <--> LAN
+    subgraph L4M["📡 4A 模组侧 · MT5700M 5G"]
+        direction LR
+        AT["<b>PCUI AT 串口</b><br/>ttyUSB1 优先 / by-id<br/>AT 控制面 · URC"]
+        Baseband["<b>MT5700M 基带</b><br/>SA / NSA 驻网<br/>PDP · SMS"]
+        NetDev["<b>USB 数传网口</b><br/>NDIS / NCM / RNDIS<br/>usb0 / eth2"]
+        AT <-->|"AT / URC"| Baseband
+        Baseband <-->|"IP 承载"| NetDev
     end
 
-    RpcJS -->|"JSON-RPC"| RPCD
-    Ucode -->|"进程内 ubus conn.call"| UbusObj
-    PriLock <-->|"独占 AT 事务 / URC 事件"| AT
-    UbusObj -.->|"启用外部 WS 后"| WS
-    Sysfs -.->|"读取计数器"| NetDev
+    subgraph L4H["🛡️ 4B 宿主 Linux 网络面"]
+        direction LR
+        Netifd["<b>netifd 承载接口</b><br/>MT5700M / MT5700Mv6<br/>DHCP + DNS<br/>可复用现有接口"]
+        FW["<b>fw4 / nftables</b><br/>wan 区域<br/>NAT 伪装"]
+        LAN["<b>LAN / Wi-Fi 终端</b><br/>访问互联网"]
+        Netifd <-->|"路由 / DNS"| FW
+        FW <-->|"lan ↔ wan"| LAN
+    end
+
+    %% ===== 跨层链路 =====
+    L1 ==>|"① JSON-RPC（mt5700.*）"| L2
+    L2 ==>|"② 进程内 ubus conn.call"| L3
+    L3 ==>|"③ 独占 AT 事务 / URC 事件"| L4M
+    L4M ==>|"④ USB 数传 DHCP"| L4H
+    L3 ==>|"⑤ 拨号就绪 → 联网编排"| L4H
+
+    classDef layer1 fill:#eff6ff,stroke:#93c5fd,stroke-width:1.5px,color:#1e3a8a;
+    classDef layer2 fill:#faf5ff,stroke:#c4b5fd,stroke-width:1.5px,color:#5b21b6;
+    classDef layer3 fill:#fff7ed,stroke:#fdba74,stroke-width:1.5px,color:#9a3412;
+    classDef layer4 fill:#ecfdf5,stroke:#6ee7b7,stroke-width:1.5px,color:#065f46;
+    classDef layer5 fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,color:#334155;
+
+    classDef uiNode fill:#dbeafe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e;
+    classDef proxyNode fill:#f3e8ff,stroke:#7e22ce,stroke-width:1.5px,color:#581c87;
+    classDef coreNode fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12;
+    classDef hwNode fill:#d1fae5,stroke:#059669,stroke-width:1.5px,color:#064e3b;
+    classDef netNode fill:#ffffff,stroke:#059669,stroke-width:1px,color:#065f46;
+
+    class L1 layer1;
+    class L2 layer2;
+    class L3 layer3;
+    class L4M layer4;
+    class L4H layer5;
+    class Views,RpcJS uiNode;
+    class RPCD,Ucode,Sysfs proxyNode;
+    class UbusObj,Engines,PriLock coreNode;
+    class AT,Baseband,NetDev hwNode;
+    class Netifd,FW,LAN netNode;
 ```
 
 <details>
@@ -282,34 +314,61 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Rust as 🦀 后端 (mt5700d / uplink.rs)
-    participant Lock as 🔒 PriLock (AtClient)
+    participant Rust as 🦀 后端 mt5700d
     participant Modem as 📡 MT5700M 模组
-    participant Net as 🌐 netifd (承载接口/DNS)
-    participant FW as 🛡️ fw4 (wan 区域 NAT)
+    participant Netifd as 🌐 netifd
+    participant FW as 🛡️ fw4
 
-    Note over Rust,Modem: 阶段 1 · 串口连接与自动拨号对齐
-    Rust->>Lock: 申请互斥持锁（Normal 优先级）
-    Lock->>Modem: AT^SETAUTODIAL?
-    Modem-->>Lock: ^SETAUTODIAL: 开关,方式,... / OK
-    Note over Rust,Modem: 若与 autodial_enable / autodial_mode 不符才下发，冷启动退避 0/5/15/30/60/120s
-    Lock->>Modem: AT^SETAUTODIAL=1,&lt;mode&gt;（需要时）
-    Lock->>Modem: AT^SETAUTODIAL?（二次回读复核）
+    Note over Rust,Modem: 阶段 1 · 触发与 AT 通道就绪<br/>服务启动 / USB add（VID 3466）/ 网口 ifup
+    Rust->>Rust: 探测并独占 PCUI 串口<br/>（by-id · ttyUSB1 优先）
+    Rust->>Modem: 打开 AT 通道并完成握手
 
-    Note over Rust,Modem: 阶段 2 · 数据面双判决（NDIS 与 PDP 双激活）
-    Lock->>Modem: AT^NDISSTATQRY? 与 AT+CGACT?
-    Modem-->>Rust: 双指标确认激活（未达成进入退避重试）
+    Note over Rust,Modem: 阶段 2 · 自动拨号对齐（失败退避 0/5/15/30/60/120s）
+    Rust->>Modem: AT^SETAUTODIAL?（查询开关与拨号方式）
+    Modem-->>Rust: ^SETAUTODIAL: 开关,方式
+    alt 开关或方式与期望不符
+        Rust->>Modem: AT^SETAUTODIAL=1,mode<br/>（1=USB / 2=转网口）
+        Modem-->>Rust: OK
+        Rust->>Modem: AT^SETAUTODIAL?（二次回读复核）
+        Modem-->>Rust: ^SETAUTODIAL: 1,mode
+    else 已在期望状态
+        Rust->>Rust: 跳过下发，不打断已有 PDP
+    end
 
-    Note over Rust,FW: 阶段 3 · uplink.rs 目录锁保护下的内联编排
-    Rust->>Rust: 获取 /tmp/mt5700-uplink.lock 互斥锁
-    Rust->>Net: 复用或创建承载接口（proto=dhcp）· 下发 DNS
-    Rust->>FW: 登记至 wan 区域（有改动时 reload fw4）
-    Rust->>Net: 仅对未取址接口执行 ifup
+    rect rgba(59, 130, 246, 0.10)
+    Note over Rust,Modem: 阶段 3 · 数据面双判决（NDIS + PDP，仅 mode=1）
+    Rust->>Modem: AT^NDISSTATQRY?
+    Modem-->>Rust: ^NDISSTATQRY: …（USB 网口状态）
+    opt USB 网口未激活或无法判定
+        Rust->>Modem: AT+CGACT?
+        Modem-->>Rust: +CGACT: …（PDP 激活位）
+    end
+    Note over Rust,Modem: 任一指标就绪即通过；均无法判定则放过，避免反复重拨
+    end
 
-    Note over Net,Modem: 阶段 4 · 寻址连通（IP 数据面不经过 AT）
-    Net->>Modem: USB 数传网口 DHCP 请求
-    Modem-->>Net: 分配 IPv4 / IPv6 地址、网关与路由
-    FW-->>Net: NAT 伪装生效，LAN / Wi-Fi 终端访问互联网
+    rect rgba(34, 197, 94, 0.10)
+    Note over Rust,FW: 阶段 4 · uplink 目录锁保护下的内联编排
+    Rust->>Rust: 获取 /tmp/mt5700-uplink.lock<br/>（陈锁 120s 可抢占）
+    Rust->>Modem: AT+CGPADDR / AT+CGDCONT?<br/>（探测 IPv6 能力）
+    Modem-->>Rust: 承载地址与 PDP 类型
+    Rust->>Rust: 写入 UCI network（复用或创建 MT5700M / v6）<br/>并下发默认 DNS（IPv4 直写；IPv6 按 @别名）
+    Rust->>FW: 登记 wan 区域（有改动时 reload fw4）
+    Rust->>Netifd: 仅对未取到地址的承载接口执行 ifup
+    end
+
+    rect rgba(168, 85, 247, 0.10)
+    Note over Netifd,FW: 阶段 5 · 寻址连通（IP 数据面不经过 AT）
+    Netifd->>Modem: 经 USB 数传网口发起 DHCPv4 / DHCPv6
+    Modem-->>Netifd: 分配 IPv4 / IPv6 地址、网关、DNS 与路由
+    Netifd-->>FW: 上游路由就绪，NAT 伪装生效
+    Note over Netifd,FW: LAN / Wi-Fi 终端顺畅访问互联网
+    end
+
+    Note over Rust,Netifd: 阶段 6 · 周期巡检与热插拔自愈
+    loop 每 5 分钟（自动拨号开启且 mode=1）
+        Rust->>Modem: 数据面双判决复核；未就绪则重新对齐（带退避）
+    end
+    Note over Rust,Netifd: 兜底：启动 18×10s 等址 · USB 10s · 网口 15s 节流
 ```
 
 <details>
