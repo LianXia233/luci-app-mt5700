@@ -135,6 +135,8 @@ html.at-dark, .at-dark {
 	max-height: calc(100vh - 96px);
 	overflow-x: hidden;
 	overflow-y: auto;
+	overscroll-behavior: contain;
+	-webkit-overflow-scrolling: touch;
 	overflow-wrap: anywhere;
 	white-space: normal;
 	z-index: 9000;
@@ -169,7 +171,7 @@ html.at-dark, .at-dark {
 	line-height: 1;
 	cursor: pointer;
 }
-.mt5700-float-notice-x:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }
+.mt5700-float-notice-x:hover, .mt5700-float-notice-x:active { opacity: 1; background: rgba(127, 127, 127, 0.14); }
 .mt5700-float-notice-copy {
 	position: absolute;
 	top: 7px;
@@ -188,7 +190,7 @@ html.at-dark, .at-dark {
 	line-height: 28px;
 	cursor: pointer;
 }
-.mt5700-float-notice-copy:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }
+.mt5700-float-notice-copy:hover, .mt5700-float-notice-copy:active { opacity: 1; background: rgba(127, 127, 127, 0.14); }
 .mt5700-float-notice-copy:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; opacity: 1; }
 @keyframes mt5700-notice-drop {
 	from { opacity: 0; transform: translate(-50%, -8px); }
@@ -230,7 +232,8 @@ html body .mt5700-float-notice {
 	max-width: calc(100vw - 40px) !important;
 	max-height: calc(100vh - 110px) !important;
 	box-sizing: border-box !important;
-	padding: 11px 82px 11px 14px !important;
+	margin-top: env(safe-area-inset-top, 0px) !important;
+	padding: 11px 86px 11px 14px !important;
 	border-radius: 12px !important;
 	transform: none !important;
 	animation: none !important;
@@ -244,9 +247,9 @@ html body .mt5700-float-notice > span { word-break: break-word; overflow-wrap: a
 html body .mt5700-float-notice-x {
 	top: 7px !important;
 	right: 8px !important;
-	width: 28px !important;
-	height: 28px !important;
-	line-height: 28px !important;
+	width: 30px !important;
+	height: 30px !important;
+	line-height: 30px !important;
 	border-radius: 8px !important;
 	opacity: 0.68;
 }
@@ -254,22 +257,39 @@ html body .mt5700-float-notice-x:focus-visible { outline: 2px solid currentColor
 html body .mt5700-float-notice-copy {
 	top: 7px !important;
 	right: 42px !important;
-	height: 28px !important;
-	line-height: 28px !important;
+	min-width: 36px !important;
+	height: 30px !important;
+	line-height: 30px !important;
 	border-radius: 8px !important;
 	opacity: 0.68;
 }
 html body .mt5700-float-notice-copy:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; opacity: 1; }
 
+/* 移动端窄屏：左右贴边、正文给按钮区留足间隙（96px），按钮放大到 36px 触摸目标；
+ * 长提示条由 placeNotice 按视口剩余高度设置 max-height 并内部滚动。 */
 @media (max-width: 768px) {
 	html body .mt5700-float-notice {
 		left: 16px !important;
 		right: 16px !important;
 		width: auto !important;
 		max-width: none !important;
-		padding: 10px 78px 10px 12px !important;
+		padding: 10px 96px 12px 12px !important;
 		font-size: 12.5px !important;
 		line-height: 1.45 !important;
 		border-radius: 12px !important;
+	}
+	html body .mt5700-float-notice-x {
+		top: 8px !important;
+		right: 8px !important;
+		width: 36px !important;
+		height: 36px !important;
+		line-height: 36px !important;
+	}
+	html body .mt5700-float-notice-copy {
+		top: 8px !important;
+		right: 48px !important;
+		min-width: 42px !important;
+		height: 36px !important;
+		line-height: 36px !important;
 	}
 }

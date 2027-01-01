@@ -1713,6 +1713,8 @@
   max-height: min(70vh, 560px);
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 12px 16px 12px 20px;
   border-radius: var(--mt5700-radius-md);
   font-size: var(--mt5700-font-size-sm);
@@ -1736,10 +1738,15 @@
   gap: 6px;
   flex: 0 0 auto;
   margin-top: 1px;
+  /* 长通知内部滚动时按钮保持可见，不用滚到底才能复制 / 关闭 */
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
 }.mt5700-toast-btn {
   -webkit-appearance: none;
   appearance: none;
   height: 24px;
+  min-width: 40px;
   padding: 0 8px;
   border: 1px solid currentColor;
   border-radius: 6px;
@@ -1751,24 +1758,64 @@
   line-height: 22px;
   white-space: nowrap;
   cursor: pointer;
-}.mt5700-toast-btn:hover { background: rgba(255, 255, 255, 0.2); }.mt5700-toast-btn:focus-visible {
+}.mt5700-toast-btn:hover, .mt5700-toast-btn:active { background: rgba(255, 255, 255, 0.2); }.mt5700-toast-btn:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 1px;
 }.mt5700-toast-close {
   width: 24px;
+  min-width: 24px;
   padding: 0;
   font-size: 16px;
   line-height: 22px;
-}@media (max-width: 640px) {
-  .mt5700-toast {
-    max-width: calc(100vw - 20px);
-    padding: 10px 12px 10px 14px;
-  }
 }@keyframes mt5700-toast-in {from { opacity: 0; transform: translateX(-50%) translateY(-10px); }to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}@keyframes mt5700-toast-in-bottom {from { opacity: 0; transform: translateX(-50%) translateY(12px); }to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}@keyframes mt5700-toast-out-bottom {to { opacity: 0; transform: translateX(-50%) translateY(12px); }
 }.mt5700-toast-success { background: var(--mt5700-success); color: white; }.mt5700-toast-error { background: var(--mt5700-danger); color: white; }.mt5700-toast-warning { background: var(--mt5700-warning); color: white; }.mt5700-toast-info { background: var(--mt5700-accent); color: white; }.mt5700-toast-hide {
   animation: mt5700-toast-out 0.3s ease forwards;
 }@keyframes mt5700-toast-out {to { opacity: 0; transform: translateX(-50%) translateY(-10px); }
-}/* ---------- Empty / Error ---------- */
+}/* 移动端：通知改为底部浮层（与顶部悬浮提示条错开，避免提示条被 toast 盖住无法点复制/关闭），
+ * 限制高度并内部滚动，按钮加大到 32px 触摸目标，同时避开底部安全区。 */
+@media (max-width: 768px) {
+  .mt5700-toast {
+    top: auto;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 20px);
+    max-height: min(46vh, 360px);
+    padding: 10px 10px 10px 14px;
+    gap: 8px;
+    animation: mt5700-toast-in-bottom 0.28s ease;
+  }
+  .mt5700-toast-tools { margin-top: 0; }
+  .mt5700-toast-btn {
+    height: 32px;
+    min-width: 46px;
+    padding: 0 9px;
+    font-size: 12px;
+    line-height: 30px;
+  }
+  .mt5700-toast-close {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+    font-size: 17px;
+    line-height: 30px;
+  }
+  .mt5700-toast-hide { animation: mt5700-toast-out-bottom 0.28s ease forwards; }
+}
+/* 桌面 / 横屏：页面已有无模组或后端未就绪提示条时，toast 也改到底部，
+ * 避免两条通知在顶部重叠、把提示条的复制 / 关闭按钮盖住（窄屏 toast 本就在底部）。 */
+body.mt5700-has-float-notice .mt5700-toast {
+  top: auto;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  animation-name: mt5700-toast-in-bottom;
+}
+body.mt5700-has-float-notice .mt5700-toast.mt5700-toast-hide {
+  animation-name: mt5700-toast-out-bottom;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mt5700-toast, .mt5700-toast-hide { animation: none; }
+}
+/* ---------- Empty / Error ---------- */
 .mt5700-empty {
   display: flex;
   flex-direction: column;

@@ -21,15 +21,15 @@
 // 2.46.14 → 2.46.15：极简模式观感与切换面板精修（FAB 高对比滑杆图标、双卡片模式选项、极简卡片层级与桌面激活页签覆盖）。
 // uhttpd 对静态资源恒给 Last-Modified: 1970，样式表失效只能靠这个版本戳，
 // 不递增的话老用户升级后仍是「代码已改、界面未变」。
-var MT5700_CSS_VERSION = '2.46.21';
+var MT5700_CSS_VERSION = '2.46.22';
 // 全局视觉修订层：弹窗文字可见性 + 后端未就绪提示条。
 // 这两项是**插件级组件**，不属于某个页面；本模块被 12 个视图全部 require，
 // 因此在这里注入即可一次覆盖所有页面（含只依赖 mt5700 的服务配置页）。
 // 独立版本号：以后只调这两块样式时不必连带刷新体积更大的 mt5700.css。
-var GLOBAL_CSS_VERSION = '1.1.1';
+var GLOBAL_CSS_VERSION = '1.1.2';
 // 极简模式（Material Design 3）视觉层：只在 data-ui-mode="minimal" 时命中，
 // 全部规则带 html[data-ui-mode="minimal"] 前缀，普通模式零影响。
-var MT5700_MD3_CSS_VERSION = '1.5.0';
+var MT5700_MD3_CSS_VERSION = '1.5.1';
 // 先落主题明暗结论（html.at-dark / at-light），再注入样式，避免首屏明暗闪烁
 if (window.AtTheme) window.AtTheme.apply();
 if (window.AtTheme) window.AtTheme.injectCss('/luci-static/resources/mt5700d/mt5700.css?v=' + MT5700_CSS_VERSION);
@@ -1071,11 +1071,16 @@ var Mt5700 = (function () {
 		var closed = false;
 		var startedAt = 0;
 		var remaining = 0;
+		var docPointerHandler = null;
 
 		function dismiss() {
 			if (closed) return;
 			closed = true;
 			if (timer) { clearTimeout(timer); timer = null; }
+			if (docPointerHandler) {
+				document.removeEventListener('pointerdown', docPointerHandler);
+				docPointerHandler = null;
+			}
 			t.classList.add('mt5700-toast-hide');
 			hideTimer = setTimeout(function () {
 				if (t.parentNode) t.parentNode.removeChild(t);
@@ -1118,10 +1123,27 @@ var Mt5700 = (function () {
 			dismiss();
 		});
 		if (typeof t.addEventListener === 'function') {
-			t.addEventListener('mouseenter', pauseTimer);
-			t.addEventListener('mouseleave', resumeTimer);
-			t.addEventListener('focusin', pauseTimer);
-			t.addEventListener('focusout', resumeTimer);
+			/* 触摸设备（hover: none）没有可靠的 mouseleave：若沿用 hover/focus 暂停，
+			 * 计时器会一直停住、toast 永不自动消失。改为触摸通知内暂停、点击通知外恢复；
+			 * 桌面端保留悬停/聚焦暂停。 */
+			var noHover = false;
+			try {
+				noHover = !!(typeof window.matchMedia === 'function'
+					&& window.matchMedia('(hover: none)').matches);
+			} catch (e) { noHover = false; }
+			if (noHover) {
+				t.addEventListener('touchstart', pauseTimer, { passive: true });
+				docPointerHandler = function (ev) {
+					if (ev && ev.target && typeof t.contains === 'function' && t.contains(ev.target)) return;
+					resumeTimer();
+				};
+				document.addEventListener('pointerdown', docPointerHandler);
+			} else {
+				t.addEventListener('mouseenter', pauseTimer);
+				t.addEventListener('mouseleave', resumeTimer);
+				t.addEventListener('focusin', pauseTimer);
+				t.addEventListener('focusout', resumeTimer);
+			}
 		}
 
 		decorate(t);

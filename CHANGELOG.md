@@ -78,9 +78,9 @@
 ---
 
 <a id="status-flight-offline"></a>
-## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败（2027-01-02）
+## [未发布] 状态页飞行模式 / 动态状态药丸 / 长通知完整显示 / 无模组快速失败 / 移动端与 PC 双端通知兼容（2027-01-02）
 
-- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 与 `docs/images/status-*.png` 截图。安装包版本保持 `2.4.8`。
+- **作用范围**：`htdocs/luci-static/resources/view/mt5700d/network_status.js`、`htdocs/luci-static/resources/mt5700d/{rpc,ui,mt5700}.js`、`htdocs/luci-static/resources/mt5700d/{mt5700,global,md3}.css`、`src/rust/src/rpcserver.rs`；新增 `tests/modem-offline-test.js`、`tests/mobile-notice-test.js`、`tests/mock-modem/offline-e2e.js`、`tests/mock-modem/render-status-shot.py` 与 `docs/images/status-*.png` 截图。安装包版本保持 `2.4.8`。
 
 ### 🐛 飞行模式下的状态判断与显示
 
@@ -102,6 +102,16 @@
 - **悬浮提示条**（`global.css`/`ui.js`）：`.mt5700-float-notice` 增加 `max-height`、纵向滚动、`overflow-wrap: anywhere`、加宽与内边距避让复制按钮；`placeNotice` 动态按视口计算 `max-height`，避免长错误超出屏幕；`degradedNotice` 增加复制按钮（`mt5700-float-notice-copy`）；新增 `modemNotice` 无模组红色提示条（`mt5700-modem-notice`），带复制/关闭并监听 `onModemStateChange`，正文自动去掉与标题重复的「未检测到模组：」前缀。
 - **视觉层**：`md3.css` 同步 toast 工具按钮与提示条复制按钮的极简模式配色；`mt5700.css` 增加 `airplane` / `no-modem` 信号图标状态样式。
 
+### 📱 移动端与 PC 双端兼容（通知 / 报错）
+
+- **移动端 toast 改为底部浮层**（`mt5700.css`，`<=768px`）：`top: auto; bottom: calc(14px + env(safe-area-inset-bottom, 0px))`、`max-height: min(46vh, 360px)` 内部滚动、`overscroll-behavior: contain`，复制 / 关闭按钮放大到 32px 触摸目标，`tools` 在滚动时 `position: sticky` 保持可见；新增底部进入/退出动画与 `prefers-reduced-motion` 兜底。
+- **与顶部提示条错开**：存在 `.mt5700-float-notice` 时给 `<body>` 加 `mt5700-has-float-notice`，PC / 横屏的 toast 同样移到底部，避免两条 fixed 通知重叠盖住提示条按钮；提示条全部移除后自动恢复顶部。移动端长 toast 与无模组提示条同时出现时互不遮挡（`status-mobile-no-modem-toast.png`）。
+- **移动端提示条触摸适配**（`global.css`）：`<=768px` 左右 16px 贴边、正文与按钮区留白 `padding-right: 96px`（不再紧贴）、复制/关闭按钮放大到 36px、长文本 `overscroll-behavior: contain` 内部滚动、顶部避开 `safe-area-inset-top`；极矮视口下 `placeNotice` 最低高度由 120px 调到 84px，横屏也不越出屏幕。
+- **提示条互斥**（`ui.js`）：后端未就绪（`state !== connected` / 已知熔断）期间不显示无模组提示条，只保留「模组后端未就绪」，恢复 connected 且模组仍离线再显示；新增的连接回调在离场时注销，避免单例回调堆积。
+- **触摸设备计时修复**（`mt5700.js`）：`hover: none` 设备不再依赖 `mouseenter` / `focus` 暂停计时（会导致 toast 停在屏幕上不消失），改为触摸通知内暂停、`pointerdown` 通知外恢复；桌面端仍保留悬停 / 聚焦暂停。
+- **minimal 模式**（`md3.css`）：底部 toast 的 `bottom` 叠加 `env(safe-area-inset-bottom, 0px)`。
+- **回归测试与移动端截图**：新增 `tests/mobile-notice-test.js`（38 项静态断言）；`render-status-shot.py` 增加移动端 390×844 触摸上下文，新增 `status-mobile-flight.png`、`status-mobile-no-modem.png`、`status-mobile-long-notice.png`、`status-mobile-long-toast.png`、`status-mobile-no-modem-toast.png`。
+
 ### 🛡️ 无模组状态与防护（不拖死 LuCI）
 
 - **后端快速失败**（`rpcserver.rs`）：`run_command` 在 `AT 通道未连接` 且非 `AT^CELLSCAN=STATE` 时直接返回 `{success:false, error:'未检测到模组：…', cause:'modem-offline'}`，不再进入 AT 队列等待超时；`batch` 在无模组时整批立即失败（不逐条排队 24 次）；新增 `modem_offline_response()`；`at_failure_cause()` 将「未连接 / 没有找到任何候选串口 / 候选串口都没有正常应答」统一归类为 `modem-offline`；`events` 响应增加 `modem_connected` 布尔字段（不改变既有 `seq/events` 结构）。
@@ -111,10 +121,10 @@
 
 ### 🔧 版本戳与测试
 
-- `MT5700_CSS_VERSION` `2.46.20 → 2.46.21`、`GLOBAL_CSS_VERSION` `1.1.0 → 1.1.1`、`MT5700_MD3_CSS_VERSION` `1.4.0 → 1.5.0`；`tests/terminal-command-test.js`、`tests/ui-review-responsive-test.js`、`tests/usage-source-test.js` 中的版本断言同步。
-- 新增 `tests/modem-offline-test.js`（前端 `rpc.js` 离线状态机 / 节流 / 探针 / 恢复 / AT ERROR 不熔断，17 项）；`tests/mock-modem/offline-e2e.js` 接入 `run-e2e.sh` 3c 步（真实后端无模组：`events.modem_connected=false`、单条 AT 与 24 条 batch 0ms 返回 `modem-offline`、伪命令仍可用、SIGTERM 正常退出）。
-- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`docs/images/status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png`）。
-- 验证：`cargo test --locked` 654 通过 / 1 失败 / 2 忽略（`atomic_write_preserves_target_on_permission_error` 为 root 环境既有问题，非 root CI 下全绿）、`cargo clippy --all-targets -- -D warnings` 通过、release 构建通过；`run-e2e.sh` 53/53 + SIGTERM 恢复 + 无模组场景全部通过；Node 测试 40/40（含新增 1 个）与 `static-check.js`、`i18n-test.js` 全部通过。
+- `MT5700_CSS_VERSION` `2.46.20 → 2.46.22`、`GLOBAL_CSS_VERSION` `1.1.0 → 1.1.2`、`MT5700_MD3_CSS_VERSION` `1.4.0 → 1.5.1`；`tests/terminal-command-test.js`、`tests/ui-review-responsive-test.js`、`tests/usage-source-test.js` 中的版本断言同步。
+- 新增 `tests/modem-offline-test.js`（前端 `rpc.js` 离线状态机 / 节流 / 探针 / 恢复 / AT ERROR 不熔断，17 项）、`tests/mobile-notice-test.js`（移动端底部 toast、提示条避让 / 触摸目标 / 互斥 / 安全区，38 项）；`tests/mock-modem/offline-e2e.js` 接入 `run-e2e.sh` 3c 步（真实后端无模组：`events.modem_connected=false`、单条 AT 与 24 条 batch 0ms 返回 `modem-offline`、伪命令仍可用、SIGTERM 正常退出）。
+- 新增 `tests/mock-modem/render-status-shot.py`：用真实前端代码 + 场景化 mock RPC 渲染状态页截图（`docs/images/status-flight-mode.png`、`status-no-modem.png`、`status-online.png`、`status-long-notice-degraded.png`、`status-long-toast.png`、`status-net-pill-states.png` 及 5 张 `status-mobile-*.png` 移动端截图）。
+- 验证：`cargo test --locked` 654 通过 / 1 失败 / 2 忽略（`atomic_write_preserves_target_on_permission_error` 为 root 环境既有问题，非 root CI 下全绿）、`cargo clippy --all-targets -- -D warnings` 通过、release 构建通过；`run-e2e.sh` 53/53 + SIGTERM 恢复 + 无模组场景全部通过；Node 测试 41/41（含新增 2 个）与 `static-check.js`、`i18n-test.js` 全部通过。
 
 ---
 

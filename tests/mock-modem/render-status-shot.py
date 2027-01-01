@@ -325,10 +325,13 @@ def _route(route):
     route.abort()
 
 
-def _open_scene(p, scenario, width, height):
+def _open_scene(p, scenario, width, height, mobile=False):
     browser = p.chromium.launch()
-    ctx = browser.new_context(viewport={"width": width, "height": height},
-                              device_scale_factor=2, locale="zh-CN")
+    ctx_kwargs = {"viewport": {"width": width, "height": height},
+                  "device_scale_factor": 2, "locale": "zh-CN"}
+    if mobile:
+        ctx_kwargs.update({"is_mobile": True, "has_touch": True})
+    ctx = browser.new_context(**ctx_kwargs)
     ctx.add_init_script("window.__SCENARIO = " + json.dumps(scenario) + ";")
     page = ctx.new_page()
     page.route("**/*", _route)
@@ -342,10 +345,10 @@ def _open_scene(p, scenario, width, height):
 
 
 def shoot(scenario, out_name, full_page=True, wait_ms=2600, width=1300, height=900,
-          extra_js="", viewport_clip=True):
+          extra_js="", viewport_clip=True, mobile=False):
     out = OUT_DIR / out_name
     with sync_playwright() as p:
-        browser, ctx, page = _open_scene(p, scenario, width, height)
+        browser, ctx, page = _open_scene(p, scenario, width, height, mobile=mobile)
         page.wait_for_timeout(wait_ms)
         if extra_js:
             page.evaluate(extra_js)
@@ -439,6 +442,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mt5700-pills-") as tmp:
         samples = shoot_pill_heads(pathlib.Path(tmp))
         compose_pills(samples, OUT_DIR / "status-net-pill-states.png")
+    # 移动端（390x844，触摸设备）与 PC 共用同一套前端：验证通知/提示条不重叠、不截断
+    shoot("flight", "status-mobile-flight.png", mobile=True, width=390, height=844)
+    shoot("offline", "status-mobile-no-modem.png", mobile=True, width=390, height=844)
+    shoot("degraded", "status-mobile-long-notice.png", full_page=False, viewport_clip=False,
+          wait_ms=2800, mobile=True, width=390, height=844)
+    shoot("online", "status-mobile-long-toast.png", full_page=False, viewport_clip=False,
+          wait_ms=2600, mobile=True, width=390, height=844,
+          extra_js="window.Mt5700.toast(" + json.dumps(TOAST_TEXT) + ", 'error');")
+    shoot("offline", "status-mobile-no-modem-toast.png", full_page=False, viewport_clip=False,
+          wait_ms=2600, mobile=True, width=390, height=844,
+          extra_js="window.Mt5700.toast(" + json.dumps(TOAST_TEXT) + ", 'error');")
 
 
 if __name__ == "__main__":

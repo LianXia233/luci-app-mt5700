@@ -202,7 +202,7 @@ var Ui = (function () {
 		/* 长错误文本可能很高：按剩余视口限制高度，超出部分在卡片内滚动，
 		 * 避免 fixed 提示条下半截跑到屏幕外（页面滚动也带不回来）。 */
 		if (vh > 0 && el.style && typeof el.style.setProperty === 'function') {
-			var maxH = Math.max(120, vh - top - 12);
+			var maxH = Math.max(84, vh - top - 12);
 			el.style.setProperty('max-height', maxH + 'px', 'important');
 		}
 	}
@@ -230,6 +230,20 @@ var Ui = (function () {
 			}
 		} catch (e) { /* ignore */ }
 		feedback('复制失败');
+	}
+
+	/* 页面存在无模组 / 后端未就绪提示条时给 <body> 加标记：窄屏 toast 本就在底部，
+	 * 桌面/横屏在提示条存在期间也把 toast 移到底部，避免两条通知在顶部重叠、
+	 * 把提示条的复制/关闭按钮盖住。 */
+	function syncFloatNoticeFlag() {
+		try {
+			if (typeof document === 'undefined' || !document.body || !document.body.classList) return;
+			var list = (typeof document.querySelectorAll === 'function')
+				? document.querySelectorAll('.mt5700-float-notice') : [];
+			var count = (list && typeof list.length === 'number') ? list.length : 0;
+			if (count > 0) document.body.classList.add('mt5700-has-float-notice');
+			else document.body.classList.remove('mt5700-has-float-notice');
+		} catch (e) { /* 测试桩/老环境缺 DOM 能力时忽略 */ }
 	}
 
 	/**
@@ -284,6 +298,7 @@ var Ui = (function () {
 		dismiss.addEventListener('click', function () {
 			if (banner.parentNode) banner.parentNode.removeChild(banner);
 			if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
+			syncFloatNoticeFlag();
 		});
 		var copyBtn = E('button', {
 			'class': 'mt5700-float-notice-copy',
@@ -298,6 +313,7 @@ var Ui = (function () {
 		body.insertBefore(banner, body.firstChild);
 		body.__mt5700dDegradedBanner = banner;
 		placeNotice(banner);
+		syncFloatNoticeFlag();
 
 		/* 窗口尺寸变化后头部高度会变（移动端横竖屏切换、侧栏折叠），重新量一次 */
 		var onResize = function () {
@@ -316,12 +332,14 @@ var Ui = (function () {
 			if (genuinelyUp) {
 				if (banner.parentNode) banner.parentNode.removeChild(banner);
 				if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
+				syncFloatNoticeFlag();
 				if (typeof onReady === 'function') onReady();
 			} else if ((state === 'degraded' || state === 'error')
 				&& !banner.parentNode) {
 				/* 又降级了：提示条若已被移除则重新插回（重新量一次头部高度） */
 				body.insertBefore(banner, body.firstChild);
 				placeNotice(banner);
+				syncFloatNoticeFlag();
 			}
 		};
 		Mt5700d.client.onConnectionStateChange(onState);
@@ -333,6 +351,7 @@ var Ui = (function () {
 			Mt5700d.client.offConnectionStateChange(onState);
 			if (banner.parentNode) banner.parentNode.removeChild(banner);
 			if (body.__mt5700dDegradedBanner === banner) body.__mt5700dDegradedBanner = null;
+			syncFloatNoticeFlag();
 		});
 
 		return banner;
@@ -388,6 +407,7 @@ var Ui = (function () {
 		function removeBanner() {
 			if (banner.parentNode) banner.parentNode.removeChild(banner);
 			if (body.__mt5700dModemBanner === banner) body.__mt5700dModemBanner = null;
+			syncFloatNoticeFlag();
 		}
 		dismiss.addEventListener('click', removeBanner);
 		banner.appendChild(copyBtn);
@@ -397,6 +417,7 @@ var Ui = (function () {
 			if (!banner.parentNode) {
 				body.insertBefore(banner, body.firstChild);
 				placeNotice(banner);
+				syncFloatNoticeFlag();
 			}
 		}
 
@@ -409,8 +430,21 @@ var Ui = (function () {
 		};
 		window.addEventListener('resize', onResize);
 
+		/* 后端未真正就绪时让位给「模组后端未就绪」提示条，避免两条 fixed 提示条
+		 * 叠在同一位置互相遮挡；等后端 connected 且模组仍离线时再显示。 */
+		function isBackendDown() {
+			try {
+				var c = Mt5700d.client;
+				if (!c) return true;
+				if (c.state !== 'connected') return true;
+				if (c.backendKnownDown) return true;
+				if (c.circuitOpenUntil && c.circuitOpenUntil > Date.now()) return true;
+			} catch (e) { return true; }
+			return false;
+		}
+		var onConn = null;
 		var onModem = function (offline, message) {
-			if (offline) {
+			if (offline && !isBackendDown()) {
 				var next = stripModemPrefix(message || err);
 				if (msgEl.textContent !== next) msgEl.textContent = next;
 				showBanner();
@@ -420,9 +454,26 @@ var Ui = (function () {
 		};
 		body.__mt5700dModemBanner = banner;
 		Mt5700d.client.onModemStateChange(onModem);
+		if (typeof Mt5700d.client.onConnectionStateChange === 'function') {
+			onConn = function () {
+				if (isBackendDown()) {
+					removeBanner();
+					return;
+				}
+				var off = !!(typeof Mt5700d.client.isModemOffline === 'function'
+					&& Mt5700d.client.isModemOffline());
+				var txt = (off && typeof Mt5700d.client.modemOfflineText === 'function')
+					? Mt5700d.client.modemOfflineText() : err;
+				onModem(off, txt);
+			};
+			Mt5700d.client.onConnectionStateChange(onConn);
+		}
 
 		api.onLeave(function () {
 			window.removeEventListener('resize', onResize);
+			if (onConn && typeof Mt5700d.client.offConnectionStateChange === 'function') {
+				Mt5700d.client.offConnectionStateChange(onConn);
+			}
 			Mt5700d.client.offModemStateChange(onModem);
 			removeBanner();
 		});

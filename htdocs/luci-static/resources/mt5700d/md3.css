@@ -1211,7 +1211,7 @@ html[data-ui-mode="minimal"] .mt5700-sms-modal .mt5700-modal-title::before { dis
    ========================================================================== */
 html[data-ui-mode="minimal"] .mt5700-toast {
   top: auto !important;
-  bottom: var(--md-sys-space-6) !important;
+  bottom: calc(var(--md-sys-space-6) + env(safe-area-inset-bottom, 0px)) !important;
   left: 50% !important;
   transform: translateX(-50%) !important;
   min-width: 280px;
@@ -1580,7 +1580,7 @@ html[data-ui-mode="minimal"] .mt-uimode-status.is-error { color: var(--md-sys-co
   html[data-ui-mode="minimal"] .modal-footer { flex-wrap: wrap !important; }
   html[data-ui-mode="minimal"] .mt5700-modal-footer .mt5700-btn,
   html[data-ui-mode="minimal"] .at-modal-actions .at-btn { flex: 1 1 auto !important; }
-  html[data-ui-mode="minimal"] .mt5700-toast { bottom: var(--md-sys-space-4) !important; max-width: calc(100vw - 24px) !important; }
+  html[data-ui-mode="minimal"] .mt5700-toast { bottom: calc(var(--md-sys-space-4) + env(safe-area-inset-bottom, 0px)) !important; max-width: calc(100vw - 24px) !important; }
   /* 手机端：齿轮按钮从 56 收到 44，并上移避开 LuCI 底部粘性操作栏 */
   html[data-ui-mode="minimal"] .mt-uimode-settings { right: 12px; bottom: 78px; }
   html[data-ui-mode="minimal"] .mt-uimode-fab {
